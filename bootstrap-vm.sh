@@ -52,14 +52,28 @@ case "$(nix --version | grep -oE '[0-9]+\.[0-9]+' | head -1)" in
   "$PIN_NIX_VERSION"*) ;;
   *) say "WARN nix $(nix --version) differs from tested $PIN_NIX_VERSION.x; proceeding (installer owns its own nix)" ;;
 esac
-nix experimental-features 2>/dev/null | grep -q flakes || true # informational only
+
+# flakes + nix-command are required by `nix profile add` and by devenv's input
+# machinery. A fresh daemon install does not enable them for the user, so
+# enable them in the user's nix.conf (idempotent; system config may already do it).
+if ! nix show-config 2>/dev/null | grep -qE '^experimental-features *=.*\bflakes\b'; then
+  NIX_USER_CONF="$HOME/.config/nix/nix.conf"
+  mkdir -p "$(dirname "$NIX_USER_CONF")"
+  if ! grep -qsE '^[[:space:]]*experimental-features[[:space:]]*=.*\bflakes\b' "$NIX_USER_CONF" 2>/dev/null; then
+    printf 'experimental-features = nix-command flakes\n' >> "$NIX_USER_CONF"
+    ok "enabled 'nix-command flakes' in $NIX_USER_CONF"
+  fi
+else
+  ok "nix experimental features already enable flakes"
+fi
 
 # --- 2. devenv (pinned tag; reuse an existing compatible install) ------------
 if command -v devenv >/dev/null 2>&1; then
   ok "devenv present: $(devenv --version)"
 else
   say "installing pinned devenv $PIN_DEVENV_TAG into the user profile..."
-  nix profile install "github:cachix/devenv/$PIN_DEVENV_TAG" --accept-flake-config
+  nix --extra-experimental-features 'nix-command flakes' \
+    profile add "github:cachix/devenv/$PIN_DEVENV_TAG" --accept-flake-config
   command -v devenv >/dev/null 2>&1 || fail "devenv not on PATH after install; open a fresh shell and re-run"
   ok "devenv installed: $(devenv --version)"
 fi
