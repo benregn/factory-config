@@ -31,5 +31,9 @@ in
 
     # Immutable resource bundle (runtime template, skills, extension, docs).
     env.FACTORY_HOME = "${factory.tools}/share/factory";
+    # Pinned restic sidecar (the zeroshot wrapper also sets this for its own
+    # process; exporting it keeps doctor/debugging honest about which restic
+    # runs — never an ambient PATH restic).
+    env.ZEROSHOT_RESTIC = "${factory.zeroshot}/libexec/restic";
   };
 }

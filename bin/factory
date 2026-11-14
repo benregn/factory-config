@@ -105,11 +105,18 @@ doctor() {
   fi
 
   if [ -n "${ZEROSHOT_RESTIC:-}" ] && [ -x "${ZEROSHOT_RESTIC:-}" ]; then
-    pass "restic sidecar $ZEROSHOT_RESTIC"
-  elif have restic; then
-    pass "restic sidecar on PATH"
+    pass "restic sidecar pinned $ZEROSHOT_RESTIC"
   else
-    warn "restic sidecar not visible; checkpoint/snapshot features may fail"
+    zs_bin="$(command -v zeroshot 2>/dev/null || true)"
+    zs_real="$(readlink -f "$zs_bin" 2>/dev/null || realpath "$zs_bin" 2>/dev/null || printf '%s' "$zs_bin")"
+    zs_sibling="$(dirname "$zs_real" 2>/dev/null)/../libexec/restic"
+    if [ -n "$zs_real" ] && [ -x "$zs_sibling" ]; then
+      pass "restic sidecar pinned $zs_sibling (via zeroshot wrapper)"
+    elif have restic; then
+      warn "restic only on PATH ($(command -v restic)); not the pinned sidecar"
+    else
+      warn "restic sidecar not visible; checkpoint/snapshot features may fail"
+    fi
   fi
 
   for f in "$RUNTIME_TEMPLATE" \

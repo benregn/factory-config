@@ -26,6 +26,7 @@ in
   ];
 
   env.FACTORY_HOME = "${factory.tools}/share/factory";
+  env.ZEROSHOT_RESTIC = "${factory.zeroshot}/libexec/restic";
 
   # Package-closure check: the real process paths, not just version strings.
   enterTest = ''
