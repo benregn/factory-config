@@ -78,8 +78,18 @@ detached. Disconnecting the shell does not stop the run.
 
 ```sh
 ssh exe.dev new --name=factory-runner --cpu=4 --memory=8GB   # if capacity allows
-ssh <vm> 'curl -fsSL https://raw.githubusercontent.com/benregn/factory-config/main/bootstrap-vm.sh | bash'
+
+# fetch the script at the same tested rev the project's lock pins — the repo is
+# private, so fetch via gh (authenticated on this machine) and copy it over:
+REV=$(jq -r '.nodes."software-factory".locked.rev' ~/projects/sound-shelf/devenv.lock)
+gh api "repos/benregn/factory-config/contents/bootstrap-vm.sh?ref=$REV" \
+  -H "Accept: application/vnd.github.raw" > bootstrap-vm.sh
+scp bootstrap-vm.sh <vm>:
+ssh <vm> 'chmod +x bootstrap-vm.sh && ./bootstrap-vm.sh'
 ```
+
+(`gh api` on the VM itself works too, if `gh` is installed and authenticated
+there — it isn't required, since this path needs no repo credential on the VM.)
 
 then the same flow as local — clone at the **same tested factory revision**
 (the project's lock pins it), doctor, prepare, services, `factory run`. Keep
