@@ -293,9 +293,29 @@ doctor() {
     printf 'FAIL cannot materialize template software-change\n' >&2; problems=$((problems + 1))
   fi
 
+  note "pi lane: provider=$PI_PROVIDER model=$PI_MODEL effort=$PI_EFFORT"
+  if [ "$PI_PROVIDER" = "gateway" ]; then
+    local gw_base="${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}"
+    [ -n "$gw_base" ] \
+      && pass "gateway endpoint configured: $gw_base" \
+      || warn "provider 'gateway': no GATEWAY_BASE_URL — factory run auto-detects the exe.dev llm integration or fails"
+  elif have zeroshot; then
+    zeroshot connection list 2>/dev/null \
+      | jq -e --arg k "$PI_PROVIDER" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
+      && pass "zeroshot connection '$PI_PROVIDER' registered" \
+      || warn "no '$PI_PROVIDER' connection registered; run syncs it from env (e.g. OPENAI_API_KEY) or the worker may lack credentials"
+  fi
+
   if [ "$smoke" -eq 1 ]; then
-    note "smoke: one headless pi request against $PI_PROVIDER/$PI_MODEL (60s)..."
-    if have pi && timeout 60 pi --mode json -p "Reply with the single word OK." --model "$PI_MODEL" --provider "$PI_PROVIDER" >/dev/null 2>&1; then
+    if [ "$PI_PROVIDER" = "gateway" ]; then
+      local gw_base="${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-https://llm.int.exe.xyz/v1}}"
+      if curl -fsS --max-time 15 "$gw_base/models" >/dev/null 2>&1; then
+        pass "gateway $gw_base/models reachable"
+      else
+        printf 'FAIL gateway %s/models unreachable; check GATEWAY_BASE_URL\n' "$gw_base" >&2
+        problems=$((problems + 1))
+      fi
+    elif have pi && timeout 60 pi --mode json -p "Reply with the single word OK." --model "$PI_MODEL" --provider "$PI_PROVIDER" >/dev/null 2>&1; then
       pass "headless pi request completed"
     else
       printf 'FAIL headless pi request failed; check model auth/endpoint for %s/%s\n' "$PI_PROVIDER" "$PI_MODEL" >&2
@@ -482,6 +502,69 @@ run() {
       || warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
   fi
 
+  # 5b. Sync the model-provider connection. Zeroshot runs pi under a private
+  # agent dir, so the lane's credentials must come from a registered zeroshot
+  # connection — the operator's own pi auth.json is invisible to workers.
+  # `gateway` targets a compatible endpoint (e.g. exe.dev's llm.int.exe.xyz);
+  # other providers map to their canonical connection key + env var(s).
+  case "$PI_PROVIDER" in
+    gateway)
+      local gw_base="${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}"
+      local gw_key="${FACTORY_GATEWAY_API_KEY:-${GATEWAY_API_KEY:-}}"
+      local gw_api="${FACTORY_GATEWAY_API:-${GATEWAY_API:-openai-responses}}"
+      if [ -z "$gw_base" ]; then
+        local ints
+        ints="$(curl -fsS --max-time 3 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
+        if printf '%s' "$ints" | grep -q '"type"[[:space:]]*:[[:space:]]*"llm"'; then
+          gw_base="https://llm.int.exe.xyz/v1"
+          note "exe.dev llm integration detected -> GATEWAY_BASE_URL=$gw_base"
+        fi
+      fi
+      if [ -z "$gw_base" ]; then
+        receipt_state "$job" failed "gateway provider has no base URL"
+        rm -f "$ACTIVE_MARKER"
+        fail "run: provider 'gateway' needs FACTORY_GATEWAY_BASE_URL (or an attached exe.dev llm integration)"
+      fi
+      gw_key="${gw_key:-exe-ambient}"
+      if ! jq -n --arg b "$gw_base" --arg k "$gw_key" --arg a "$gw_api" \
+          '{GATEWAY_BASE_URL:$b, GATEWAY_API_KEY:$k, GATEWAY_API:$a}' \
+        | zeroshot connection set gateway --json-stdin >/dev/null 2>&1; then
+        receipt_state "$job" failed "gateway connection set failed"
+        rm -f "$ACTIVE_MARKER"
+        fail "run: could not register gateway connection"
+      fi
+      note "zeroshot connection 'gateway' synced ($gw_base, api=$gw_api)"
+      ;;
+    *)
+      local conn_key="$PI_PROVIDER" fields=()
+      case "$PI_PROVIDER" in
+        openai) fields=(OPENAI_API_KEY) ;;
+        anthropic) fields=(ANTHROPIC_API_KEY ANTHROPIC_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN) ;;
+        openrouter) fields=(OPENROUTER_API_KEY) ;;
+        opencode|opencode-go) conn_key=opencode; fields=(OPENCODE_API_KEY) ;;
+        github) fields=(COPILOT_GITHUB_TOKEN) ;;
+        bedrock) fields=(AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN) ;;
+        foundry) fields=(AZURE_FOUNDRY_API_KEY AZURE_FOUNDRY_RESOURCE) ;;
+      esac
+      local have_conn=0
+      zeroshot connection list 2>/dev/null \
+        | jq -e --arg k "$conn_key" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
+        && have_conn=1
+      if [ "$have_conn" -eq 0 ]; then
+        local obj='{}' f
+        for f in ${fields[@]+"${fields[@]}"}; do
+          [ -n "${!f:-}" ] && obj="$(jq --arg f "$f" --arg v "${!f}" '. + {($f):$v}' <<<"$obj")"
+        done
+        if [ "$obj" != '{}' ] && printf '%s' "$obj" | zeroshot connection set "$conn_key" --json-stdin >/dev/null 2>&1; then
+          note "zeroshot connection '$conn_key' synced from environment"
+          have_conn=1
+        fi
+      fi
+      [ "$have_conn" -eq 1 ] \
+        || warn "no credential for provider '$PI_PROVIDER' — export ${fields[0]:-the provider key} or 'zeroshot connection set $conn_key'; worker may fail"
+      ;;
+  esac
+
   # Sync the delivery credential (single source per mode: gh's host credential
   # when GH_HOST is set, else the secrets file).
   local delivery_token
@@ -519,10 +602,10 @@ run() {
         && note "placeholder credential persisted for $GH_HOST (proxy injects real auth)" \
         || note "could not persist placeholder credential; relying on GH_ENTERPRISE_TOKEN env"
     fi
-    export GH_ENTERPRISE_TOKEN="$(factory_token)"
+    GH_ENTERPRISE_TOKEN="$(factory_token)"; export GH_ENTERPRISE_TOKEN
     zs_args+=( --source-base-url "https://$GH_HOST" )
   else
-    export GH_TOKEN="$(cat "$TOKEN_FILE")"
+    GH_TOKEN="$(cat "$TOKEN_FILE")"; export GH_TOKEN
   fi
   printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0" 2>/dev/null || true
 

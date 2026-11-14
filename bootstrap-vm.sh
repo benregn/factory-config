@@ -221,6 +221,50 @@ else
   say "no exe.dev github integration detected; App-token mode remains available"
 fi
 
+# --- 3b2. exe.dev LLM integration (model provider for the pi lanes) -----------
+# A 'llm' integration is a keyless OpenAI-compatible gateway at
+# llm.int.exe.xyz. zeroshot's `gateway` provider drives it through a
+# GATEWAY_BASE_URL/GATEWAY_API_KEY/GATEWAY_API connection; the key is a
+# placeholder because the gateway needs no provider credentials.
+LLM_HOST=""
+if printf '%s' "${INTEGRATIONS:-}" | grep -q '"type"[[:space:]]*:[[:space:]]*"llm"'; then
+  LLM_HOST="$(printf '%s' "$INTEGRATIONS" \
+    | grep -oE 'https://[^/"[:space:]]+' | grep -m1 'llm\.' | sed 's#https://##')"
+  LLM_HOST="${LLM_HOST:-llm.int.exe.xyz}"
+fi
+
+if [ -n "$LLM_HOST" ]; then
+  LLM_BASE="https://$LLM_HOST/v1"
+  ok "exe.dev llm integration detected -> gateway provider $LLM_BASE"
+  mkdir -p "$HOME/.config/factory"
+  FACTORY_CONFIG_FILE="$HOME/.config/factory/config"
+  persist_default() {
+    grep -qsE "^[[:space:]]*$1=" "$FACTORY_CONFIG_FILE" 2>/dev/null \
+      || printf '%s=%s\n' "$1" "$2" >> "$FACTORY_CONFIG_FILE"
+  }
+  persist_default FACTORY_PI_PROVIDER gateway
+  persist_default FACTORY_GATEWAY_BASE_URL "$LLM_BASE"
+  persist_default FACTORY_GATEWAY_API_KEY exe-ambient
+  persist_default FACTORY_GATEWAY_API openai-responses
+  ok "gateway lane defaults persisted to $FACTORY_CONFIG_FILE"
+  if command -v curl >/dev/null 2>&1; then
+    LLM_MODELS="$(curl -fsS --max-time 8 "$LLM_BASE/models" 2>/dev/null || true)"
+    LLM_IDS="$(printf '%s' "$LLM_MODELS" \
+      | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]+"' \
+      | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
+    if [ -n "$LLM_IDS" ]; then
+      ok "llm gateway models: $(printf '%s' "$LLM_IDS" | tr '\n' ' ')"
+      if ! grep -qsE '^[[:space:]]*FACTORY_PI_MODEL=' "$FACTORY_CONFIG_FILE" 2>/dev/null; then
+        printf 'FACTORY_PI_MODEL=%s\n' "$(printf '%s' "$LLM_IDS" | head -1)" >> "$FACTORY_CONFIG_FILE"
+        say "note: FACTORY_PI_MODEL defaulted to the first listed model;"
+        say "      edit $FACTORY_CONFIG_FILE to pick another"
+      fi
+    else
+      say "WARN could not list $LLM_BASE/models; set FACTORY_PI_MODEL in $FACTORY_CONFIG_FILE"
+    fi
+  fi
+fi
+
 # --- 3c. Non-interactive git fetches ------------------------------------------
 # Nix/devenv input fetches invoke ssh+git; an unknown host key pauses for
 # manual confirmation, which looks like a hang under the devenv TUI. Seed

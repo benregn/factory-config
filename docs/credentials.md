@@ -138,6 +138,13 @@ exposed as `GH_ENTERPRISE_TOKEN` (env) plus a placeholder persisted via
 `gh auth login --with-token` when the entry has no token — both carry only
 `exe-ambient`; real auth always comes from the proxy.
 
+The same auto-detection covers the **model lane**: a `llm` integration makes
+bootstrap persist `FACTORY_PI_PROVIDER=gateway` + `GATEWAY_*` fields for
+zeroshot's gateway provider (`https://llm.int.exe.xyz/v1`, keyless — the
+stored `GATEWAY_API_KEY` is the `exe-ambient` placeholder). Pick the model
+from `curl https://llm.int.exe.xyz/v1/models` via `FACTORY_PI_MODEL` if the
+defaulted first entry is not the one you want.
+
 The proxy is **repo-scoped**: only `/repos/OWNER/REPO/...` endpoints go
 through (`/user`, `/rate_limit`-style global endpoints error with "only
 /repos/OWNER/REPO/... is proxied" — `rate_limit` is tolerated but don't rely

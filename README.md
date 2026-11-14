@@ -74,6 +74,33 @@ submission key and rendered runtime into the job receipt under
 `~/.local/state/factory/jobs/`, validates with `--validate-only`, then submits
 detached. Disconnecting the shell does not stop the run.
 
+## Model provider (pi lanes)
+
+Worker/acceptance/code run on pi under a **private agent dir** — the
+operator's own `~/.pi` credentials are invisible to them. The lane is selected
+by config or env (`~/.config/factory/config`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_PI_PROVIDER` | `openai` | zeroshot provider id: `openai`, `anthropic`, `gateway`, `openrouter`, `github`, `bedrock`, `foundry`, `opencode` |
+| `FACTORY_PI_MODEL` | `openai-codex/gpt-6-luna` | model id as the provider knows it |
+| `FACTORY_PI_EFFORT` | `high` | pi thinking level |
+
+`factory run` syncs a zeroshot connection for the lane before submit:
+
+- `gateway` → `gateway` connection from `FACTORY_GATEWAY_BASE_URL` +
+  `FACTORY_GATEWAY_API_KEY` + `FACTORY_GATEWAY_API` (`openai-responses` |
+  `openai-completions` | `anthropic-messages`; default `openai-responses`).
+  This is the exe.dev path: the `llm` integration at `llm.int.exe.xyz` is a
+  keyless OpenAI-compatible endpoint — bootstrap persists
+  `FACTORY_GATEWAY_BASE_URL=https://llm.int.exe.xyz/v1`, a `exe-ambient`
+  placeholder key, and a `FACTORY_PI_MODEL` picked from `/v1/models` (adjust
+  it in the config).
+- Other providers → the canonical connection key (`openai`, `anthropic`, …)
+  synced from the matching env var (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  `OPENROUTER_API_KEY`, `COPILOT_GITHUB_TOKEN`, …) when present, or left to a
+  connection you registered yourself (`zeroshot connection set <key>`).
+
 ## VM operation (exe.dev)
 
 ```sh
