@@ -96,6 +96,20 @@ consume, and exports it in `~/.profile` so bare `gh`/`git` invocations in new
 SSH sessions get it too. `factory doctor` also hints at the integration when
 it finds one and no token file exists.
 
+The project's locked `software-factory` input is `git+ssh://git@github.com/…`,
+but the VM has no github.com SSH key — only ambient credentials on the
+internal host. So bootstrap additionally:
+
+- seeds `~/.ssh/known_hosts` (github.com + the internal host) so no fetch can
+  pause on a host-key prompt, and
+- sets `url."https://<internal>".insteadOf` for `git@github.com:` and
+  `ssh://git@github.com/` in the global gitconfig — Nix's git fetcher honors
+  git config, so the locked input fetches via the internal https host with the
+  ambient credential. `gh auth setup-git` is run too when `gh` is available.
+
+(Per-checkout alternative if a rewrite is unwanted: `devenv.local.yaml` can
+re-point `inputs.software-factory.url` at `git+https://github.int.exe.xyz/…`.)
+
 The factory tools treat **`GH_HOST` as the credential-mode switch**:
 
 - **Unset** → App mode: `secrets/github-token` file (sections 1–3), helper

@@ -182,6 +182,9 @@ if [ -n "$GITHUB_HOST" ]; then
   if command -v gh >/dev/null 2>&1; then
     if gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1; then
       ok "gh already holds a credential for $GITHUB_HOST"
+      gh auth setup-git --hostname "$GITHUB_HOST" >/dev/null 2>&1 \
+        && ok "gh is the git credential helper for $GITHUB_HOST" \
+        || say "note: 'gh auth setup-git' failed; internal-host git auth relies on ambient credentials"
     else
       say "WARN gh has no credential for $GITHUB_HOST; check 'GH_HOST=$GITHUB_HOST gh auth status'"
     fi
@@ -191,6 +194,30 @@ if [ -n "$GITHUB_HOST" ]; then
   fi
 else
   say "no exe.dev github integration detected; App-token mode remains available"
+fi
+
+# --- 3c. Non-interactive git fetches ------------------------------------------
+# Nix/devenv input fetches invoke ssh+git; an unknown host key pauses for
+# manual confirmation, which looks like a hang under the devenv TUI. Seed
+# known_hosts up front. And when exe.dev's github integration is present,
+# rewrite the locked input's ssh URL forms to the internal https host — the VM
+# has no github.com SSH key, but ambient credentials serve github.int.exe.xyz.
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+touch "$HOME/.ssh/known_hosts"
+for kh in github.com ${GITHUB_HOST:+$GITHUB_HOST}; do
+  ssh-keyscan -T 10 "$kh" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+done
+sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
+chmod 600 "$HOME/.ssh/known_hosts"
+ok "ssh known_hosts seeded (fetches cannot block on host-key prompts)"
+
+if [ -n "$GITHUB_HOST" ] && command -v git >/dev/null 2>&1; then
+  for old in 'git@github.com:' 'ssh://git@github.com/'; do
+    if ! git config --global --get-all "url.https://$GITHUB_HOST/.insteadOf" 2>/dev/null | grep -qxF "$old"; then
+      git config --global --add "url.https://$GITHUB_HOST/.insteadOf" "$old"
+    fi
+  done
+  ok "git insteadOf: ssh forms of github.com -> https://$GITHUB_HOST/ (nix input fetches use the internal host)"
 fi
 
 # --- 4. Persistent user-session policy (detached run survives logout) -------
