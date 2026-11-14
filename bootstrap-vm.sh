@@ -179,6 +179,9 @@ if [ -n "$GITHUB_HOST" ]; then
     printf '\nexport GH_HOST=%s   # exe.dev github integration (factory)\n' "$GITHUB_HOST" >> "$PROFILE_FILE"
     ok "exported GH_HOST=$GITHUB_HOST via $PROFILE_FILE (new SSH sessions)"
   fi
+  # Two separate facts to establish: whether gh holds an extractable credential
+  # (needed for `gh api`/`gh issue view`), and whether git itself can fetch
+  # ambiently — exe.dev may inject auth at the proxy so git works with no token.
   if command -v gh >/dev/null 2>&1; then
     if gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1; then
       ok "gh already holds a credential for $GITHUB_HOST"
@@ -186,11 +189,26 @@ if [ -n "$GITHUB_HOST" ]; then
         && ok "gh is the git credential helper for $GITHUB_HOST" \
         || say "note: 'gh auth setup-git' failed; internal-host git auth relies on ambient credentials"
     else
-      say "WARN gh has no credential for $GITHUB_HOST; check 'GH_HOST=$GITHUB_HOST gh auth status'"
+      say "note: no extractable gh credential for $GITHUB_HOST — if auth is proxy-injected,"
+      say "      git still works but 'gh api' calls may need one; verify with"
+      say "      'GH_HOST=$GITHUB_HOST gh api rate_limit'"
     fi
   else
     say "note: gh is not on PATH here; the factory profile supplies it — verify later with"
-    say "      'GH_HOST=$GITHUB_HOST gh auth status' inside the factory shell"
+    say "      'GH_HOST=$GITHUB_HOST gh api rate_limit' inside the factory shell"
+  fi
+  # Functional truth for the git path: ambient-fetch the repo the integration
+  # itself advertises.
+  if command -v git >/dev/null 2>&1; then
+    REPO_URL="$(printf '%s' "$INTEGRATIONS" \
+      | grep -oE "https://${GITHUB_HOST}/[^\"[:space:]]+" | head -1)"
+    REPO_URL="${REPO_URL%.git}.git"
+    if [ -n "$REPO_URL" ] && git ls-remote "$REPO_URL" >/dev/null 2>&1; then
+      ok "ambient git access works ($REPO_URL)"
+    else
+      say "WARN ambient git fetch of ${REPO_URL:-<no repo in integration help>} failed;"
+      say "     internal-host git auth is unproven — check 'git ls-remote <url>'"
+    fi
   fi
 else
   say "no exe.dev github integration detected; App-token mode remains available"
