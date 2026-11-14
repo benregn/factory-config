@@ -1,0 +1,65 @@
+devenv.lock
+  s_d2874553f8963e::t_a3629d94ff11fe 1-65
+nix/packages.nix
+  s_d2874553f8963e::t_651565592568bb 1-169
+nix/pi-package-lock.json
+  s_d2874553f8963e::t_8eb6686a1e5ba3 1-2880
+.gitignore
+  s_76ff4c03895b51::t_4a738d487576fa 1-6
+README.md
+  s_76ff4c03895b51::t_829fe07e761549 1-112
+bin/factory
+  s_76ff4c03895b51::t_1a151c8c113464 1-590
+bin/factory-git-credential
+  s_76ff4c03895b51::t_c3d25d17aa4cb6 1-33
+bootstrap-vm.sh
+  s_76ff4c03895b51::t_4a69786a9068b6 1-113
+contrib/mint-app-token.sh
+  s_76ff4c03895b51::t_0721878cee8b88 1-57
+devenv.nix
+  s_76ff4c03895b51::t_430e695d678611 1-42
+devenv.yaml
+  s_76ff4c03895b51::t_f13228a5c912ad 1-4
+docs/credentials.md
+  s_76ff4c03895b51::t_73cecd397bc1da 1-85
+docs/project-integration.md
+  s_76ff4c03895b51::t_27f6bbe35bc5e6 1-74
+profiles/factory/devenv.nix
+  s_76ff4c03895b51::t_e936880be946a2 1-35
+resources/extensions/common.ts
+  s_76ff4c03895b51::t_f6bf702ee8785d 1-81
+resources/skills/factory-acceptance/SKILL.md
+  s_76ff4c03895b51::t_339d6ca93668c6 1-12
+resources/skills/factory-checks/SKILL.md
+  s_76ff4c03895b51::t_e39cba1854ce3d 1-16
+resources/skills/factory-code-review/SKILL.md
+  s_76ff4c03895b51::t_77200922f22136 1-12
+resources/skills/factory-implementation/SKILL.md
+  s_76ff4c03895b51::t_7569442529f165 1-13
+runtime/pi.json.in
+  s_76ff4c03895b51::t_3db96663dbfb56 1-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9a390afcd8c4d20447153f064007ad85e867d5dd",
+  "prompts": {},
+  "sessions": {
+    "s_76ff4c03895b51": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_76ff4c03895b51",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    },
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
