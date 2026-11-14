@@ -103,8 +103,9 @@ bootstrap done.
 next steps (operator):
   1. store the GitHub App installation token:
        install -m 0600 /dev/stdin ~/.local/state/factory/secrets/github-token
-  2. clone the project at the TESTED factory revision:
-       git -c credential.helper='!factory-git-credential' \\
+  2. clone the project at the TESTED factory revision (the helper is only on
+     PATH inside a factory shell, so authenticate the first clone directly):
+       git -c http.extraHeader="Authorization: Bearer $(cat ~/.local/state/factory/secrets/github-token)" \\
          clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-N-a1
   3. prebuild the environment once before spending model tokens:
        cd ~/factory-work/<checkout>

@@ -51,7 +51,9 @@ curl_args=(
 resp="$(curl -fsSL "${curl_args[@]}" \
   "https://api.github.com/app/installations/$installation_id/access_tokens")"
 
-printf '%s' "$resp" | jq -r '.token // empty' | awk 'NF{print; exit} END{exit 1}'
+token="$(printf '%s' "$resp" | jq -r '.token // empty')"
+[ -n "$token" ] || { echo "no token in installation response" >&2; exit 1; }
+printf '%s\n' "$token"
 # The token expires in ~1 hour; $resp also carries .expires_at for reference:
 expires="$(printf '%s' "$resp" | jq -r '.expires_at // "?"')"
 printf 'token minted, expires %s\n' "$expires" >&2

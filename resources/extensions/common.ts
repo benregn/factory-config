@@ -9,7 +9,7 @@
 
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const AUDIT_LOG = process.env.FACTORY_AUDIT_LOG ?? "";
@@ -27,7 +27,7 @@ function audit(line: string): void {
 	}
 }
 
-function makeTaskTool(task: "factory:prepare" | "factory:check") {
+function makeTaskTool(pi: ExtensionAPI, task: "factory:prepare" | "factory:check") {
 	const name = task === "factory:check" ? "factory_check" : "factory_prepare";
 	return defineTool({
 		name,
@@ -73,8 +73,8 @@ function makeTaskTool(task: "factory:prepare" | "factory:check") {
 }
 
 export default function (pi: ExtensionAPI) {
-	pi.registerTool(makeTaskTool("factory:prepare"));
-	pi.registerTool(makeTaskTool("factory:check"));
+	pi.registerTool(makeTaskTool(pi, "factory:prepare"));
+	pi.registerTool(makeTaskTool(pi, "factory:check"));
 	pi.on("session_start", async () => {
 		audit(`session_start cwd=${process.cwd()} mode=${process.env.PI_MODE ?? ""}`);
 	});

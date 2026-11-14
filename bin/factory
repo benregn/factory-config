@@ -195,14 +195,16 @@ doctor() {
     [ "$(stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || stat -c '%a' "$TOKEN_FILE" 2>/dev/null)" = "600" ] \
       && pass "github token file present (0600)" \
       || warn "$TOKEN_FILE should be mode 0600"
-    local login
-    if login="$(gh_as_app api user --jq '.login' 2>/dev/null)"; then
-      case "$login" in
-        *\[bot\] | *-bot) pass "gh authenticates as GitHub App: $login" ;;
-        *) warn "gh authenticates as $login, not an App [bot]; check $TOKEN_FILE" ;;
-      esac
+    # Installation tokens cannot call /user (that is a user-token endpoint);
+    # prove the token the way the job uses it: read access to the allowlisted repo.
+    if [ -n "${ALLOWED_REPO:-}" ]; then
+      if gh_as_app api "repos/$ALLOWED_REPO" --jq '.full_name' >/dev/null 2>&1; then
+        pass "App installation token reads $ALLOWED_REPO"
+      else
+        warn "gh API call to $ALLOWED_REPO with stored token failed (expired? no network? no repo scope?)"
+      fi
     else
-      warn "gh API call with stored token failed (expired token? no network?)"
+      warn "cannot verify token access; set FACTORY_ALLOWED_REPO"
     fi
   else
     printf 'FAIL %s missing; see docs/credentials.md to store the App installation token\n' "$TOKEN_FILE" >&2
@@ -323,6 +325,7 @@ run() {
   local job="$FACTORY_STATE_DIR/jobs/$job_name"
   local sub_key="$owner-$repo-issue-$number-attempt-$attempt"
   mkdir -p "$FACTORY_STATE_DIR/jobs" "$FACTORY_SECRETS"
+  chmod 700 "$FACTORY_SECRETS" 2>/dev/null || true
   mkdir "$job" 2>/dev/null || fail "run: job $job already exists; pick a new --attempt or inspect the old one"
   printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
 
@@ -517,7 +520,7 @@ status() {
       [.runs[]? | select(.submissionKey == $k or .submission_key == $k)][0]
       | .runId // .id // empty' 2>/dev/null || true)"
     if [ -n "$run_id" ]; then
-      receipt_state "$job" "$state" "run id reconciled" "$run_id"
+      receipt_state "$job" active "run id reconciled by submission key" "$run_id"
       pass "reconciled run id: $run_id"
     elif [ "$state" = "prepared" ] || [ "$state" = "validated" ] || [ "$state" = "failed" ]; then
       # Nothing was ever submitted under this key, so no run can exist: the
@@ -525,7 +528,7 @@ status() {
       if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
         rm -f "$ACTIVE_MARKER"
       fi
-      receipt_state "$job" aborted "no run ever submitted; cleared by operator inspection"
+      receipt_state "$job" aborted "no run found for submission key; cleared by operator inspection"
       pass "no zeroshot run for key $key; job aborted safely, marker cleared"
       return 0
     else
@@ -540,7 +543,7 @@ status() {
 
   phase="$(printf '%s' "$st" | jq -r '.phase // .status // empty' 2>/dev/null)"
   term="$(printf '%s' "$st" | jq -r '.terminalResult // .terminal_result // empty' 2>/dev/null)"
-  receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? // empty | strings' 2>/dev/null | sort -u || true)"
+  receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? | select(type == "string")' 2>/dev/null | sort -u || true)"
 
   if [ -n "$receipt_urls" ]; then
     note "delivery links:"

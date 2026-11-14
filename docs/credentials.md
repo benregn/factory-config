@@ -50,12 +50,19 @@ token, and v1 has no refresh broker.
 
 ## 3. Verify identity
 
+Installation tokens cannot call `/user` (that endpoint is for user tokens).
+Prove the token the way the job uses it — read access on the allowlisted
+repository and, for identity, the installation's repository list:
+
 ```sh
-GH_TOKEN="$(cat ~/.local/state/factory/secrets/github-token)" gh api user --jq .login
-# -> your-app-name[bot]
+GH_TOKEN="$(cat ~/.local/state/factory/secrets/github-token)" \
+  gh api repos/benregn/sound-shelf --jq .full_name
+GH_TOKEN="$(cat ~/.local/state/factory/secrets/github-token)" \
+  gh api installation/repositories --jq '.repositories[].full_name'
+# -> benregn/sound-shelf   (only repos the App is installed on)
 ```
 
-`factory doctor` performs the same check and warns on a personal login.
+`factory doctor` performs the repo-access check and warns on failure.
 
 ## 4. Protect main (once, repo settings)
 

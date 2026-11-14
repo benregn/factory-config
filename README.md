@@ -45,8 +45,10 @@ branch (`docs/project-integration.md`), `docs/credentials.md` satisfied
 `FACTORY_ALLOWED_REPO=owner/repo` set.
 
 ```sh
-# fresh clone per attempt, authenticated as the App
-git -c credential.helper='!factory-git-credential' \
+# fresh clone per attempt, authenticated as the App. The helper is only on
+# PATH inside a factory shell, so the first clone authenticates with a
+# one-shot header read straight from the secrets file (0600).
+git -c http.extraHeader="Authorization: Bearer $(cat ~/.local/state/factory/secrets/github-token)" \
   clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-123-a1
 cd ~/factory-work/REPO-issue-123-a1
 git switch -c factory/issue-123-a1 origin/main

@@ -24,6 +24,12 @@ for both local and VM execution. For local module development, use devenv's
 input override (`devenv --override-input software-factory path:../factory-config`)
 and never commit a lock that points at a local filesystem.
 
+If a `git+file:` (or `path:`) input is used temporarily instead, note that its
+lock entry carries no rev, so the devenv eval cache cannot tell when the
+factory source changed — run factory shells with `--no-eval-cache` after each
+factory commit, or prefer `--override-input` per invocation. This wrinkle goes
+away with the locked `github:` input, which pins rev + narHash.
+
 ## 2. `devenv.nix` — define the two tasks inside `profiles.factory.module`
 
 ```nix
