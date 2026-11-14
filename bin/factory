@@ -46,23 +46,50 @@ load_config() {
     . "$CONFIG_FILE"
   fi
   ALLOWED_REPO="${FACTORY_ALLOWED_REPO:-${ALLOWED_REPO:-}}"
+  # GH_HOST selects the credential mode: set (e.g. exe.dev's internal GitHub)
+  # -> gh's ambient auth for that host; unset -> GitHub App installation token.
+  # Export it so gh, git helpers and the detached controller inherit the mode.
+  if [ -n "${GH_HOST:-}" ]; then export GH_HOST; fi
 }
 
+cred_host() { printf '%s\n' "${GH_HOST:-github.com}"; }
+
 repo_from_remote() {
-  # Prints owner/name for an https github remote, else nothing.
-  local url
+  # Prints owner/name for an https remote on the configured host, else nothing.
+  local url host path
+  host="$(cred_host)"
   url="$(git remote get-url origin 2>/dev/null || true)"
   case "$url" in
-    https://github.com/*/*.git) printf '%s\n' "${url#https://github.com/}" | sed 's/\.git$//' ;;
-    https://github.com/*/*) printf '%s\n' "${url#https://github.com/}" ;;
+    "https://$host/"*/*)
+      path="${url#"https://$host/"}"; path="${path%.git}"
+      case "$path" in
+        */*/* | */ | /* | "") return 1 ;;
+        */*) printf '%s\n' "$path" ;;
+        *) return 1 ;;
+      esac
+      ;;
     *) return 1 ;;
   esac
 }
 
-gh_as_app() {
-  # gh authenticated as the App for read/API use inside wrapper commands.
-  [ -r "$TOKEN_FILE" ] || return 1
-  GH_TOKEN="$(cat "$TOKEN_FILE")" gh "$@"
+gh_authed() {
+  # gh for read/API use inside wrapper commands — ambient host creds when
+  # GH_HOST is set, otherwise GH_TOKEN fed from the App token file.
+  if [ -n "${GH_HOST:-}" ]; then
+    gh "$@"
+  else
+    [ -r "$TOKEN_FILE" ] || return 1
+    GH_TOKEN="$(cat "$TOKEN_FILE")" gh "$@"
+  fi
+}
+
+factory_token() {
+  # The token used for git transport and the zeroshot 'github' connection.
+  if [ -n "${GH_HOST:-}" ]; then
+    gh auth token --hostname "$GH_HOST" 2>/dev/null
+  else
+    [ -r "$TOKEN_FILE" ] && cat "$TOKEN_FILE"
+  fi
 }
 
 # ---------------------------------------------------------------- doctor ---
@@ -141,10 +168,10 @@ doctor() {
     local branch remote_repo base
     branch="$(git rev-parse --abbrev-ref HEAD)"
     if remote_repo="$(repo_from_remote)"; then
-      pass "repository $remote_repo (https origin)"
+      pass "repository $remote_repo (https origin via $(cred_host))"
     else
-      printf 'FAIL origin is not a credential-free https://github.com remote (got: %s)\n' \
-        "$(git remote get-url origin 2>/dev/null || echo none)" >&2
+      printf 'FAIL origin is not a credential-free https://%s remote (got: %s)\n' \
+        "$(cred_host)" "$(git remote get-url origin 2>/dev/null || echo none)" >&2
       problems=$((problems + 1))
     fi
     if [ -n "${ALLOWED_REPO:-}" ]; then
@@ -191,14 +218,39 @@ doctor() {
     fi
   fi
 
-  if [ -r "$TOKEN_FILE" ]; then
+  if [ -n "${GH_HOST:-}" ]; then
+    pass "credential mode: GH_HOST=$GH_HOST (ambient gh auth; no App token file needed)"
+    if gh auth token --hostname "$GH_HOST" >/dev/null 2>&1; then
+      pass "gh holds a credential for $GH_HOST"
+    else
+      printf 'FAIL no gh credential for %s; authenticate gh for that host (gh auth status --hostname %s)\n' \
+        "$GH_HOST" "$GH_HOST" >&2
+      problems=$((problems + 1))
+    fi
+    if [ -n "${ALLOWED_REPO:-}" ]; then
+      if gh_authed api "repos/$ALLOWED_REPO" --jq '.full_name' >/dev/null 2>&1; then
+        pass "gh reads $ALLOWED_REPO via $GH_HOST"
+      else
+        warn "gh API call to $ALLOWED_REPO via $GH_HOST failed (no access? proxy down?)"
+      fi
+    else
+      warn "cannot verify repo access; set FACTORY_ALLOWED_REPO"
+    fi
+    local login
+    login="$(gh_authed api user --jq '.login' 2>/dev/null || true)"
+    if [ -n "$login" ]; then
+      note "gh identity on $GH_HOST: $login (verify this is the intended PR author)"
+    else
+      note "gh identity on $GH_HOST: unknown (non-user token; check who authors the PR on delivery)"
+    fi
+  elif [ -r "$TOKEN_FILE" ]; then
     [ "$(stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || stat -c '%a' "$TOKEN_FILE" 2>/dev/null)" = "600" ] \
       && pass "github token file present (0600)" \
       || warn "$TOKEN_FILE should be mode 0600"
     # Installation tokens cannot call /user (that is a user-token endpoint);
     # prove the token the way the job uses it: read access to the allowlisted repo.
     if [ -n "${ALLOWED_REPO:-}" ]; then
-      if gh_as_app api "repos/$ALLOWED_REPO" --jq '.full_name' >/dev/null 2>&1; then
+      if gh_authed api "repos/$ALLOWED_REPO" --jq '.full_name' >/dev/null 2>&1; then
         pass "App installation token reads $ALLOWED_REPO"
       else
         warn "gh API call to $ALLOWED_REPO with stored token failed (expired? no network? no repo scope?)"
@@ -281,7 +333,7 @@ run() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "run: not inside a git work tree"
   local workspace remote_repo
   workspace="$(git rev-parse --show-toplevel)"
-  remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://github.com remote, got: $(git remote get-url origin || echo none)"
+  remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://$(cred_host) remote, got: $(git remote get-url origin || echo none)"
   [ "$remote_repo" = "$full_repo" ] || fail "run: checkout repo $remote_repo != issue repo $full_repo"
 
   local branch base
@@ -292,19 +344,27 @@ run() {
   [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
   [ -n "$(git status --porcelain)" ] && fail "run: checkout not clean; delivery requires a clean tree"
 
-  # git transport + API identity: per-repo credential helper fed from the token
-  # file (works in the detached controller's minimal environment). Reset the
-  # inherited helper chain first — without `credential.helper ''`, global
-  # helpers (osxkeychain → the operator's personal PAT) would answer whenever
-  # the factory helper cannot.
+  # git transport + API identity: per-repo credential helper scoped to the
+  # configured host (works in the detached controller's minimal environment).
+  # Reset the inherited helper chain first — without `credential.helper ''`,
+  # global helpers (osxkeychain → the operator's personal PAT) would answer
+  # whenever the factory helper cannot.
+  local cred_host_cfg
+  cred_host_cfg="$(cred_host)"
   if [ -n "$(git config --local --get-all credential.helper 2>/dev/null || true)" ] \
-    || [ "$(git config credential.https://github.com.helper || true)" != "!factory-git-credential" ]; then
+    || [ "$(git config "credential.https://$cred_host_cfg.helper" || true)" != "!factory-git-credential" ]; then
     git config --unset-all credential.helper 2>/dev/null || true
     git config credential.helper ''
-    git config credential.https://github.com.helper '!factory-git-credential'
-    note "credential chain reset; github.com -> !factory-git-credential only"
+    git config "credential.https://$cred_host_cfg.helper" '!factory-git-credential'
+    note "credential chain reset; $cred_host_cfg -> !factory-git-credential only"
   fi
-  [ -r "$TOKEN_FILE" ] || fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
+  if [ -z "$(factory_token || true)" ]; then
+    if [ -n "${GH_HOST:-}" ]; then
+      fail "run: no gh credential for $GH_HOST; authenticate gh for that host first"
+    else
+      fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
+    fi
+  fi
 
   # Upstream must be the remote base for PR delivery.
   if ! git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1; then
@@ -338,12 +398,12 @@ run() {
   local receipt="$job/receipt.json"
   jq -n --arg state "prepared" --arg key "$sub_key" '{state:$state, submissionKey:$key}' >"$receipt"
 
-  note "fetching issue $full_repo#$number as the App..."
-  if ! gh_as_app issue view "$number" --repo "$full_repo" \
+  note "fetching issue $full_repo#$number via $(cred_host)..."
+  if ! gh_authed issue view "$number" --repo "$full_repo" \
     --json number,title,body,url,author,labels,state,createdAt,updatedAt >"$job/issue.json"; then
     receipt_state "$job" failed "issue fetch failed"
     rm -f "$ACTIVE_MARKER"
-    fail "run: could not fetch issue $full_repo#$number as the App identity"
+    fail "run: could not fetch issue $full_repo#$number via $(cred_host)"
   fi
   local issue_title issue_url_frozen base_sha created_at
   issue_title="$(jq -r '.title' "$job/issue.json")"
@@ -407,12 +467,16 @@ run() {
       || warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
   fi
 
-  # Sync the delivery credential from the secrets file (single source).
-  if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --rawfile t "$TOKEN_FILE" '$t')" \
+  # Sync the delivery credential (single source per mode: gh's host credential
+  # when GH_HOST is set, else the secrets file).
+  local delivery_token
+  delivery_token="$(factory_token)" \
+    || { receipt_state "$job" failed "no delivery token"; rm -f "$ACTIVE_MARKER"; fail "run: no delivery token available"; }
+  if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$delivery_token" '$t')" \
     | zeroshot connection set github --json-stdin >/dev/null 2>&1; then
     receipt_state "$job" failed "zeroshot connection set failed"
     rm -f "$ACTIVE_MARKER"
-    fail "run: could not register github connection from $TOKEN_FILE"
+    fail "run: could not register github connection"
   fi
   note "zeroshot connection 'github' synced"
 
@@ -579,6 +643,8 @@ factory — Zeroshot software-factory wrapper (v1)
 
 Environment:
   FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)
+  GH_HOST                github.com (unset) = App token mode;
+                         a GHES/proxy host (e.g. github.int.exe.xyz) = ambient gh auth mode
   FACTORY_STATE_DIR      job receipts + active marker (~/.local/state/factory)
   FACTORY_WORK_ROOT      job checkouts (~/factory-work)
   FACTORY_PI_{PROVIDER,MODEL,EFFORT}   model lane (openai, openai-codex/gpt-6-luna, high)

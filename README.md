@@ -94,7 +94,12 @@ there — it isn't required, since this path needs no repo credential on the VM.
 then the same flow as local — clone at the **same tested factory revision**
 (the project's lock pins it), doctor, prepare, services, `factory run`. Keep
 the SSH observation session disposable; a second terminal watches status.
-See `docs/credentials.md` for the exe.dev GitHub-integration caveat.
+
+On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
+
+- `export GH_HOST=github.int.exe.xyz` → ambient `gh` auth through exe.dev's
+  internal GitHub; no token file needed (`gh repo clone …` for the checkout).
+- Unset `GH_HOST` → the App installation token file, exactly as on the laptop.
 
 ## Recovery (all manual in v1)
 

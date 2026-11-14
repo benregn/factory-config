@@ -83,10 +83,36 @@ Prove it before treating an open PR as a factory delivery: try pushing to
 `main` directly (must fail), approve-less merge (must fail), and confirm the
 App's PR sits "waiting for review" until you approve.
 
-## 5. exe.dev GitHub integration (alternative, unproven)
+## 5. exe.dev GitHub integration (GH_HOST mode)
 
-exe.dev's `github.int.exe.xyz` proxy can clone/push without a VM-local token,
-but its compatibility with Zeroshot's native forge delivery is **not
-established**. Smoke-test it on the VM first; if PR delivery fails, use the
-custom App above against ordinary `github.com` URLs — never fall back to a
-personal token.
+On exe.dev, `GH_HOST=github.int.exe.xyz` gives `gh` ambient credentials through
+the internal GitHub host — no App token file is needed on the VM. The factory
+tools treat **`GH_HOST` as the credential-mode switch**:
+
+- **Unset** → App mode: `secrets/github-token` file (sections 1–3), helper
+  answers for `github.com`, canonical `https://github.com/...` remotes.
+- **Set** → proxy mode: `gh`'s stored credential for `$GH_HOST` drives the
+  repo-access check, the issue fetch, `factory-git-credential` (`gh auth token
+  --hostname $GH_HOST`), and the `github.GH_TOKEN` delivery connection. Clones
+  use `https://$GH_HOST/OWNER/REPO.git` (`gh repo clone` produces this
+  automatically).
+
+Setup on the VM:
+
+```sh
+export GH_HOST=github.int.exe.xyz          # or add to ~/.config/factory/config
+gh auth status --hostname $GH_HOST         # must show a logged-in credential
+gh repo clone benregn/sound-shelf ~/factory-work/sound-shelf-issue-N-a1
+cd ~/factory-work/sound-shelf-issue-N-a1
+git switch -c factory/issue-N-a1 origin/main
+devenv --profile factory shell factory doctor   # reports "credential mode: GH_HOST=..."
+```
+
+Issue URLs passed to `factory run` stay canonical `https://github.com/...`.
+
+Two things to verify on the first proxy-mode run (the spec's VM attribution
+check): **who authors the PR** — the exe.dev credential may not be your App;
+`factory doctor` prints the identity it can see — and that the protected-main
+ruleset still applies to PRs it opens. If delivery fails or attribution is
+wrong, fall back to the App path above (sections 1–3) — never to a personal
+token.
