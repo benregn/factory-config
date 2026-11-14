@@ -84,9 +84,14 @@ gh_authed() {
 }
 
 factory_token() {
-  # The token used for git transport and the zeroshot 'github' connection.
+  # Value synced into the zeroshot 'github' connection.
   if [ -n "${GH_HOST:-}" ]; then
-    gh auth token --hostname "$GH_HOST" 2>/dev/null
+    # exe.dev injects real auth at the proxy; gh often holds only an empty
+    # credential entry, so fall back to a placeholder — it exists only to
+    # satisfy the connection binding; the proxy does the actual auth.
+    local tok
+    tok="$(gh auth token --hostname "$GH_HOST" 2>/dev/null || true)"
+    printf '%s\n' "${tok:-exe-ambient}"
   else
     [ -r "$TOKEN_FILE" ] && cat "$TOKEN_FILE"
   fi
@@ -220,10 +225,15 @@ doctor() {
 
   if [ -n "${GH_HOST:-}" ]; then
     pass "credential mode: GH_HOST=$GH_HOST (ambient gh auth; no App token file needed)"
-    if gh auth token --hostname "$GH_HOST" >/dev/null 2>&1; then
-      pass "gh holds a credential for $GH_HOST"
+    if gh_authed api rate_limit --jq '.rate.limit' >/dev/null 2>&1; then
+      pass "gh API works via $GH_HOST"
+      if gh auth token --hostname "$GH_HOST" >/dev/null 2>&1; then
+        note "extractable gh credential present"
+      else
+        note "no extractable token — auth is proxy-injected (normal for exe.dev)"
+      fi
     else
-      printf 'FAIL no gh credential for %s; authenticate gh for that host (gh auth status --hostname %s)\n' \
+      printf 'FAIL gh API calls fail via %s; check the integration (GH_HOST=%s gh api rate_limit)\n' \
         "$GH_HOST" "$GH_HOST" >&2
       problems=$((problems + 1))
     fi
@@ -365,12 +375,12 @@ run() {
     git config "credential.https://$cred_host_cfg.helper" '!factory-git-credential'
     note "credential chain reset; $cred_host_cfg -> !factory-git-credential only"
   fi
-  if [ -z "$(factory_token || true)" ]; then
-    if [ -n "${GH_HOST:-}" ]; then
-      fail "run: no gh credential for $GH_HOST; authenticate gh for that host first"
-    else
-      fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
-    fi
+  if [ -n "${GH_HOST:-}" ]; then
+    # Proxy mode: no extractable token is expected; prove ambient API access.
+    gh_authed api rate_limit >/dev/null 2>&1 \
+      || fail "run: gh API calls fail via $GH_HOST (GH_HOST=$GH_HOST gh api rate_limit to debug)"
+  else
+    [ -r "$TOKEN_FILE" ] || fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
   fi
 
   # Upstream must be the remote base for PR delivery.

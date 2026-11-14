@@ -183,15 +183,16 @@ if [ -n "$GITHUB_HOST" ]; then
   # (needed for `gh api`/`gh issue view`), and whether git itself can fetch
   # ambiently — exe.dev may inject auth at the proxy so git works with no token.
   if command -v gh >/dev/null 2>&1; then
-    if gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1; then
-      ok "gh already holds a credential for $GITHUB_HOST"
+    if GH_HOST="$GITHUB_HOST" gh api rate_limit >/dev/null 2>&1; then
+      ok "gh API calls work via $GITHUB_HOST"
+      gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1 \
+        && ok "extractable gh credential for $GITHUB_HOST" \
+        || say "note: no extractable token — auth is proxy-injected (normal for exe.dev)"
       gh auth setup-git --hostname "$GITHUB_HOST" >/dev/null 2>&1 \
         && ok "gh is the git credential helper for $GITHUB_HOST" \
         || say "note: 'gh auth setup-git' failed; internal-host git auth relies on ambient credentials"
     else
-      say "note: no extractable gh credential for $GITHUB_HOST — if auth is proxy-injected,"
-      say "      git still works but 'gh api' calls may need one; verify with"
-      say "      'GH_HOST=$GITHUB_HOST gh api rate_limit'"
+      say "WARN gh API calls fail via $GITHUB_HOST; debug with 'GH_HOST=$GITHUB_HOST gh api rate_limit'"
     fi
   else
     say "note: gh is not on PATH here; the factory profile supplies it — verify later with"
