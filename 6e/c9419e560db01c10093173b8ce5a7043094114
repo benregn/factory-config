@@ -1,0 +1,20 @@
+bin/factory
+  s_d2874553f8963e::t_ae42d43ca56238 296-299,301-303,305
+  s_d2874553f8963e::t_70e062235fc9a3 300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ec9419e560db01c10093173b8ce5a7043094114",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
