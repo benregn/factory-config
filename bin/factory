@@ -282,7 +282,8 @@ doctor() {
     if printf '%s' "$conns" | jq -e '.connections[]? | select(.key == "github")' >/dev/null 2>&1; then
       pass "zeroshot connection 'github' registered (GH_TOKEN delivery)"
     else
-      warn "zeroshot connection 'github' not set; factory run syncs it from $TOKEN_FILE before submit"
+      local src="${GH_HOST:+gh credential for $GH_HOST}"
+      warn "zeroshot connection 'github' not set; factory run syncs it from ${src:-$TOKEN_FILE} before submit"
     fi
   fi
 
