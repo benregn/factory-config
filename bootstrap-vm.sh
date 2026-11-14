@@ -141,6 +141,49 @@ for d in "$HOME/factory-work" "$HOME/.local/state/factory" "$HOME/.local/state/z
   esac
 done
 
+# --- 3b. exe.dev GitHub integration (auto-detect; persist to config) ----------
+# exe.dev VMs expose attached integrations via the reflection endpoint. A
+# 'github' integration means GH_HOST=<internal host> gives gh ambient
+# credentials — no App token file needed. Persist it to the factory config so
+# `factory` and factory-git-credential pick it up under any environment.
+GITHUB_HOST=""
+if command -v curl >/dev/null 2>&1; then
+  INTEGRATIONS="$(curl -fsS --max-time 8 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
+  if printf '%s' "$INTEGRATIONS" | grep -q '"type"[[:space:]]*:[[:space:]]*"github"'; then
+    GITHUB_HOST="$(printf '%s' "$INTEGRATIONS" \
+      | grep -oE 'https://[^/"[:space:]]+' | grep -m1 github | sed 's#https://##')"
+    GITHUB_HOST="${GITHUB_HOST:-github.int.exe.xyz}"
+  fi
+fi
+
+if [ -n "$GITHUB_HOST" ]; then
+  ok "exe.dev github integration detected -> GH_HOST=$GITHUB_HOST"
+  mkdir -p "$HOME/.config/factory"
+  FACTORY_CONFIG_FILE="$HOME/.config/factory/config"
+  if grep -qsE '^[[:space:]]*GH_HOST=' "$FACTORY_CONFIG_FILE" 2>/dev/null; then
+    if grep -qsE "^[[:space:]]*GH_HOST=${GITHUB_HOST}[[:space:]]*\$" "$FACTORY_CONFIG_FILE"; then
+      ok "GH_HOST already persisted in $FACTORY_CONFIG_FILE"
+    else
+      say "WARN $FACTORY_CONFIG_FILE sets a different GH_HOST; leaving it unchanged"
+    fi
+  else
+    printf 'GH_HOST=%s\n' "$GITHUB_HOST" >> "$FACTORY_CONFIG_FILE"
+    ok "persisted GH_HOST=$GITHUB_HOST to $FACTORY_CONFIG_FILE"
+  fi
+  if command -v gh >/dev/null 2>&1; then
+    if gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1; then
+      ok "gh already holds a credential for $GITHUB_HOST"
+    else
+      say "WARN gh has no credential for $GITHUB_HOST; check 'GH_HOST=$GITHUB_HOST gh auth status'"
+    fi
+  else
+    say "note: gh is not on PATH here; the factory profile supplies it — verify later with"
+    say "      'GH_HOST=$GITHUB_HOST gh auth status' inside the factory shell"
+  fi
+else
+  say "no exe.dev github integration detected; App-token mode remains available"
+fi
+
 # --- 4. Persistent user-session policy (detached run survives logout) -------
 if command -v loginctl >/dev/null 2>&1; then
   if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo no)" != "yes" ]; then
@@ -163,7 +206,8 @@ cat <<EOF
 bootstrap done.
 next steps (operator):
   1. credentials — pick ONE mode (docs/credentials.md):
-     a) exe.dev proxy:  export GH_HOST=github.int.exe.xyz  (ambient gh auth)
+     a) exe.dev proxy:  done automatically above when the github integration
+                        is attached (GH_HOST persisted to ~/.config/factory/config)
      b) GitHub App:     install -m 0600 /dev/stdin \\
                           ~/.local/state/factory/secrets/github-token
   2. clone the project at the TESTED factory revision (the helper is only on

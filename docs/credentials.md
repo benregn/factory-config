@@ -86,8 +86,16 @@ App's PR sits "waiting for review" until you approve.
 ## 5. exe.dev GitHub integration (GH_HOST mode)
 
 On exe.dev, `GH_HOST=github.int.exe.xyz` gives `gh` ambient credentials through
-the internal GitHub host — no App token file is needed on the VM. The factory
-tools treat **`GH_HOST` as the credential-mode switch**:
+the internal GitHub host — no App token file is needed on the VM.
+`bootstrap-vm.sh` detects this automatically: it queries
+`https://reflection.int.exe.xyz/integrations`, and when a `type: "github"`
+integration is attached it persists `GH_HOST=<host>` (parsed from the
+integration's clone URL, falling back to `github.int.exe.xyz`) into
+`~/.config/factory/config`, which `factory` and the credential helper already
+consume. `factory doctor` also hints at the integration when it finds one and
+no token file exists.
+
+The factory tools treat **`GH_HOST` as the credential-mode switch**:
 
 - **Unset** → App mode: `secrets/github-token` file (sections 1–3), helper
   answers for `github.com`, canonical `https://github.com/...` remotes.
@@ -97,7 +105,8 @@ tools treat **`GH_HOST` as the credential-mode switch**:
   use `https://$GH_HOST/OWNER/REPO.git` (`gh repo clone` produces this
   automatically).
 
-Setup on the VM:
+Setup on the VM (when bootstrap already persisted GH_HOST, only the clone is
+needed; otherwise export it yourself first):
 
 ```sh
 export GH_HOST=github.int.exe.xyz          # or add to ~/.config/factory/config

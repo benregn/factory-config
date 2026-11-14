@@ -260,6 +260,13 @@ doctor() {
     fi
   else
     printf 'FAIL %s missing; see docs/credentials.md to store the App installation token\n' "$TOKEN_FILE" >&2
+    # On exe.dev a github integration makes the token file unnecessary — hint it.
+    local ints exe_host
+    ints="$(curl -fsS --max-time 3 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
+    if printf '%s' "$ints" | grep -q '"type"[[:space:]]*:[[:space:]]*"github"'; then
+      exe_host="$(printf '%s' "$ints" | grep -oE 'https://[^/"[:space:]]+' | grep -m1 github | sed 's#https://##')"
+      note "exe.dev github integration detected — export GH_HOST=${exe_host:-github.int.exe.xyz} (or add to $CONFIG_FILE) instead"
+    fi
     problems=$((problems + 1))
   fi
 
