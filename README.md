@@ -54,8 +54,8 @@ cd ~/factory-work/REPO-issue-123-a1
 git switch -c factory/issue-123-a1 origin/main
 
 devenv --profile factory shell factory doctor          # + --smoke for a headless pi probe
-devenv --profile factory tasks run factory:prepare
-devenv --profile factory up -d                         # only if checks need services (e.g. Postgres)
+devenv --profile factory up -d                         # start required services first
+devenv --profile factory tasks run factory:prepare     # setup may need them (e.g. `mix setup` -> ecto.setup needs Postgres)
 
 devenv --profile factory shell factory run \
   https://github.com/OWNER/REPO/issues/123 --attempt 1

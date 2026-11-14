@@ -62,6 +62,7 @@ Rules the tasks must satisfy:
 ```sh
 devenv shell                        # unchanged: no factory packages/tasks
 devenv --profile factory shell factory doctor
+devenv --profile factory up -d      # services first — prepare may need them (e.g. Postgres)
 devenv --profile factory tasks run factory:prepare
 devenv --profile factory tasks run factory:check
 devenv update                       # or enter any shell to refresh devenv.lock
