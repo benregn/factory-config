@@ -1,0 +1,37 @@
+README.md
+  s_d2874553f8963e::t_5a8ecb11b998fe 48-51
+docs/credentials.md
+  s_d2874553f8963e::t_13110e6ffbd62b 53-56,58-62,65
+bootstrap-vm.sh
+  s_d2874553f8963e::t_581b92a19dab88 106-108
+resources/extensions/common.ts
+  s_d2874553f8963e::t_51bdb2468b27be 12
+  s_d2874553f8963e::t_712616e9347465 76-77
+  s_d2874553f8963e::t_a085ae049522ca 30
+docs/project-integration.md
+  s_d2874553f8963e::t_d004a14fed08f5 27-32
+contrib/mint-app-token.sh
+  s_d2874553f8963e::t_5d6ee6d4658df2 54-56
+bin/factory
+  s_d2874553f8963e::t_74e6682e37d502 523
+  s_d2874553f8963e::t_5e3b52ddbe087e 198-205,207
+  s_d2874553f8963e::t_f083c68e0acb5d 546
+  s_d2874553f8963e::t_ef07a0e2e7e802 531
+  s_d2874553f8963e::t_fad3eaa6b2776f 328
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcf3d3a6ccd03c56256374a207bc7928a8f38e5e",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
