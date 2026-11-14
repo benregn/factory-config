@@ -1,0 +1,590 @@
+#!/usr/bin/env bash
+# factory — tiny wrapper around native Zeroshot for the software-factory MVP.
+#
+#   factory doctor [--smoke]   check tools, checkout, state, auth, resources
+#   factory run ISSUE_URL --attempt N
+#                              snapshot the issue, validate, submit detached
+#   factory status [JOB_DIR]   show run state and delivery receipt / PR URL
+#
+# Everything mutable lives outside the checkout and outside /nix/store:
+#   checkouts : $FACTORY_WORK_ROOT   (default ~/factory-work)
+#   receipts  : $FACTORY_STATE_DIR   (default ~/.local/state/factory)
+#   zeroshot  : $ZEROSHOT_STATE_DIR  (default ~/.local/state/zeroshot)
+set -euo pipefail
+
+FACTORY_HOME="${FACTORY_HOME:-@FACTORY_HOME@}"
+FACTORY_STATE_DIR="${FACTORY_STATE_DIR:-$HOME/.local/state/factory}"
+FACTORY_WORK_ROOT="${FACTORY_WORK_ROOT:-$HOME/factory-work}"
+FACTORY_SECRETS="$FACTORY_STATE_DIR/secrets"
+TOKEN_FILE="$FACTORY_SECRETS/github-token"
+ACTIVE_MARKER="$FACTORY_STATE_DIR/active"
+RUNTIME_TEMPLATE="$FACTORY_HOME/runtime/pi.json.in"
+CONFIG_FILE="${FACTORY_CONFIG:-$HOME/.config/factory/config}"
+
+# Pinned expectations (kept in sync with nix/packages.nix).
+PIN_ZEROSHOT="11.1.0"
+PIN_PI="1.5.0"
+
+# Runtime defaults; override per environment or config file.
+PI_PROVIDER="${FACTORY_PI_PROVIDER:-openai}"
+PI_MODEL="${FACTORY_PI_MODEL:-openai-codex/gpt-6-luna}"
+PI_EFFORT="${FACTORY_PI_EFFORT:-high}"
+RUN_SIZE="${FACTORY_RUN_SIZE:-medium}"
+DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-45}"
+
+fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
+warn() { printf 'WARN %s\n' "$*" >&2; }
+note() { printf '     %s\n' "$*"; }
+pass() { printf 'PASS %s\n' "$*"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+load_config() {
+  # KEY=value lines, no expansion, no secrets.
+  if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE"
+  fi
+  ALLOWED_REPO="${FACTORY_ALLOWED_REPO:-${ALLOWED_REPO:-}}"
+}
+
+repo_from_remote() {
+  # Prints owner/name for an https github remote, else nothing.
+  local url
+  url="$(git remote get-url origin 2>/dev/null || true)"
+  case "$url" in
+    https://github.com/*/*.git) printf '%s\n' "${url#https://github.com/}" | sed 's/\.git$//' ;;
+    https://github.com/*/*) printf '%s\n' "${url#https://github.com/}" ;;
+    *) return 1 ;;
+  esac
+}
+
+gh_as_app() {
+  # gh authenticated as the App for read/API use inside wrapper commands.
+  [ -r "$TOKEN_FILE" ] || return 1
+  GH_TOKEN="$(cat "$TOKEN_FILE")" gh "$@"
+}
+
+# ---------------------------------------------------------------- doctor ---
+
+doctor() {
+  local smoke=0 tools_only=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --smoke) smoke=1 ;;
+      --tools-only) tools_only=1 ;;
+      *) fail "doctor: unknown flag $1" ;;
+    esac
+    shift
+  done
+
+  local problems=0
+  local req_version
+
+  for t in git gh jq zeroshot pi factory-git-credential; do
+    if have "$t"; then
+      pass "tool $t -> $(command -v "$t")"
+    else
+      printf 'FAIL tool %s missing from PATH\n' "$t" >&2; problems=$((problems + 1))
+    fi
+  done
+
+  req_version="$(zeroshot --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+  if [ "$req_version" = "$PIN_ZEROSHOT" ]; then
+    pass "zeroshot $req_version (pinned $PIN_ZEROSHOT)"
+  else
+    printf 'FAIL zeroshot version %s, expected pinned %s\n' "${req_version:-none}" "$PIN_ZEROSHOT" >&2
+    problems=$((problems + 1))
+  fi
+
+  req_version="$(pi --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+  if [ "$req_version" = "$PIN_PI" ]; then
+    pass "pi $req_version (pinned $PIN_PI)"
+  else
+    warn "pi version ${req_version:-none}, expected pinned $PIN_PI (audit the deployed build)"
+  fi
+
+  if [ -n "${ZEROSHOT_RESTIC:-}" ] && [ -x "${ZEROSHOT_RESTIC:-}" ]; then
+    pass "restic sidecar $ZEROSHOT_RESTIC"
+  elif have restic; then
+    pass "restic sidecar on PATH"
+  else
+    warn "restic sidecar not visible; checkpoint/snapshot features may fail"
+  fi
+
+  for f in "$RUNTIME_TEMPLATE" \
+    "$FACTORY_HOME/resources/extensions/common.ts" \
+    "$FACTORY_HOME/resources/skills/factory-implementation/SKILL.md" \
+    "$FACTORY_HOME/resources/skills/factory-acceptance/SKILL.md" \
+    "$FACTORY_HOME/resources/skills/factory-code-review/SKILL.md" \
+    "$FACTORY_HOME/resources/skills/factory-checks/SKILL.md"; do
+    if [ -f "$f" ]; then pass "resource $f"; else
+      printf 'FAIL resource %s missing\n' "$f" >&2; problems=$((problems + 1))
+    fi
+  done
+
+  jq -e . "$RUNTIME_TEMPLATE" >/dev/null 2>&1 \
+    && pass "runtime template is valid JSON" \
+    || { printf 'FAIL runtime template is not valid JSON\n' >&2; problems=$((problems + 1)); }
+
+  [ "$tools_only" -eq 1 ] && { [ "$problems" -eq 0 ] && pass "tool checks only: OK"; return "$problems"; }
+
+  # Checkout checks (required when a job checkout is the cwd).
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    local branch remote_repo base
+    branch="$(git rev-parse --abbrev-ref HEAD)"
+    if remote_repo="$(repo_from_remote)"; then
+      pass "repository $remote_repo (https origin)"
+    else
+      printf 'FAIL origin is not a credential-free https://github.com remote (got: %s)\n' \
+        "$(git remote get-url origin 2>/dev/null || echo none)" >&2
+      problems=$((problems + 1))
+    fi
+    if [ -n "${ALLOWED_REPO:-}" ]; then
+      [ "${remote_repo:-}" = "$ALLOWED_REPO" ] \
+        && pass "allowlist: $remote_repo is allowed" \
+        || { printf 'FAIL %s is not the allowlisted repo %s\n' "${remote_repo:-?}" "$ALLOWED_REPO" >&2; problems=$((problems + 1)); }
+    else
+      warn "FACTORY_ALLOWED_REPO unset; issue URLs will not be matched to a repository"
+    fi
+    base="$(git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
+    base="${base:-main}"
+    if [ "$branch" = "$base" ]; then
+      printf 'FAIL on base branch %s; run from a feature branch\n' "$base" >&2; problems=$((problems + 1))
+    elif [ "$branch" = "HEAD" ]; then
+      printf 'FAIL detached HEAD; use a feature branch\n' >&2; problems=$((problems + 1))
+    else
+      pass "feature branch $branch (base $base)"
+    fi
+    if [ -n "$(git status --porcelain)" ]; then
+      printf 'FAIL tracked/untracked changes present; checkout must be clean for delivery\n' >&2
+      git status --porcelain | head -20 | sed 's/^/     /' >&2
+      problems=$((problems + 1))
+    else
+      pass "checkout clean"
+    fi
+    pass "base SHA $(git rev-parse HEAD)"
+  else
+    warn "not inside a git work tree; checkout checks skipped"
+  fi
+
+  # State + auth.
+  mkdir -p "$FACTORY_STATE_DIR" "$FACTORY_WORK_ROOT"
+  pass "state $FACTORY_STATE_DIR; work $FACTORY_WORK_ROOT"
+
+  if [ -f "$ACTIVE_MARKER" ]; then
+    local active_job
+    active_job="$(cat "$ACTIVE_MARKER")"
+    if [ -d "$active_job" ] && [ "$(jq -r '.state' "$active_job/receipt.json" 2>/dev/null || echo unknown)" = "active" ]; then
+      warn "active job marker -> $active_job (only one job per machine)"
+    elif [ -d "$active_job" ]; then
+      warn "stale active marker -> $active_job; run \`factory status $active_job\` to reconcile"
+    else
+      warn "active marker points at missing job $active_job; reconcile before submitting"
+    fi
+  fi
+
+  if [ -r "$TOKEN_FILE" ]; then
+    [ "$(stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || stat -c '%a' "$TOKEN_FILE" 2>/dev/null)" = "600" ] \
+      && pass "github token file present (0600)" \
+      || warn "$TOKEN_FILE should be mode 0600"
+    local login
+    if login="$(gh_as_app api user --jq '.login' 2>/dev/null)"; then
+      case "$login" in
+        *\[bot\] | *-bot) pass "gh authenticates as GitHub App: $login" ;;
+        *) warn "gh authenticates as $login, not an App [bot]; check $TOKEN_FILE" ;;
+      esac
+    else
+      warn "gh API call with stored token failed (expired token? no network?)"
+    fi
+  else
+    printf 'FAIL %s missing; see docs/credentials.md to store the App installation token\n' "$TOKEN_FILE" >&2
+    problems=$((problems + 1))
+  fi
+
+  if have zeroshot; then
+    local conns
+    conns="$(zeroshot connection list 2>/dev/null || true)"
+    if printf '%s' "$conns" | jq -e '.connections[]? | select(.key == "github")' >/dev/null 2>&1; then
+      pass "zeroshot connection 'github' registered (GH_TOKEN delivery)"
+    else
+      warn "zeroshot connection 'github' not set; factory run syncs it from $TOKEN_FILE before submit"
+    fi
+  fi
+
+  if have zeroshot && zeroshot template show software-change >/dev/null 2>&1; then
+    pass "built-in template software-change materializes"
+  else
+    printf 'FAIL cannot materialize template software-change\n' >&2; problems=$((problems + 1))
+  fi
+
+  if [ "$smoke" -eq 1 ]; then
+    note "smoke: one headless pi request against $PI_PROVIDER/$PI_MODEL (60s)..."
+    if have pi && timeout 60 pi --mode json -p "Reply with the single word OK." --model "$PI_MODEL" --provider "$PI_PROVIDER" >/dev/null 2>&1; then
+      pass "headless pi request completed"
+    else
+      printf 'FAIL headless pi request failed; check model auth/endpoint for %s/%s\n' "$PI_PROVIDER" "$PI_MODEL" >&2
+      problems=$((problems + 1))
+    fi
+  fi
+
+  if [ "$problems" -eq 0 ]; then pass "doctor: all checks passed"; else
+    printf 'FAIL doctor: %d problem(s)\n' "$problems" >&2
+  fi
+  return "$problems"
+}
+
+# ------------------------------------------------------------------- run ---
+
+run() {
+  local issue_url="" attempt=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --attempt) attempt="${2:?--attempt needs a number}"; shift 2 ;;
+      --attempt=*) attempt="${1#*=}"; shift ;;
+      -*) fail "run: unknown flag $1" ;;
+      *) [ -z "$issue_url" ] && issue_url="$1" || fail "run: extra argument $1"; shift ;;
+    esac
+  done
+  [ -n "$issue_url" ] || fail "run: ISSUE_URL required"
+  [[ "$attempt" =~ ^[0-9]+$ ]] || fail "run: --attempt N required (integer)"
+
+  # 1. Validate the GitHub issue URL and match the allowlisted repository.
+  local rest owner repo number
+  case "$issue_url" in
+    https://github.com/*/issues/*)
+      rest="${issue_url#https://github.com/}"
+      owner="$(printf '%s' "$rest" | cut -d/ -f1)"
+      repo="$(printf '%s' "$rest" | cut -d/ -f2)"
+      number="$(printf '%s' "$rest" | cut -d/ -f4 | cut -d? -f1)"
+      ;;
+    *) fail "run: only https://github.com/OWNER/REPO/issues/N URLs are supported" ;;
+  esac
+  [[ "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "run: bad owner in $issue_url"
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "run: bad repo in $issue_url"
+  [[ "$number" =~ ^[0-9]+$ ]] || fail "run: bad issue number in $issue_url"
+
+  local full_repo="$owner/$repo"
+  [ -n "${ALLOWED_REPO:-}" ] || fail "run: FACTORY_ALLOWED_REPO unset; refusing unmatched issue"
+  [ "$full_repo" = "$ALLOWED_REPO" ] || fail "run: $full_repo is not the allowlisted $ALLOWED_REPO"
+
+  # 2. Workspace must be the prepared job checkout.
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "run: not inside a git work tree"
+  local workspace remote_repo
+  workspace="$(git rev-parse --show-toplevel)"
+  remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://github.com remote, got: $(git remote get-url origin || echo none)"
+  [ "$remote_repo" = "$full_repo" ] || fail "run: checkout repo $remote_repo != issue repo $full_repo"
+
+  local branch base
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  [ "$branch" = "HEAD" ] && fail "run: detached HEAD; use a feature branch"
+  base="$(git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
+  base="${base:-main}"
+  [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
+  [ -n "$(git status --porcelain)" ] && fail "run: checkout not clean; delivery requires a clean tree"
+
+  # git transport + API identity: per-repo credential helper fed from the token
+  # file (works in the detached controller's minimal environment).
+  if [ "$(git config credential.https://github.com.helper || true)" != "!factory-git-credential" ]; then
+    git config credential.https://github.com.helper '!factory-git-credential'
+    note "configured credential.https://github.com.helper = !factory-git-credential"
+  fi
+  [ -r "$TOKEN_FILE" ] || fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
+
+  # Upstream must be the remote base for PR delivery.
+  if ! git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1; then
+    git branch --set-upstream-to="origin/$base" >/dev/null 2>&1 \
+      || git branch --set-upstream-to="origin/$base" || fail "run: cannot set upstream to origin/$base"
+    note "upstream -> origin/$base"
+  fi
+
+  # Refuse another active or uncertain submission on this machine.
+  if [ -f "$ACTIVE_MARKER" ]; then
+    local active_job active_state
+    active_job="$(cat "$ACTIVE_MARKER")"
+    active_state="$(jq -r '.state // "unknown"' "$active_job/receipt.json" 2>/dev/null || echo unknown)"
+    case "$active_state" in
+      active | submitting | validated | prepared)
+        fail "run: another job is marked active: $active_job ($active_state); run \`factory status $active_job\` and reconcile" ;;
+    esac
+    note "previous marker $active_job is $active_state; clearing"
+    rm -f "$ACTIVE_MARKER"
+  fi
+
+  # 3. Create the job directory atomically, then freeze the issue.
+  local job_name="$owner-$repo-issue-$number-a$attempt"
+  local job="$FACTORY_STATE_DIR/jobs/$job_name"
+  local sub_key="$owner-$repo-issue-$number-attempt-$attempt"
+  mkdir -p "$FACTORY_STATE_DIR/jobs" "$FACTORY_SECRETS"
+  mkdir "$job" 2>/dev/null || fail "run: job $job already exists; pick a new --attempt or inspect the old one"
+  printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
+
+  local receipt="$job/receipt.json"
+  jq -n --arg state "prepared" --arg key "$sub_key" '{state:$state, submissionKey:$key}' >"$receipt"
+
+  note "fetching issue $full_repo#$number as the App..."
+  if ! gh_as_app issue view "$number" --repo "$full_repo" \
+    --json number,title,body,url,author,labels,state,createdAt,updatedAt >"$job/issue.json"; then
+    receipt_state "$job" failed "issue fetch failed"
+    rm -f "$ACTIVE_MARKER"
+    fail "run: could not fetch issue $full_repo#$number as the App identity"
+  fi
+  local issue_title issue_url_frozen base_sha created_at
+  issue_title="$(jq -r '.title' "$job/issue.json")"
+  issue_url_frozen="$(jq -r '.url' "$job/issue.json")"
+  base_sha="$(git rev-parse HEAD)"
+  created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  jq -n \
+    --arg task "$(
+      printf 'Implement GitHub issue %s in this checkout.\n\nRepository: %s\nIssue #%s: %s\nBase revision: %s\nFeature branch: %s\n\n--- Issue body (verbatim, frozen at %s) ---\n%s\n--- End issue body ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success.\n' \
+        "$issue_url_frozen" "$full_repo" "$number" "$issue_title" "$base_sha" "$branch" "$created_at" \
+        "$(jq -r '.body // ""' "$job/issue.json")"
+    )" '{task: $task}' >"$job/input.json"
+
+  # 4. Render the role runtime plan (immutable resource paths, no issue text).
+  local node_conns='{}'
+  if [ -n "${FACTORY_PI_NODE_CONNECTIONS:-}" ]; then
+    node_conns="$FACTORY_PI_NODE_CONNECTIONS"
+    printf '%s' "$node_conns" | jq -e . >/dev/null || fail "run: FACTORY_PI_NODE_CONNECTIONS is not valid JSON"
+  fi
+  jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
+    --arg effort "$PI_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" '
+      walk(if type == "string" then
+        gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
+        gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
+        gsub("__SIZE__"; $size)
+      else . end)
+      | if $conns != {} then .nodes |= with_entries(
+          if .value.kind == "agent" then .value.connections = $conns else . end)
+        else . end
+    ' "$RUNTIME_TEMPLATE" >"$job/runtime.json" \
+    || { receipt_state "$job" failed "runtime render failed"; rm -f "$ACTIVE_MARKER"; fail "run: could not render runtime.json"; }
+
+  # 5. Freeze the full submission record.
+  local factory_rev tools_pin
+  factory_rev="$(jq -r '.nodes["software-factory"].locked.rev // "unknown"' "$workspace/devenv.lock" 2>/dev/null || echo unknown)"
+  tools_pin="$(printf 'zeroshot=%s pi=%s devenv=%s' \
+    "$(zeroshot --version 2>/dev/null | grep -oE '[0-9.]+' | head -1)" \
+    "$(pi --version 2>/dev/null | grep -oE '[0-9.]+' | head -1)" \
+    "$(devenv --version 2>/dev/null | grep -oE '[0-9.]+' | head -1 || echo n/a)")"
+  jq -n \
+    --arg repo "$full_repo" --arg issueUrl "$issue_url_frozen" --argjson issue "$number" \
+    --arg title "$issue_title" --argjson attempt "$attempt" --arg baseSha "$base_sha" \
+    --arg baseBranch "$base" --arg branch "$branch" --arg workspace "$workspace" \
+    --arg key "$sub_key" --arg created "$created_at" --arg deadlineMin "$DEADLINE_MINUTES" \
+    --arg factoryRev "$factory_rev" --arg tools "$tools_pin" --arg home "$FACTORY_HOME" \
+    --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
+    --arg size "$RUN_SIZE" \
+    '{repository:$repo, issue:{number:$issue, url:$issueUrl, title:$title},
+      attempt:$attempt, baseSha:$baseSha, baseBranch:$baseBranch, featureBranch:$branch,
+      workspace:$workspace, submissionKey:$key, createdAt:$created,
+      stopDeadlineMinutesFromSubmit:($deadlineMin|tonumber),
+      factoryInputRev:$factoryRev, toolVersions:$tools, factoryHome:$home,
+      runtime:{provider:$provider, model:$model, effort:$effort, size:$size}}' \
+    >"$job/meta.json"
+
+  # Retain a GC root for the tool/resource closure while the job is active.
+  if have nix-store; then
+    nix-store --realise "$FACTORY_HOME" --add-root "$job/gc-root" --indirect >/dev/null 2>&1 \
+      && note "GC root: $job/gc-root" \
+      || warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
+  fi
+
+  # Sync the delivery credential from the secrets file (single source).
+  if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --rawfile t "$TOKEN_FILE" '$t')" \
+    | zeroshot connection set github --json-stdin >/dev/null 2>&1; then
+    receipt_state "$job" failed "zeroshot connection set failed"
+    rm -f "$ACTIVE_MARKER"
+    fail "run: could not register github connection from $TOKEN_FILE"
+  fi
+  note "zeroshot connection 'github' synced"
+
+  # 6. Validate, then submit detached with the stable submission key.
+  local title="Implement $full_repo issue $number"
+  local zs_args=(
+    run --title "$title"
+    --template software-change --pr --no-pr-feedback
+    --cwd "$workspace"
+    --input "$job/input.json"
+    --runtime-config "$job/runtime.json"
+    --submission-key "$sub_key"
+  )
+  printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0" 2>/dev/null || true
+
+  note "validating submission..."
+  if ! zeroshot "${zs_args[@]}" --validate-only >"$job/validate.out" 2>&1; then
+    receipt_state "$job" failed "validate-only failed"
+    sed 's/^/     /' "$job/validate.out" | tail -20 >&2
+    rm -f "$ACTIVE_MARKER"
+    fail "run: validation failed; receipt kept at $job (marker cleared; fix and rerun)"
+  fi
+  receipt_state "$job" validated
+
+  note "submitting detached (deadline: ${DEADLINE_MINUTES}m from now; operator enforces)..."
+  local submit_out run_id=""
+  submit_out="$(zeroshot "${zs_args[@]}" --detach 2>&1)" || {
+    receipt_state "$job" submitting "submit command exited nonzero; reconcile before retrying"
+    printf '%s\n' "$submit_out" >"$job/submit.out"
+    fail "run: submit returned an error; job kept as 'submitting': $job"
+  }
+  printf '%s\n' "$submit_out" >"$job/submit.out"
+  run_id="$(extract_run_id "$submit_out" "$sub_key")"
+  if [ -n "$run_id" ]; then
+    receipt_state "$job" active "" "$run_id"
+  else
+    receipt_state "$job" submitting "no run id in submit output; reconcile via submission key"
+    warn "no run id parsed; job left as 'submitting' — reconcile with zeroshot list before any retry"
+  fi
+
+  cat <<EOF
+PASS submitted
+  job:            $job
+  run id:         ${run_id:-UNKNOWN (submitting; reconcile first)}
+  submission key: $sub_key
+  workspace:      $workspace
+  observe:
+    devenv --profile factory shell zeroshot status ${run_id:-RUN_ID}
+    devenv --profile factory shell zeroshot logs ${run_id:-RUN_ID}
+    factory status $job
+EOF
+}
+
+receipt_state() {
+  # receipt_state JOB STATE [NOTE] [RUN_ID]
+  local job="$1" state="$2" note="${3:-}" run_id="${4:-}"
+  local r="$job/receipt.json"
+  jq --arg s "$state" --arg n "$note" --arg r "$run_id" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    .state=$s | .updatedAt=$t
+    | (if $n != "" then .note=$n else . end)
+    | (if $r != "" then .runId=$r else . end)' "$r" >"$r.tmp" && mv "$r.tmp" "$r"
+}
+
+extract_run_id() {
+  # extract_run_id OUTPUT SUBMISSION_KEY
+  local out="$1" key="$2" id=""
+  id="$(printf '%s' "$out" | jq -r '.runId // .id // empty' 2>/dev/null || true)"
+  if [ -z "$id" ]; then
+    id="$(printf '%s' "$out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1 || true)"
+  fi
+  if [ -z "$id" ]; then
+    id="$(printf '%s' "$out" | grep -oE 'run[_-][A-Za-z0-9]+' | head -1 || true)"
+  fi
+  if [ -z "$id" ]; then
+    id="$(zeroshot list 2>/dev/null | jq -r --arg k "$key" '
+      [.runs[]? | select(.submissionKey == $k or .submission_key == $k)][0]
+      | .runId // .id // empty' 2>/dev/null || true)"
+  fi
+  printf '%s' "$id"
+}
+
+# ---------------------------------------------------------------- status ---
+
+status() {
+  local job="${1:-}"
+  if [ -z "$job" ]; then
+    if [ -f "$ACTIVE_MARKER" ]; then job="$(cat "$ACTIVE_MARKER")";
+    else
+      printf '%s\n' "no active job; known jobs:"
+      for j in "$FACTORY_STATE_DIR"/jobs/*/; do
+        [ -d "$j" ] || continue
+        printf '  %s  %s\n' "${j%/}" "$(jq -r '.state // "?"' "$j/receipt.json" 2>/dev/null || echo '?')"
+      done
+      return 0
+    fi
+  fi
+  [ -f "$job/receipt.json" ] || fail "status: $job is not a factory job directory"
+
+  local state run_id key
+  state="$(jq -r '.state' "$job/receipt.json")"
+  run_id="$(jq -r '.runId // empty' "$job/receipt.json")"
+  key="$(jq -r '.submissionKey' "$job/receipt.json")"
+  pass "job $job"
+  note "state: $state   submission key: $key"
+  note "issue: $(jq -r '.issue.url' "$job/meta.json" 2>/dev/null || echo '?')"
+  note "base:  $(jq -r '.baseSha' "$job/meta.json" 2>/dev/null | cut -c1-10)  branch: $(jq -r '.featureBranch' "$job/meta.json" 2>/dev/null)"
+
+  if [ -z "$run_id" ]; then
+    warn "no run id recorded; reconciling by submission key..."
+    run_id="$(zeroshot list 2>/dev/null | jq -r --arg k "$key" '
+      [.runs[]? | select(.submissionKey == $k or .submission_key == $k)][0]
+      | .runId // .id // empty' 2>/dev/null || true)"
+    if [ -n "$run_id" ]; then
+      receipt_state "$job" "$state" "run id reconciled" "$run_id"
+      pass "reconciled run id: $run_id"
+    elif [ "$state" = "prepared" ] || [ "$state" = "validated" ] || [ "$state" = "failed" ]; then
+      # Nothing was ever submitted under this key, so no run can exist: the
+      # operator ran `factory status`, which is the explicit reconciliation.
+      if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
+        rm -f "$ACTIVE_MARKER"
+      fi
+      receipt_state "$job" aborted "no run ever submitted; cleared by operator inspection"
+      pass "no zeroshot run for key $key; job aborted safely, marker cleared"
+      return 0
+    else
+      warn "no zeroshot run found for key $key; submission outcome unknown — inspect before retrying"
+      return 2
+    fi
+  fi
+
+  local st phase term receipt_urls
+  st="$(zeroshot status "$run_id" 2>&1)" || { printf 'FAIL zeroshot status failed for %s:\n%s\n' "$run_id" "$st" >&2; return 1; }
+  printf '%s\n' "$st" | jq . 2>/dev/null | sed 's/^/     /' | head -60 || printf '     %s\n' "$st" | head -40
+
+  phase="$(printf '%s' "$st" | jq -r '.phase // .status // empty' 2>/dev/null)"
+  term="$(printf '%s' "$st" | jq -r '.terminalResult // .terminal_result // empty' 2>/dev/null)"
+  receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? // empty | strings' 2>/dev/null | sort -u || true)"
+
+  if [ -n "$receipt_urls" ]; then
+    note "delivery links:"
+    printf '%s\n' "$receipt_urls" | sed 's/^/     /'
+  fi
+
+  if [ -n "$term" ] || [ "$phase" = "finished" ]; then
+    if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
+      rm -f "$ACTIVE_MARKER"; receipt_state "$job" terminal "terminal: ${term:-$phase}" "$run_id"
+      pass "terminal state confirmed (${term:-$phase}); active marker cleared"
+    fi
+    note "keep the checkout, job receipt and logs until the PR is reviewed and merged"
+  else
+    note "run is live (${phase:-unknown}); disconnecting the observer does not stop it"
+  fi
+}
+
+# -------------------------------------------------------------------- ui ---
+
+usage() {
+  cat >&2 <<'EOF'
+factory — Zeroshot software-factory wrapper (v1)
+
+  factory doctor [--smoke] [--tools-only]
+  factory run https://github.com/OWNER/REPO/issues/N --attempt M
+  factory status [JOB_DIR]
+
+Environment:
+  FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)
+  FACTORY_STATE_DIR      job receipts + active marker (~/.local/state/factory)
+  FACTORY_WORK_ROOT      job checkouts (~/factory-work)
+  FACTORY_PI_{PROVIDER,MODEL,EFFORT}   model lane (openai, openai-codex/gpt-6-luna, high)
+  FACTORY_RUN_SIZE       runtime plan size (medium)
+  FACTORY_DEADLINE_MINUTES             recorded stop deadline (45)
+  FACTORY_PI_NODE_CONNECTIONS          optional JSON object of connection key -> [ENV,...]
+EOF
+  exit "${1:-2}"
+}
+
+main() {
+  load_config
+  local cmd="${1:-}"
+  [ $# -gt 0 ] && shift
+  case "$cmd" in
+    doctor) doctor "$@" ;;
+    run) run "$@" ;;
+    status) status "$@" ;;
+    "") usage ;;
+    -h | --help | help) usage 0 ;;
+    *) fail "unknown command $cmd (expected doctor|run|status)" ;;
+  esac
+}
+
+main "$@"

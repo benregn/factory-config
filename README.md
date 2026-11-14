@@ -1,0 +1,112 @@
+# factory-config
+
+One reusable source input for the devenv software-factory MVP: pinned executor
+tools, an opt-in `factory` devenv profile, the `factory` wrapper, the Pi
+runtime template and audited agent resources, VM bootstrap, and this operations
+guide. It contains **no secrets and nothing mutable**.
+
+```
+factory-config/
+  devenv.nix / devenv.yaml / devenv.lock   # development shell for the factory itself
+  profiles/factory/devenv.nix              # defines profiles.factory; importing does not activate it
+  nix/packages.nix                         # pinned zeroshot 11.1.0, pi 1.5.0, tools 0.1.0
+  nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
+  bin/factory                              # doctor / run / status
+  bin/factory-git-credential               # git credential helper (plumbing, not a workflow command)
+  runtime/pi.json.in                       # worker/acceptance/code/deliver runtime plan template
+  resources/                               # audited shared extension + role skills
+  bootstrap-vm.sh                          # thin, rerunnable VM preparation
+  contrib/mint-app-token.sh                # mint an App installation token on a trusted machine
+  docs/credentials.md                      # GitHub App, token, branch protection runbook
+  docs/project-integration.md              # how a project wires in
+```
+
+## Design invariants
+
+- Plain `devenv shell` in the importing project stays clean: no factory
+  packages, env, tasks, hooks, agents, or services. Everything factory-specific
+  lives inside `profiles.factory.module`, activated explicitly with
+  `devenv --profile factory`.
+- Mutable roots stay disjoint and outside `/nix/store` and the source input:
+  checkouts under `~/factory-work/`, job receipts under
+  `~/.local/state/factory/`, Zeroshot state under `~/.local/state/zeroshot/`.
+- Native delivery is the only PR publisher: `--template software-change --pr
+  --no-pr-feedback` under a GitHub App identity. The person reviews and merges;
+  no auto-merge, no personal-identity fallback, one active job per machine.
+- Installation tokens are minted manually on a trusted machine
+  (`docs/credentials.md`), file-fed to git transport and the delivery
+  connection, and planned around a recorded stop deadline (≤45 min).
+
+## Local operation (per issue)
+
+Prereqs once: the project carries the factory input/import/tasks on its base
+branch (`docs/project-integration.md`), `docs/credentials.md` satisfied
+(App installed, token minted, main protected), `~/.config/factory/config` or
+`FACTORY_ALLOWED_REPO=owner/repo` set.
+
+```sh
+# fresh clone per attempt, authenticated as the App
+git -c credential.helper='!factory-git-credential' \
+  clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-123-a1
+cd ~/factory-work/REPO-issue-123-a1
+git switch -c factory/issue-123-a1 origin/main
+
+devenv --profile factory shell factory doctor          # + --smoke for a headless pi probe
+devenv --profile factory tasks run factory:prepare
+devenv --profile factory up -d                         # only if checks need services (e.g. Postgres)
+
+devenv --profile factory shell factory run \
+  https://github.com/OWNER/REPO/issues/123 --attempt 1
+# prints the job dir, run id, observation commands
+
+devenv --profile factory shell zeroshot status RUN_ID
+devenv --profile factory shell zeroshot logs RUN_ID
+devenv --profile factory shell factory status ~/.local/state/factory/jobs/REPO-issue-123-a1
+
+# when terminal: inspect evidence + the App-authored PR, review and merge by hand
+devenv --profile factory down                          # stop services
+```
+
+`factory run` freezes the issue, base SHA, tool versions, factory input rev,
+submission key and rendered runtime into the job receipt under
+`~/.local/state/factory/jobs/`, validates with `--validate-only`, then submits
+detached. Disconnecting the shell does not stop the run.
+
+## VM operation (exe.dev)
+
+```sh
+ssh exe.dev new --name=factory-runner --cpu=4 --memory=8GB   # if capacity allows
+ssh <vm> 'curl -fsSL https://raw.githubusercontent.com/benregn/factory-config/main/bootstrap-vm.sh | bash'
+```
+
+then the same flow as local — clone at the **same tested factory revision**
+(the project's lock pins it), doctor, prepare, services, `factory run`. Keep
+the SSH observation session disposable; a second terminal watches status.
+See `docs/credentials.md` for the exe.dev GitHub-integration caveat.
+
+## Recovery (all manual in v1)
+
+| Situation | Response |
+| --- | --- |
+| Lost shell/SSH | Reconnect, `factory status $JOB`; never resubmit. |
+| Lost submission reply | Job stays `submitting`; reconcile by submission key (`factory status`, `zeroshot list`) before anything else. |
+| Failed setup/auth | Fix env/credential; `factory status` reconciles pre-submit jobs safely; choose resume or a new attempt deliberately. |
+| Expired App token | Mint a fresh one into the secrets file; resume deliberately or new attempt. |
+| VM reboot/crash | Inspect zeroshot state + job receipt; services restart separately (`devenv --profile factory up -d`). |
+| Stopped/exhausted run | Read reviewer diagnostics in `zeroshot logs`; clarify scope or authorize a new `--attempt`. |
+| PR delivery failure | Preserve the checkout; identify whether a PR exists before retrying; never push main or use personal creds. |
+
+## Upgrade procedure
+
+Only while idle: bump versions/hashes in `nix/packages.nix` (zeroshot
+SHA256SUMS, pi tarball integrity + vendored lockfile), test in this repo's own
+`devenv shell`/`devenv test`, commit+tag, then let the project's lock move to
+the new revision. Never run an unpinned updater (`pi update`, `zeroshot
+self-update`) against the store packages. Keep the previous closure's GC root
+until its jobs are terminal (`factory status` releases job roots).
+
+## devenv version
+
+Pin **2.4.0** (`v2.4.0` is the newest tag upstream at pin time; the spec's ≥2.4.1
+does not exist yet). Remote YAML composition (`imports:` of an input path) is
+verified working on this release; re-verify when 2.4.1+ ships.

@@ -1,0 +1,67 @@
+{
+  "size": "__SIZE__",
+  "harness": "pi",
+  "provider": "__PI_PROVIDER__",
+  "nodes": {
+    "worker": {
+      "kind": "agent",
+      "model": "__PI_MODEL__",
+      "effort": "__PI_EFFORT__",
+      "sessionScope": "node_instance",
+      "harnessConfig": {
+        "args": [
+          "--no-skills",
+          "--skill", "__FACTORY_HOME__/resources/skills/factory-implementation",
+          "--skill", "__FACTORY_HOME__/resources/skills/factory-checks",
+          "--extension", "__FACTORY_HOME__/resources/extensions/common.ts",
+          "--no-mcp",
+          "--no-approve",
+          "--no-prompt-templates",
+          "--no-themes"
+        ]
+      }
+    },
+    "acceptance": {
+      "kind": "agent",
+      "model": "__PI_MODEL__",
+      "effort": "__PI_EFFORT__",
+      "sessionScope": "execution",
+      "harnessConfig": {
+        "args": [
+          "--no-skills",
+          "--skill", "__FACTORY_HOME__/resources/skills/factory-acceptance",
+          "--skill", "__FACTORY_HOME__/resources/skills/factory-checks",
+          "--extension", "__FACTORY_HOME__/resources/extensions/common.ts",
+          "--no-mcp",
+          "--no-approve",
+          "--no-prompt-templates",
+          "--no-themes"
+        ]
+      }
+    },
+    "code": {
+      "kind": "agent",
+      "model": "__PI_MODEL__",
+      "effort": "__PI_EFFORT__",
+      "sessionScope": "execution",
+      "harnessConfig": {
+        "args": [
+          "--no-skills",
+          "--skill", "__FACTORY_HOME__/resources/skills/factory-code-review",
+          "--skill", "__FACTORY_HOME__/resources/skills/factory-checks",
+          "--extension", "__FACTORY_HOME__/resources/extensions/common.ts",
+          "--no-mcp",
+          "--no-approve",
+          "--no-prompt-templates",
+          "--no-themes"
+        ]
+      }
+    },
+    "deliver": {
+      "kind": "git_delivery",
+      "connections": {
+        "github": ["GH_TOKEN"]
+      }
+    }
+  }
+}

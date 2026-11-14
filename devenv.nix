@@ -1,0 +1,42 @@
+# Development/testing shell for the factory itself. This is NOT the exported
+# profile: importing projects get `profiles/factory/devenv.nix`. This shell
+# builds the same pinned packages so a version bump or resource edit can be
+# smoke-tested before any project consumes it.
+{ pkgs, lib, config, ... }:
+
+let
+  factory = import ./nix/packages.nix { inherit pkgs lib; };
+in
+{
+  packages = [
+    factory.zeroshot
+    factory.pi
+    factory.tools
+
+    pkgs.git
+    pkgs.gh
+    pkgs.jq
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.curl
+    pkgs.gnugrep
+    pkgs.findutils
+    pkgs.gnused
+    pkgs.shellcheck
+  ];
+
+  env.FACTORY_HOME = "${factory.tools}/share/factory";
+
+  # Package-closure check: the real process paths, not just version strings.
+  enterTest = ''
+    set -euo pipefail
+    zeroshot --version
+    test -n "''${ZEROSHOT_RESTIC:-}" && test -x "$ZEROSHOT_RESTIC"
+    pi --version
+    factory doctor --tools-only
+    ${pkgs.jq}/bin/jq -e . "$FACTORY_HOME/runtime/pi.json.in" >/dev/null
+    test -f "$FACTORY_HOME/resources/extensions/common.ts"
+    test -d "$FACTORY_HOME/resources/skills/factory-implementation"
+    echo "factory environment OK"
+  '';
+}

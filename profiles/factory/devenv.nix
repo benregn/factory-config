@@ -1,0 +1,35 @@
+# Exported devenv module: defines `profiles.factory`, which stays inactive until
+# selected with `devenv --profile factory ...`. Importing this file in a project
+# never changes its plain `devenv shell`; inactive imports may still be fetched
+# and evaluated, which is expected and harmless.
+#
+# The module carries every factory-specific package, env setting and hook. It
+# does not launch agents, start services, or activate itself on any hostname.
+{ pkgs, lib, config, ... }:
+
+let
+  factory = import ../../nix/packages.nix { inherit pkgs lib; };
+in
+{
+  profiles.factory.module = {
+    packages = [
+      factory.zeroshot
+      factory.pi
+      factory.tools
+
+      # Executor + wrapper requirements, pinned by the project's lock.
+      pkgs.git
+      pkgs.gh
+      pkgs.jq
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.gnugrep
+      pkgs.findutils
+      pkgs.gnused
+    ];
+
+    # Immutable resource bundle (runtime template, skills, extension, docs).
+    env.FACTORY_HOME = "${factory.tools}/share/factory";
+  };
+}

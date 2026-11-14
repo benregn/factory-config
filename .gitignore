@@ -1,0 +1,6 @@
+.devenv/
+.devenv.*
+!.devenv.lock
+.DS_Store
+result
+result-*
