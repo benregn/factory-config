@@ -293,10 +293,16 @@ run() {
   [ -n "$(git status --porcelain)" ] && fail "run: checkout not clean; delivery requires a clean tree"
 
   # git transport + API identity: per-repo credential helper fed from the token
-  # file (works in the detached controller's minimal environment).
-  if [ "$(git config credential.https://github.com.helper || true)" != "!factory-git-credential" ]; then
+  # file (works in the detached controller's minimal environment). Reset the
+  # inherited helper chain first — without `credential.helper ''`, global
+  # helpers (osxkeychain → the operator's personal PAT) would answer whenever
+  # the factory helper cannot.
+  if [ -n "$(git config --local --get-all credential.helper 2>/dev/null || true)" ] \
+    || [ "$(git config credential.https://github.com.helper || true)" != "!factory-git-credential" ]; then
+    git config --unset-all credential.helper 2>/dev/null || true
+    git config credential.helper ''
     git config credential.https://github.com.helper '!factory-git-credential'
-    note "configured credential.https://github.com.helper = !factory-git-credential"
+    note "credential chain reset; github.com -> !factory-git-credential only"
   fi
   [ -r "$TOKEN_FILE" ] || fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
 
