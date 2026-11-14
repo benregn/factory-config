@@ -1,0 +1,47 @@
+README.md
+  s_d2874553f8963e::t_c63f7d37537fa3 97-102
+bootstrap-vm.sh
+  s_d2874553f8963e::t_03afea560a7c71 165-168,170-174
+bin/factory
+  s_d2874553f8963e::t_36923f93aef170 171,173-174
+  s_d2874553f8963e::t_c590d3cf00fcfb 347-353,355,358-366
+  s_d2874553f8963e::t_fcee9d3617ff06 470-475,479
+  s_d2874553f8963e::t_d541bbcdd0c813 336
+  s_d2874553f8963e::t_3a3bbb9ec17aae 78,88,221-246,253
+  s_d2874553f8963e::t_b83dff261d19ce 646-647
+  s_d2874553f8963e::t_e522f7f6eb794c 52
+  s_d2874553f8963e::t_1a686d12fe9e0b 401-402,406
+  s_d2874553f8963e::t_00b9bed822c6e5 49-51
+  s_d2874553f8963e::t_4e51cf8e3096ae 75-77
+  s_d2874553f8963e::t_b8e29641cbbfd1 79-81,85-87
+  s_d2874553f8963e::t_05472d4b4be62c 89-91
+  s_9fce8ef01de4bc::t_807d6d926f665b 55-56,58-60,63-70,82-84,92
+bin/factory-git-credential
+  s_d2874553f8963e::t_1a96d1ffdda47e 5,7-14,25-46
+docs/credentials.md
+  s_d2874553f8963e::t_69f7e37926adb6 86,88-118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "11305f2abadef3dbf6d487fd96f78761bc451cf5",
+  "prompts": {},
+  "sessions": {
+    "s_9fce8ef01de4bc": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_9fce8ef01de4bc",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    },
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
