@@ -496,6 +496,10 @@ run() {
   note "zeroshot connection 'github' synced"
 
   # 6. Validate, then submit detached with the stable submission key.
+  # Zeroshot discovers the delivery forge identity via `gh auth token
+  # --hostname <remote host>`; expose the credential through the env var gh
+  # reads for this host class so validation and delivery resolve it. GH_HOST
+  # mode also declares the non-github.com forge instance via --source-base-url.
   local title="Implement $full_repo issue $number"
   local zs_args=(
     run --title "$title"
@@ -504,7 +508,22 @@ run() {
     --input "$job/input.json"
     --runtime-config "$job/runtime.json"
     --submission-key "$sub_key"
+    --source-provider source.github
   )
+  if [ -n "${GH_HOST:-}" ]; then
+    # The empty-token login entry yields nothing for `gh auth token`; persist a
+    # placeholder so discovery resolves even if zeroshot spawns gh with a
+    # scrubbed env. The value is never the real secret — the proxy injects it.
+    if [ -z "$(gh auth token --hostname "$GH_HOST" 2>/dev/null || true)" ]; then
+      printf 'exe-ambient\n' | gh auth login --hostname "$GH_HOST" --git-protocol https --with-token >/dev/null 2>&1 \
+        && note "placeholder credential persisted for $GH_HOST (proxy injects real auth)" \
+        || note "could not persist placeholder credential; relying on GH_ENTERPRISE_TOKEN env"
+    fi
+    export GH_ENTERPRISE_TOKEN="$(factory_token)"
+    zs_args+=( --source-base-url "https://$GH_HOST" )
+  else
+    export GH_TOKEN="$(cat "$TOKEN_FILE")"
+  fi
   printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0" 2>/dev/null || true
 
   note "validating submission..."

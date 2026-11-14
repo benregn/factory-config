@@ -130,6 +130,14 @@ delivery connection is synced with whatever `gh auth token` yields, or the
 placeholder `exe-ambient` — it exists only to satisfy the binding while the
 proxy does the real auth. `factory status` re-syncs it on each check.
 
+PR delivery additionally requires a **forge identity** Zeroshot discovers via
+`gh auth token --hostname <remote host>`; `factory run` also passes
+`--source-provider source.github` and, in proxy mode, `--source-base-url
+https://$GH_HOST` to admit the non-github.com instance. The identity is
+exposed as `GH_ENTERPRISE_TOKEN` (env) plus a placeholder persisted via
+`gh auth login --with-token` when the entry has no token — both carry only
+`exe-ambient`; real auth always comes from the proxy.
+
 The proxy is **repo-scoped**: only `/repos/OWNER/REPO/...` endpoints go
 through (`/user`, `/rate_limit`-style global endpoints error with "only
 /repos/OWNER/REPO/... is proxied" — `rate_limit` is tolerated but don't rely
