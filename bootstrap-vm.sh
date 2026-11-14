@@ -67,6 +67,53 @@ else
   ok "nix experimental features already enable flakes"
 fi
 
+# --- 1b. Binary-cache trust ---------------------------------------------------
+# devenv's flake requests cachix substituters via nixConfig; the nix daemon
+# ignores them for untrusted users and builds the ENTIRE toolchain from source
+# (~1,900 derivations — hours on a small VM). On a dedicated VM the standard fix
+# is making the execution user a trusted user.
+trusted_user() {
+  local conf=/etc/nix/nix.conf g
+  [ -r "$conf" ] || return 1
+  grep -qE '^\s*trusted-users\s*=.*(\*|(^|[[:space:]])'"$USER"'([[:space:]]|$))' "$conf" && return 0
+  for g in $(id -gn); do
+    grep -qE '^\s*trusted-users\s*=.*@'"$g"'([[:space:]]|$)' "$conf" && return 0
+  done
+  return 1
+}
+
+if trusted_user; then
+  ok "execution user '$USER' is a nix trusted user"
+else
+  say "user '$USER' is not a nix trusted user; the daemon would ignore devenv's"
+  say "binary caches and build the whole toolchain from source."
+  if sudo -n true 2>/dev/null || { [ -t 0 ] && sudo -v; }; then
+    printf '\ntrusted-users = root %s\n' "$USER" | sudo tee -a /etc/nix/nix.conf >/dev/null
+    if sudo systemctl restart nix-daemon 2>/dev/null; then
+      ok "added '$USER' to trusted-users and restarted nix-daemon"
+    else
+      say "WARN added '$USER' to trusted-users but could not restart nix-daemon; do it manually"
+    fi
+  else
+    cat >&2 <<EOF2
+FAIL binary caches would be ignored for '$USER' (untrusted nix user).
+As a sudo-capable admin on this VM, run:
+
+  printf '\\ntrusted-users = root $USER\\n' | sudo tee -a /etc/nix/nix.conf
+  sudo systemctl restart nix-daemon
+
+then re-run this script.
+
+Alternative for locked-down hosts — allow just the devenv caches system-wide
+in /etc/nix/nix.conf instead of trusting the user:
+
+  extra-substituters = https://devenv.cachix.org https://cachix.cachix.org
+  extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM=
+EOF2
+    exit 1
+  fi
+fi
+
 # --- 2. devenv (pinned tag; reuse an existing compatible install) ------------
 if command -v devenv >/dev/null 2>&1; then
   ok "devenv present: $(devenv --version)"
