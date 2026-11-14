@@ -614,6 +614,20 @@ status() {
     fi
   fi
 
+  # Keep the delivery token fresh: GH_HOST-mode credentials rotate on exe.dev's
+  # side, while the zeroshot connection is a submit-time snapshot. Re-sync on
+  # every status check so a late 'deliver' node does not hit an expired token.
+  if [ -n "${GH_HOST:-}" ]; then
+    local fresh
+    fresh="$(factory_token || true)"
+    if [ -n "$fresh" ]; then
+      printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$fresh" '$t')" \
+        | zeroshot connection set github --json-stdin >/dev/null 2>&1 \
+        && note "delivery token refreshed from gh ($GH_HOST)" \
+        || warn "could not re-sync github connection; delivery may use a stale token"
+    fi
+  fi
+
   local st phase term receipt_urls
   st="$(zeroshot status "$run_id" 2>&1)" || { printf 'FAIL zeroshot status failed for %s:\n%s\n' "$run_id" "$st" >&2; return 1; }
   printf '%s\n' "$st" | jq . 2>/dev/null | sed 's/^/     /' | head -60 || printf '     %s\n' "$st" | head -40

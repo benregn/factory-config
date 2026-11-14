@@ -106,6 +106,13 @@ The factory tools treat **`GH_HOST` as the credential-mode switch**:
   use `https://$GH_HOST/OWNER/REPO.git` (`gh repo clone` produces this
   automatically).
 
+In proxy mode the "installation token" is generated on demand — `gh auth token
+--hostname $GH_HOST` returns whatever credential exe.dev's backend currently
+holds, so there is no `mint-app-token.sh` step and no ~1h expiry to plan
+around. `factory-git-credential` re-queries it on every git operation (always
+fresh), and `factory status` re-syncs the delivery connection snapshot on each
+check so a long run cannot finish against a rotated token.
+
 Setup on the VM (when bootstrap already persisted GH_HOST, only the clone is
 needed; otherwise export it yourself first):
 
