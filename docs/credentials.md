@@ -130,6 +130,15 @@ delivery connection is synced with whatever `gh auth token` yields, or the
 placeholder `exe-ambient` — it exists only to satisfy the binding while the
 proxy does the real auth. `factory status` re-syncs it on each check.
 
+The proxy is **repo-scoped**: only `/repos/OWNER/REPO/...` endpoints go
+through (`/user`, `/rate_limit`-style global endpoints error with "only
+/repos/OWNER/REPO/... is proxied" — `rate_limit` is tolerated but don't rely
+on it). All factory probes therefore hit the allowlisted repo itself. The
+authoring identity is exe.dev's GitHub App, not your own App — confirmed
+working: PRs it opens are App-authored, which satisfies the "never a person"
+requirement; keep it off every ruleset bypass list exactly as with your own
+App, and verify the author on the first delivered PR.
+
 Setup on the VM (when bootstrap already persisted GH_HOST, only the clone is
 needed; otherwise export it yourself first):
 

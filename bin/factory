@@ -225,34 +225,30 @@ doctor() {
 
   if [ -n "${GH_HOST:-}" ]; then
     pass "credential mode: GH_HOST=$GH_HOST (ambient gh auth; no App token file needed)"
-    if gh_authed api rate_limit --jq '.rate.limit' >/dev/null 2>&1; then
-      pass "gh API works via $GH_HOST"
+    # The proxy is repo-scoped: only /repos/OWNER/REPO/... endpoints go through,
+    # so prove access against the allowlisted repo itself (rate_limit fallback).
+    local probe="${ALLOWED_REPO:+repos/$ALLOWED_REPO}"
+    probe="${probe:-rate_limit}"
+    if gh_authed api "$probe" >/dev/null 2>&1; then
+      pass "gh API works via $GH_HOST ($probe)"
       if gh auth token --hostname "$GH_HOST" >/dev/null 2>&1; then
         note "extractable gh credential present"
       else
         note "no extractable token — auth is proxy-injected (normal for exe.dev)"
       fi
     else
-      printf 'FAIL gh API calls fail via %s; check the integration (GH_HOST=%s gh api rate_limit)\n' \
-        "$GH_HOST" "$GH_HOST" >&2
+      printf 'FAIL gh API calls fail via %s; check the integration (GH_HOST=%s gh api %s)\n' \
+        "$GH_HOST" "$GH_HOST" "$probe" >&2
       problems=$((problems + 1))
     fi
-    if [ -n "${ALLOWED_REPO:-}" ]; then
-      if gh_authed api "repos/$ALLOWED_REPO" --jq '.full_name' >/dev/null 2>&1; then
-        pass "gh reads $ALLOWED_REPO via $GH_HOST"
-      else
-        warn "gh API call to $ALLOWED_REPO via $GH_HOST failed (no access? proxy down?)"
-      fi
-    else
+    if [ -n "${ALLOWED_REPO:-}" ] && [ "$probe" != "repos/$ALLOWED_REPO" ]; then
+      gh_authed api "repos/$ALLOWED_REPO" >/dev/null 2>&1 \
+        && pass "gh reads $ALLOWED_REPO via $GH_HOST" \
+        || warn "gh API call to $ALLOWED_REPO via $GH_HOST failed"
+    elif [ -z "${ALLOWED_REPO:-}" ]; then
       warn "cannot verify repo access; set FACTORY_ALLOWED_REPO"
     fi
-    local login
-    login="$(gh_authed api user --jq '.login' 2>/dev/null || true)"
-    if [ -n "$login" ]; then
-      note "gh identity on $GH_HOST: $login (verify this is the intended PR author)"
-    else
-      note "gh identity on $GH_HOST: unknown (non-user token; check who authors the PR on delivery)"
-    fi
+    note "PR author = the proxy's App identity; /user is not proxied — verify on the first delivered PR"
   elif [ -r "$TOKEN_FILE" ]; then
     [ "$(stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || stat -c '%a' "$TOKEN_FILE" 2>/dev/null)" = "600" ] \
       && pass "github token file present (0600)" \
@@ -376,9 +372,10 @@ run() {
     note "credential chain reset; $cred_host_cfg -> !factory-git-credential only"
   fi
   if [ -n "${GH_HOST:-}" ]; then
-    # Proxy mode: no extractable token is expected; prove ambient API access.
-    gh_authed api rate_limit >/dev/null 2>&1 \
-      || fail "run: gh API calls fail via $GH_HOST (GH_HOST=$GH_HOST gh api rate_limit to debug)"
+    # Proxy mode: no extractable token is expected; the proxy is repo-scoped,
+    # so prove ambient access on the job's own repository.
+    gh_authed api "repos/$full_repo" >/dev/null 2>&1 \
+      || fail "run: gh API calls fail via $GH_HOST (GH_HOST=$GH_HOST gh api repos/$full_repo to debug)"
   else
     [ -r "$TOKEN_FILE" ] || fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
   fi

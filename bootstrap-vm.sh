@@ -183,8 +183,13 @@ if [ -n "$GITHUB_HOST" ]; then
   # (needed for `gh api`/`gh issue view`), and whether git itself can fetch
   # ambiently — exe.dev may inject auth at the proxy so git works with no token.
   if command -v gh >/dev/null 2>&1; then
-    if GH_HOST="$GITHUB_HOST" gh api rate_limit >/dev/null 2>&1; then
-      ok "gh API calls work via $GITHUB_HOST"
+    # The proxy is repo-scoped — probe the repo the integration advertises
+    # (parse OWNER/REPO from its clone URL), not a global endpoint.
+    GITHUB_REPO="$(printf '%s' "$INTEGRATIONS" \
+      | grep -oE "https://${GITHUB_HOST}/[^\"[:space:]]+" | head -1 \
+      | sed -E 's#https://[^/]+/##; s#\.git.*$##')"
+    if [ -n "$GITHUB_REPO" ] && GH_HOST="$GITHUB_HOST" gh api "repos/$GITHUB_REPO" >/dev/null 2>&1; then
+      ok "gh API calls work via $GITHUB_HOST (repos/$GITHUB_REPO)"
       gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1 \
         && ok "extractable gh credential for $GITHUB_HOST" \
         || say "note: no extractable token — auth is proxy-injected (normal for exe.dev)"
@@ -192,7 +197,8 @@ if [ -n "$GITHUB_HOST" ]; then
         && ok "gh is the git credential helper for $GITHUB_HOST" \
         || say "note: 'gh auth setup-git' failed; internal-host git auth relies on ambient credentials"
     else
-      say "WARN gh API calls fail via $GITHUB_HOST; debug with 'GH_HOST=$GITHUB_HOST gh api rate_limit'"
+      say "WARN gh API calls fail via $GITHUB_HOST; debug with"
+      say "     'GH_HOST=$GITHUB_HOST gh api repos/${GITHUB_REPO:-OWNER/REPO}'"
     fi
   else
     say "note: gh is not on PATH here; the factory profile supplies it — verify later with"
