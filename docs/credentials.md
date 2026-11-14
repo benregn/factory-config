@@ -92,8 +92,9 @@ the internal GitHub host — no App token file is needed on the VM.
 integration is attached it persists `GH_HOST=<host>` (parsed from the
 integration's clone URL, falling back to `github.int.exe.xyz`) into
 `~/.config/factory/config`, which `factory` and the credential helper already
-consume. `factory doctor` also hints at the integration when it finds one and
-no token file exists.
+consume, and exports it in `~/.profile` so bare `gh`/`git` invocations in new
+SSH sessions get it too. `factory doctor` also hints at the integration when
+it finds one and no token file exists.
 
 The factory tools treat **`GH_HOST` as the credential-mode switch**:
 

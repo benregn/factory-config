@@ -170,6 +170,15 @@ if [ -n "$GITHUB_HOST" ]; then
     printf 'GH_HOST=%s\n' "$GITHUB_HOST" >> "$FACTORY_CONFIG_FILE"
     ok "persisted GH_HOST=$GITHUB_HOST to $FACTORY_CONFIG_FILE"
   fi
+  # Bare `gh` invocations only see exported env vars, so also export GH_HOST in
+  # the login profile — every SSH session gets ambient gh auth for the host.
+  PROFILE_FILE="$HOME/.profile"
+  if grep -qsE '^[[:space:]]*export GH_HOST=' "$PROFILE_FILE" 2>/dev/null; then
+    say "note: $PROFILE_FILE already exports GH_HOST; leaving it unchanged"
+  else
+    printf '\nexport GH_HOST=%s   # exe.dev github integration (factory)\n' "$GITHUB_HOST" >> "$PROFILE_FILE"
+    ok "exported GH_HOST=$GITHUB_HOST via $PROFILE_FILE (new SSH sessions)"
+  fi
   if command -v gh >/dev/null 2>&1; then
     if gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1; then
       ok "gh already holds a credential for $GITHUB_HOST"
