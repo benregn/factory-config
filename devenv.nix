@@ -14,7 +14,7 @@ in
     factory.tools
 
     pkgs.git
-    pkgs.gh
+    factory.ghShim
     pkgs.jq
     pkgs.bash
     pkgs.coreutils
@@ -27,7 +27,7 @@ in
 
   env.FACTORY_HOME = "${factory.tools}/share/factory";
   env.ZEROSHOT_RESTIC = "${factory.zeroshot}/libexec/restic";
-
+  env.FACTORY_EXTERNAL_STATE = "${builtins.getEnv "HOME"}/.local/state/factory/devenv-state/${builtins.baseNameOf (toString config.devenv.root)}";
   # Package-closure check: the real process paths, not just version strings.
   enterTest = ''
     set -euo pipefail

@@ -163,7 +163,18 @@ let
     meta.mainProgram = "factory";
   });
 
+  # `gh` replacement for the factory profile: answers instance-wide API calls
+  # (meta, graphql) that repo-scoped GitHub proxies cannot serve. The real gh
+  # stays in the closure through the @REAL_GH@ reference; every other call is
+  # exec'd through unchanged.
+  ghShim = pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
+    mkdir -p $out/bin
+    substitute ${../bin/gh-repo-proxy-shim} $out/bin/gh \
+      --replace-fail "@REAL_GH@" "${pkgs.gh}/bin/gh"
+    chmod 755 $out/bin/gh
+  '';
+
 in
 {
-  inherit zeroshot pi tools versions piNode;
+  inherit zeroshot pi tools ghShim versions piNode;
 }

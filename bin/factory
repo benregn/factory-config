@@ -394,8 +394,17 @@ run() {
   local relocated="$FACTORY_STATE_DIR/devenv-state/$(basename "$workspace")"
   if [ -d "$devstate" ] && [ ! -L "$devstate" ]; then
     mkdir -p "$(dirname "$relocated")"
-    [ -d "$relocated" ] && rm -rf "$relocated"  # stale state from a dead attempt; disposable
-    mv "$devstate" "$relocated" && ln -s "$relocated" "$devstate" \
+    if [ -d "$relocated" ]; then
+      # The external dir may already hold project storage roots that
+      # factory-profile env points at FACTORY_EXTERNAL_STATE; merge live
+      # state over it instead of deleting.
+      cp -a "$devstate/." "$relocated/" && rm -rf "$devstate" \
+        || fail "run: could not merge $devstate into $relocated"
+    else
+      mv "$devstate" "$relocated" \
+        || fail "run: could not relocate $devstate to $relocated"
+    fi
+    ln -s "$relocated" "$devstate" \
       && note "devenv state relocated outside the checkpoint sweep: $devstate -> $relocated"
   elif [ ! -e "$devstate" ]; then
     mkdir -p "$relocated" "$(dirname "$devstate")"

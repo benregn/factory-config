@@ -19,7 +19,7 @@ in
 
       # Executor + wrapper requirements, pinned by the project's lock.
       pkgs.git
-      pkgs.gh
+      factory.ghShim # `gh` that answers meta/graphql for repo-scoped proxies
       pkgs.jq
       pkgs.bash
       pkgs.coreutils
@@ -34,6 +34,19 @@ in
     # overriding both `devenv.state` and the environment. `factory run`
     # replaces that dir with an out-of-workspace symlink before submit so
     # zeroshot's checkpoints never sweep service sockets/data files.
+    #
+    # Projects that require canonical (symlink-free) storage paths must point
+    # their roots at FACTORY_EXTERNAL_STATE — the resolved target of that
+    # symlink — never at config.devenv.state, which has a symlink ancestor
+    # once relocated. Matches the path bin/factory computes at run time;
+    # FACTORY_STATE_DIR is honored when exported into the shell env.
+    env.FACTORY_EXTERNAL_STATE =
+      let
+        override = builtins.getEnv "FACTORY_STATE_DIR";
+        home = builtins.getEnv "HOME";
+        root = if override != "" then override else "${home}/.local/state/factory";
+      in
+      "${root}/devenv-state/${builtins.baseNameOf (toString config.devenv.root)}";
 
     # Immutable resource bundle (runtime template, skills, extension, docs).
     env.FACTORY_HOME = "${factory.tools}/share/factory";

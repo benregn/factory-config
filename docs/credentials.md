@@ -148,8 +148,28 @@ defaulted first entry is not the one you want.
 The proxy is **repo-scoped**: only `/repos/OWNER/REPO/...` endpoints go
 through (`/user`, `/rate_limit`-style global endpoints error with "only
 /repos/OWNER/REPO/... is proxied" — `rate_limit` is tolerated but don't rely
-on it). All factory probes therefore hit the allowlisted repo itself. The
-authoring identity is exe.dev's GitHub App, not your own App — confirmed
+on it). All factory probes therefore hit the allowlisted repo itself.
+
+Because of that repo scoping, the factory profile replaces `gh` with a shim
+(`bin/gh-repo-proxy-shim`, installed as `gh`) that answers the two
+instance-wide calls Zeroshot's delivery makes:
+
+- `gh api meta` — Zeroshot treats any non-cloud host as GitHub Enterprise
+  Server and requires `installed_version >= 3.22.2`. The shim returns that
+  statically; the instance fronts github.com, which always satisfies it.
+- `gh api graphql` — `--pr --no-pr-feedback` delivery issues exactly one
+  GraphQL call, the merge-queue probe before push. The shim retries through
+  the proxy, falls back to `api.github.com` with the App token in
+  `$FACTORY_STATE_DIR/secrets/github-token` when present (which covers every
+  query, not just this one), and otherwise answers `mergeQueue: null` —
+  truthful for repositories without a merge queue. Any other query without
+  an App token fails loudly naming the proxy limitation.
+
+Everything else — every `repos/...` endpoint, `gh auth`, `gh repo` — execs
+through to the real `gh` unchanged, as do all calls when `GH_HOST` is unset
+or a cloud host (`github.com`, `*.ghe.com`).
+
+The authoring identity is exe.dev's GitHub App, not your own App — confirmed
 working: PRs it opens are App-authored, which satisfies the "never a person"
 requirement; keep it off every ruleset bypass list exactly as with your own
 App, and verify the author on the first delivered PR.

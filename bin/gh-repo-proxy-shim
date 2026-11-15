@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Installed as `gh` in the factory profile. Wraps the real GitHub CLI for
+# repo-scoped GitHub proxies (e.g. exe.dev's github.int.exe.xyz) that only
+# forward /repos/OWNER/REPO/... paths.
+#
+# When GH_HOST names a non-cloud host, `gh api` calls the proxy cannot answer
+# are intercepted:
+#
+#   api meta     -> static GHES metadata. Zeroshot's instance check requires
+#                   installed_version >= 3.22.2 on non-cloud hosts; the proxy
+#                   fronts github.com, which always satisfies it.
+#   api graphql  -> retried through the proxy first (harmless if the proxy
+#                   someday serves it), then api.github.com with the factory
+#                   App token when present. Without an App token, only the
+#                   merge-queue probe — the sole GraphQL call `--pr
+#                   --no-pr-feedback` delivery makes — is answered, with a
+#                   truthful `mergeQueue: null` for unqueued repositories.
+#
+# Every other call, and every call when GH_HOST is unset or a cloud host,
+# forwards to the real gh unchanged.
+
+set -uo pipefail
+
+REAL_GH="@REAL_GH@"
+TOKEN_FILE="${FACTORY_STATE_DIR:-$HOME/.local/state/factory}/secrets/github-token"
+
+[ "${1:-}" = "api" ] || exec "$REAL_GH" "$@"
+
+host="${GH_HOST:-github.com}"
+case "$host" in
+  github.com | *.ghe.com) exec "$REAL_GH" "$@" ;;
+esac
+
+# `gh api <endpoint> [flags]` puts the endpoint first; zeroshot always calls
+# it that way (instance meta probe, repo paths, graphql).
+endpoint="${2:-}"
+case "$endpoint" in
+  meta | /meta)
+    printf '%s\n' '{"installed_version":"3.22.2","verifiable_password_authentication":false}'
+    ;;
+  graphql)
+    if out="$("$REAL_GH" "$@" 2>/dev/null)"; then
+      printf '%s\n' "$out"
+      exit 0
+    fi
+    if [ -r "$TOKEN_FILE" ] \
+      && out="$(GH_HOST=github.com GH_TOKEN="$(cat "$TOKEN_FILE")" \
+                GH_ENTERPRISE_TOKEN='' "$REAL_GH" "$@" 2>/dev/null)"; then
+      printf '%s\n' "$out"
+      exit 0
+    fi
+    owner="" name="" query="" prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "-f" ] || [ "$prev" = "-F" ]; then
+        case "$arg" in
+          query=*) query="$arg" ;;
+          owner=*) owner="${arg#owner=}" ;;
+          name=*) name="${arg#name=}" ;;
+        esac
+      fi
+      prev="$arg"
+    done
+    case "$query" in
+      *mergeQueue*)
+        printf '{"data":{"repository":{"nameWithOwner":"%s/%s","mergeQueue":null}}}\n' \
+          "$owner" "$name"
+        ;;
+      *)
+        printf 'gh shim: repo-scoped proxy (%s) cannot serve this GraphQL query and no App token exists at %s\n' \
+          "$host" "$TOKEN_FILE" >&2
+        exit 3
+        ;;
+    esac
+    ;;
+  *)
+    exec "$REAL_GH" "$@"
+    ;;
+esac

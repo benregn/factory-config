@@ -89,6 +89,29 @@ Rules the tasks must satisfy:
 - If setup unexpectedly dirties tracked files, fix the setup — do not stash or
   publish those changes.
 
+### Canonical storage roots
+
+Before submit, `factory run` replaces the profile state directory
+(`<checkout>/.devenv/profiles/factory/state`) with a symlink into
+`$FACTORY_STATE_DIR/devenv-state/<checkout-name>` so service state stays out
+of the workspace checkpoint sweep. The resolved target is exported to the
+profile as `env.FACTORY_EXTERNAL_STATE`. Projects that validate canonical
+(symlink-free) storage paths must point those roots at the resolved location
+rather than at `config.devenv.state`, which has a symlink ancestor once
+relocated:
+
+```nix
+profiles.factory.module.env = {
+  SOUND_SHELF_DEV_STORAGE_ROOT =
+    lib.mkDefault "${config.env.FACTORY_EXTERNAL_STATE or (toString config.devenv.state)}/media";
+  SOUND_SHELF_DEV_UPLOAD_ROOT =
+    lib.mkDefault "${config.env.FACTORY_EXTERNAL_STATE or (toString config.devenv.state)}/uploads";
+};
+```
+
+(The `or` fallback keeps evaluation working if the imported factory predates
+`FACTORY_EXTERNAL_STATE`.)
+
 ## 3. Verify before the first run
 
 ```sh
