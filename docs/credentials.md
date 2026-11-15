@@ -18,11 +18,21 @@ Settings → Developer settings → GitHub Apps → New GitHub App:
 
 - Any name, e.g. `benregn-factory`. Homepage URL can be the repo URL.
 - **Uncheck "Webhook → Active".**
-- Repository permissions:
-  - **Contents: Read & write** (branch push)
-  - **Pull requests: Read & write** (open the PR)
-  - **Issues: Read** (`gh issue view` for the frozen snapshot)
-  - Metadata: Read (mandatory)
+- Repository permissions — what Zeroshot's `--pr` delivery actually calls:
+  - **Contents: Read & write** (clone/fetch, push the run branch)
+  - **Pull requests: Read & write** (create + rediscover the PR, readiness)
+  - **Issues: Read** (`gh issue view` for the frozen snapshot at submit)
+  - **Checks: Read** (`statusCheckRollup` during PR readiness)
+  - **Commit statuses: Read** (combined-status rollups)
+  - **Actions: Read** (failed-job log fetches: `actions/jobs/{id}/logs`)
+  - **Administration: Read** (`rules/branches` rulesets — free private repos
+    403 regardless and the shim answers no-rules; grant it anyway so real
+    rules are honored where readable)
+  - **Workflows: Read & write** (only needed if a run ever pushes a diff
+    touching `.github/workflows/` — grant defensively)
+  - Metadata: Read (mandatory, automatic)
+  - Not needed: Members/collaborators (that path only runs with PR feedback,
+    which `--no-pr-feedback` skips), Environments, Secrets, Packages.
 - "Only on this account", create, then **Install App** on the one allowlisted
   repository only.
 
@@ -43,10 +53,12 @@ chmod 600 ~/.local/state/factory/secrets/github-token
 ```
 
 Plan the job inside token validity: record a stop deadline of **at most 45
-minutes** for a fresh one-hour token (`FACTORY_DEADLINE_MINUTES`). The operator
-watches the deadline; on expiry, refresh the file and deliberately resume or
-start a new attempt — a detached controller does not pick up a changed shell
-token, and v1 has no refresh broker.
+minutes** for a fresh one-hour token (`FACTORY_DEADLINE_MINUTES`). If the run
+outlives it, mint a fresh token into the same file — `factory status`
+re-syncs the `github` connection from the file on each check, and a resume
+re-resolves credentials — so refresh-then-reconcile/recover, don't resubmit.
+Git transport re-reads the file per push via `!factory-git-credential`, but
+the `gh` API token the delivery holds is the value synced at submit.
 
 ## 3. Verify identity
 
@@ -202,3 +214,26 @@ check): **who authors the PR** — the exe.dev credential may not be your App;
 ruleset still applies to PRs it opens. If delivery fails or attribution is
 wrong, fall back to the App path above (sections 1–3) — never to a personal
 token.
+
+## 6. Switching a checkout between modes
+
+From proxy mode to App mode (e.g. a VM that can reach github.com, or a
+local machine):
+
+1. Remove `GH_HOST=...` from `~/.config/factory/config` — the file wins over
+   an unset shell env.
+2. Store a fresh installation token at
+   `~/.local/state/factory/secrets/github-token` (0600, §2).
+3. Point `origin` at github.com over **https** — the credential helper is
+   per-host and an ssh remote bypasses it:
+   `git remote set-url origin https://github.com/OWNER/REPO.git`
+4. Connectivity probe — App mode requires direct api.github.com/github.com
+   access; the proxy can't be used in this mode:
+   `GH_TOKEN="$(cat ~/.local/state/factory/secrets/github-token)" gh api repos/OWNER/REPO`
+5. `devenv --profile factory shell factory doctor` — should report the App
+   token path and a repo-access pass.
+
+What still applies in App mode: `meta` isn't called at all for github.com
+(cloud hosts skip the GHES version check) and `graphql` goes straight to
+api.github.com — the shim only remains for the plan-gated `rules/branches`
+answer on free private repositories.
