@@ -1,0 +1,21 @@
+README.md
+  s_d2874553f8963e::t_b91905dcb8f0f5 140-142
+docs/operations.md
+  s_d2874553f8963e::t_283e071adcc775 1-197
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f4e6b20b34792bdf4e0bcc622de07bd691018a1f",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
