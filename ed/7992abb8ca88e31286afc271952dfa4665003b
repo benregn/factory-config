@@ -1,0 +1,34 @@
+nix/packages.nix
+  s_d2874553f8963e::t_27faa7360217c5 166-176,179
+docs/project-integration.md
+  s_d2874553f8963e::t_89b49f22d04cc4 92-114
+bin/gh-repo-proxy-shim
+  s_d2874553f8963e::t_cf36db7bed01f7 48
+  s_d2874553f8963e::t_a36f33cd57bd38 1-46,49-78
+  s_d2874553f8963e::t_807a9f1c3e5397 47
+docs/credentials.md
+  s_d2874553f8963e::t_20a5824963518c 151-172
+profiles/factory/devenv.nix
+  s_d2874553f8963e::t_6cdb587088b095 22
+  s_d2874553f8963e::t_f053704e226703 37-49
+bin/factory
+  s_d2874553f8963e::t_656635cb6ebb30 397-407
+devenv.nix
+  s_d2874553f8963e::t_ac7dbbaa22de1a 17,30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ed7992abb8ca88e31286afc271952dfa4665003b",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
