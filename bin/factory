@@ -391,7 +391,7 @@ run() {
   # and env cannot move it), so swap it for an out-of-workspace symlink. Safe
   # while services run: mv preserves inodes and clients resolve via the link.
   local devstate="$workspace/.devenv/profiles/factory/state"
-  local relocated="$STATE_DIR/devenv-state/$(basename "$workspace")"
+  local relocated="$FACTORY_STATE_DIR/devenv-state/$(basename "$workspace")"
   if [ -d "$devstate" ] && [ ! -L "$devstate" ]; then
     mkdir -p "$(dirname "$relocated")"
     [ -d "$relocated" ] && rm -rf "$relocated"  # stale state from a dead attempt; disposable
