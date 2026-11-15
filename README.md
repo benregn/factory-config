@@ -53,18 +53,13 @@ branch (`docs/project-integration.md`), `docs/credentials.md` satisfied
 `FACTORY_ALLOWED_REPO=owner/repo` set.
 
 ```sh
-# fresh clone per attempt, authenticated as the App. The helper is only on
-# PATH inside a factory shell, so the first clone authenticates with a
-# one-shot header read straight from the secrets file (0600).
-git -c http.extraHeader="Authorization: Bearer $(cat ~/.local/state/factory/secrets/github-token)" \
-  clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-123-a1
+# stage the job checkout — clone, feature branch, doctor, services,
+# factory:prepare — inside ANY factory-profile shell. On the laptop use your
+# project clone; on the VM keep a driver checkout (docs/operations.md).
+devenv --profile factory shell factory stage \
+  https://github.com/OWNER/REPO/issues/123 --attempt 1
+
 cd ~/factory-work/REPO-issue-123-a1
-git switch -c factory/issue-123-a1 origin/main
-
-devenv --profile factory shell factory doctor          # + --smoke for a headless pi probe
-devenv --profile factory up -d                         # start required services first
-devenv --profile factory tasks run factory:prepare     # setup may need them (e.g. `mix setup` -> ecto.setup needs Postgres)
-
 devenv --profile factory shell factory run \
   https://github.com/OWNER/REPO/issues/123 --attempt 1
 # prints the job dir, run id, observation commands

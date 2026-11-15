@@ -343,6 +343,136 @@ doctor() {
   return "$problems"
 }
 
+issue_parts() {
+  # -> "OWNER REPO NUMBER" on stdout for a github.com issue URL;
+  # prints the specific reason on stderr and returns 1 otherwise.
+  local issue_url="$1" rest owner repo number
+  case "$issue_url" in
+    https://github.com/*/issues/*)
+      rest="${issue_url#https://github.com/}"
+      owner="$(printf '%s' "$rest" | cut -d/ -f1)"
+      repo="$(printf '%s' "$rest" | cut -d/ -f2)"
+      number="$(printf '%s' "$rest" | cut -d/ -f4 | cut -d? -f1)"
+      ;;
+    *)
+      printf 'only https://github.com/OWNER/REPO/issues/N URLs are supported\n' >&2
+      return 1 ;;
+  esac
+  [[ "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || { printf 'bad owner in %s\n' "$issue_url" >&2; return 1; }
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+$ ]] || { printf 'bad repo in %s\n' "$issue_url" >&2; return 1; }
+  [[ "$number" =~ ^[0-9]+$ ]] || { printf 'bad issue number in %s\n' "$issue_url" >&2; return 1; }
+  printf '%s %s %s\n' "$owner" "$repo" "$number"
+}
+
+# ------------------------------------------------------------------ stage --
+
+stage() {
+  # Clone + prepare a fresh job checkout — the manual pre-run sequence made
+  # scriptable for operators and the coordinator. Run inside any
+  # factory-profile shell (a kept driver checkout provides the env); the new
+  # checkout's own lock supplies the profile for doctor/services/prepare.
+  local issue_url="" attempt="" no_services=0 no_prepare=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --attempt) attempt="${2:?--attempt needs a number}"; shift 2 ;;
+      --attempt=*) attempt="${1#*=}"; shift ;;
+      --no-services) no_services=1; shift ;;
+      --no-prepare) no_prepare=1; shift ;;
+      -h | --help) usage 0 ;;
+      -*) fail "stage: unknown flag $1" ;;
+      *) [ -z "$issue_url" ] && issue_url="$1" || fail "stage: extra argument $1"; shift ;;
+    esac
+  done
+  [ -n "$issue_url" ] || fail "stage: ISSUE_URL required"
+  [[ "$attempt" =~ ^[0-9]+$ ]] || fail "stage: --attempt N required (integer)"
+
+  local owner repo number parts
+  parts="$(issue_parts "$issue_url")" || fail "stage: invalid issue URL"
+  read -r owner repo number <<<"$parts"
+  local full_repo="$owner/$repo"
+  [ -n "${ALLOWED_REPO:-}" ] || fail "stage: FACTORY_ALLOWED_REPO unset; refusing unmatched issue"
+  [ "$full_repo" = "$ALLOWED_REPO" ] || fail "stage: $full_repo is not the allowlisted $ALLOWED_REPO"
+
+  # Attempt identity matches run's job naming — a taken attempt means this
+  # checkout already belongs to a job (or a leftover that needs inspection).
+  local job_name="$owner-$repo-issue-$number-a$attempt"
+  [ -d "$FACTORY_STATE_DIR/jobs/$job_name" ] \
+    && fail "stage: job $job_name already exists; pick a new --attempt or inspect the old one"
+
+  local host checkout branch
+  host="$(cred_host)"
+  checkout="$FACTORY_WORK_ROOT/$repo-issue-$number-a$attempt"
+  branch="factory/issue-$number-a$attempt"
+
+  if [ -d "$checkout" ]; then
+    # Re-staging is allowed only against this attempt's own staged checkout —
+    # same allowlisted remote, same feature branch — never an arbitrary dir.
+    local have_repo have_branch
+    have_repo="$(cd "$checkout" 2>/dev/null && repo_from_remote || true)"
+    have_branch="$(git -C "$checkout" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    if [ "$have_repo" = "$full_repo" ] && [ "$have_branch" = "$branch" ]; then
+      note "reusing staged checkout $checkout"
+      [ -n "$(git -C "$checkout" status --porcelain 2>/dev/null || true)" ] \
+        && warn "checkout has uncommitted changes; factory run will refuse until clean"
+    else
+      fail "stage: $checkout exists but is not this attempt's checkout (repo=${have_repo:-?}, branch=${have_branch:-?}); inspect or remove it"
+    fi
+  else
+    [ -n "${GH_HOST:-}" ] || [ -r "$TOKEN_FILE" ] \
+      || fail "stage: $TOKEN_FILE missing; mint the App token first (docs/credentials.md)"
+    mkdir -p "$FACTORY_WORK_ROOT"
+    note "cloning $full_repo -> $checkout"
+    if [ -n "${GH_HOST:-}" ]; then
+      git clone "https://$host/$full_repo.git" "$checkout" \
+        || fail "stage: clone failed via $host (test ambient access: git ls-remote https://$host/$full_repo.git)"
+    else
+      git -c http.extraHeader="Authorization: Bearer $(cat "$TOKEN_FILE")" \
+        clone "https://$host/$full_repo.git" "$checkout" \
+        || fail "stage: clone failed — token expired or repo not installed on the App? (docs/credentials.md)"
+    fi
+    local base
+    base="$(git -C "$checkout" rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
+    base="${base:-main}"
+    git -C "$checkout" switch -c "$branch" "origin/$base" >/dev/null \
+      || fail "stage: could not create $branch at origin/$base"
+    note "branch $branch at origin/$base"
+  fi
+
+  # Same credential chain run installs: this host only, this helper only —
+  # fetches inside the checkout can never fall back to ambient credentials.
+  git -C "$checkout" config --unset-all credential.helper 2>/dev/null || true
+  git -C "$checkout" config credential.helper ''
+  git -C "$checkout" config "credential.https://$host.helper" '!factory-git-credential'
+
+  note "checking the staged checkout's environment..."
+  (cd "$checkout" && devenv --profile factory shell factory doctor) \
+    || fail "stage: doctor failed in $checkout — fix and re-run stage"
+
+  if [ "$no_services" -eq 1 ]; then
+    note "skipping services (--no-services)"
+  else
+    note "starting project services..."
+    (cd "$checkout" && devenv --profile factory up -d) \
+      || fail "stage: 'devenv --profile factory up -d' failed in $checkout"
+  fi
+  if [ "$no_prepare" -eq 1 ]; then
+    note "skipping factory:prepare (--no-prepare)"
+  else
+    note "running factory:prepare..."
+    (cd "$checkout" && devenv --profile factory tasks run factory:prepare) \
+      || fail "stage: factory:prepare failed in $checkout — fix and re-run stage (checkout kept)"
+  fi
+
+  cat <<EOF
+PASS staged
+  issue:    $issue_url
+  checkout: $checkout
+  branch:   $branch
+next:
+  cd $checkout && devenv --profile factory shell factory run $issue_url --attempt $attempt
+EOF
+}
+
 # ------------------------------------------------------------------- run ---
 
 run() {
@@ -359,20 +489,9 @@ run() {
   [[ "$attempt" =~ ^[0-9]+$ ]] || fail "run: --attempt N required (integer)"
 
   # 1. Validate the GitHub issue URL and match the allowlisted repository.
-  local rest owner repo number
-  case "$issue_url" in
-    https://github.com/*/issues/*)
-      rest="${issue_url#https://github.com/}"
-      owner="$(printf '%s' "$rest" | cut -d/ -f1)"
-      repo="$(printf '%s' "$rest" | cut -d/ -f2)"
-      number="$(printf '%s' "$rest" | cut -d/ -f4 | cut -d? -f1)"
-      ;;
-    *) fail "run: only https://github.com/OWNER/REPO/issues/N URLs are supported" ;;
-  esac
-  [[ "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "run: bad owner in $issue_url"
-  [[ "$repo" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "run: bad repo in $issue_url"
-  [[ "$number" =~ ^[0-9]+$ ]] || fail "run: bad issue number in $issue_url"
-
+  local owner repo number parts
+  parts="$(issue_parts "$issue_url")" || fail "run: invalid issue URL"
+  read -r owner repo number <<<"$parts"
   local full_repo="$owner/$repo"
   [ -n "${ALLOWED_REPO:-}" ] || fail "run: FACTORY_ALLOWED_REPO unset; refusing unmatched issue"
   [ "$full_repo" = "$ALLOWED_REPO" ] || fail "run: $full_repo is not the allowlisted $ALLOWED_REPO"
@@ -1055,6 +1174,12 @@ All commands run inside the factory profile:
   devenv --profile factory shell factory <command> [args]
 
   factory doctor [--smoke] [--tools-only]
+  factory stage ISSUE_URL --attempt N   clone the job checkout, create the
+                                        feature branch, doctor, start services,
+                                        run factory:prepare; prints the
+                                        checkout path [--no-services]
+                                        [--no-prepare]
+                                        (run inside any factory-profile shell)
   factory run https://github.com/OWNER/REPO/issues/N --attempt M
   factory status [JOB_DIR]
   factory stop [JOB_DIR]              force-stop the run, then reconcile
@@ -1091,13 +1216,14 @@ main() {
   [ $# -gt 0 ] && shift
   case "$cmd" in
     doctor) doctor "$@" ;;
+    stage) stage "$@" ;;
     run) run "$@" ;;
     status) status "$@" ;;
     stop) stop "$@" ;;
     done) done_job "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|run|status|stop|done)" ;;
+    *) fail "unknown command $cmd (expected doctor|stage|run|status|stop|done)" ;;
   esac
 }
 

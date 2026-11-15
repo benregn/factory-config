@@ -71,31 +71,30 @@ cat ~/.local/state/factory/active 2>/dev/null
 #    App mode: install -m 0600 /dev/stdin ~/.local/state/factory/secrets/github-token
 #    Proxy mode: nothing — GH_HOST ambient auth (bootstrap persisted it)
 
-# 2. Fresh checkout + branch (clone recipe: README §Local operation)
-git -c http.extraHeader="Authorization: Bearer $(cat ~/.local/state/factory/secrets/github-token)" \
-  clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-N-aM   # App mode
-# or: gh repo clone OWNER/REPO ~/factory-work/REPO-issue-N-aM          # proxy mode
-cd ~/factory-work/REPO-issue-N-aM
-git switch -c factory/issue-N-aM origin/main
+# 2. Stage the job checkout — clone at the locked revision, feature branch,
+#    doctor, services, factory:prepare. `factory stage` must run inside a
+#    factory-profile shell, which needs a checkout: keep a DRIVER checkout
+#    (a long-lived clone of the project, e.g. ~/factory-work/_driver —
+#    never a job workspace, never swept). First time also prebuilds the
+#    environment — do it before spending model tokens so Linux packaging
+#    failures cost nothing.
+cd ~/factory-work/_driver
+devenv --profile factory shell factory stage \
+  https://github.com/OWNER/REPO/issues/N --attempt M
+#    -> prints the new checkout path, e.g. ~/factory-work/REPO-issue-N-aM
 
-# 3. Environment (first time on this VM also prebuilds it — do this before
-#    spending model tokens, so Linux packaging failures cost nothing)
-devenv --profile factory shell factory doctor
-devenv --profile factory up -d                          # services, detached
-devenv --profile factory tasks run factory:prepare
-
-# 4. Submit
+# 3. Submit from inside the staged checkout
 devenv --profile factory shell factory run \
   https://github.com/OWNER/REPO/issues/N --attempt M
 #    -> note the printed JOB dir and run id. The run is detached;
 #       disconnecting this shell does not stop it.
 
-# 5. Observe from a second session (non-interactive form above)
+# 4. Observe from a second session (non-interactive form above)
 #    zeroshot status / zeroshot logs / factory status JOB
 
-# 6. Terminal -> inspect evidence, review + merge the App-authored PR by hand
+# 5. Terminal -> inspect evidence, review + merge the App-authored PR by hand
 
-# 7. Sweep + stop services
+# 6. Sweep + stop services
 devenv --profile factory shell factory done ~/.local/state/factory/jobs/<job>
 devenv --profile factory down
 ```
