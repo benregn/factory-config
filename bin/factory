@@ -46,6 +46,13 @@ load_config() {
     . "$CONFIG_FILE"
   fi
   ALLOWED_REPO="${FACTORY_ALLOWED_REPO:-${ALLOWED_REPO:-}}"
+  # Resolve after sourcing: FACTORY_* keys in the config file apply here, not
+  # at script load — env exports still win when the file doesn't set the key.
+  PI_PROVIDER="${FACTORY_PI_PROVIDER:-$PI_PROVIDER}"
+  PI_MODEL="${FACTORY_PI_MODEL:-$PI_MODEL}"
+  PI_EFFORT="${FACTORY_PI_EFFORT:-$PI_EFFORT}"
+  RUN_SIZE="${FACTORY_RUN_SIZE:-$RUN_SIZE}"
+  DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-$DEADLINE_MINUTES}"
   # GH_HOST selects the credential mode: set (e.g. exe.dev's internal GitHub)
   # -> gh's ambient auth for that host; unset -> GitHub App installation token.
   # Export it so gh, git helpers and the detached controller inherit the mode.
