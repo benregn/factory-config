@@ -2,6 +2,7 @@
 # factory — tiny wrapper around native Zeroshot for the software-factory MVP.
 #
 #   factory doctor [--smoke]   check tools, checkout, state, auth, resources
+#   factory done JOB_DIR       archive + remove a terminal job's leftovers
 #   factory run ISSUE_URL --attempt N
 #                              snapshot the issue, validate, submit detached
 #   factory status [JOB_DIR]   show run state and delivery receipt / PR URL
@@ -823,6 +824,7 @@ status() {
       pass "terminal state confirmed (${term:-$phase}); active marker cleared"
     fi
     note "keep the checkout, job receipt and logs until the PR is reviewed and merged"
+    note "then sweep it with: devenv --profile factory shell factory done $job"
   else
     note "run is live (${phase:-unknown}); disconnecting the observer does not stop it"
   fi
@@ -873,6 +875,157 @@ stop() {
   status "$job"
 }
 
+# ------------------------------------------------------------------- done --
+
+# Operator-invoked post-review sweep (spec: keep artifacts until the PR is
+# reviewed, then archive receipts/run data, remove stale checkouts, release GC
+# roots). Never runs on its own: the person reviews and merges first.
+done_job() {
+  local job="" force=0 archive=1 keep_checkout=0 dry_run=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) force=1 ;;
+      --no-archive) archive=0 ;;
+      --keep-checkout) keep_checkout=1 ;;
+      --dry-run) dry_run=1 ;;
+      -h | --help) usage 0 ;;
+      -*) fail "done: unknown flag $1" ;;
+      *) [ -z "$job" ] && job="$1" || fail "done: unexpected argument $1" ;;
+    esac
+    shift
+  done
+  job="${job%/}"
+  if [ -z "$job" ]; then
+    [ -f "$ACTIVE_MARKER" ] && job="$(cat "$ACTIVE_MARKER")"
+    if [ -z "$job" ]; then
+      printf '%s\n' "done: pass a job dir; known jobs:" >&2
+      for j in "$FACTORY_STATE_DIR"/jobs/*/; do
+        [ -d "$j" ] || continue
+        printf '  %s  %s\n' "${j%/}" "$(jq -r '.state // "?"' "$j/receipt.json" 2>/dev/null || echo '?')" >&2
+      done
+      return 1
+    fi
+  fi
+  [ -f "$job/receipt.json" ] || fail "done: $job is not a factory job directory"
+  case "$job" in
+    "$FACTORY_STATE_DIR"/jobs/*) ;;
+    *) fail "done: refusing to sweep outside $FACTORY_STATE_DIR/jobs" ;;
+  esac
+
+  local state run_id repo issue_num workspace st
+  state="$(jq -r '.state // "?"' "$job/receipt.json")"
+  run_id="$(jq -r '.runId // empty' "$job/receipt.json")"
+  repo="$(jq -r '.repository // empty' "$job/meta.json")"
+  issue_num="$(jq -r '.issue.number // empty' "$job/meta.json")"
+  workspace="$(jq -r '.workspace // empty' "$job/meta.json")"
+  note "job $job (state=$state)"
+
+  # Gate 1: the run must be terminal. Receipts marked failed/aborted never
+  # submitted a live run; anything else needs a confirmed terminal status.
+  local terminal=0
+  case "$state" in terminal | failed | aborted) terminal=1 ;; esac
+  if [ "$terminal" -eq 0 ] && [ -n "$run_id" ]; then
+    st="$(zeroshot status "$run_id" 2>/dev/null || true)"
+    run_terminal_st "$st" && terminal=1
+  fi
+  if [ "$terminal" -eq 0 ]; then
+    [ "$force" -eq 1 ] || fail "done: run not confirmed terminal (state=$state); reconcile with 'factory status $job' first"
+    warn "forcing sweep of non-terminal job (state=$state)"
+  fi
+
+  # Gate 2: a delivered PR must be merged or closed. Discover it from the
+  # run's delivery links, or via the issue's closing-PR references.
+  local pr_url pr_num="" pr_json="" pr_state="" pr_head=""
+  [ -z "${st:-}" ] && [ -n "$run_id" ] && st="$(zeroshot status "$run_id" 2>/dev/null || true)"
+  if [ -n "${st:-}" ]; then
+    pr_url="$(printf '%s' "$st" | jq -r '.. | .url? | select(type == "string")' 2>/dev/null \
+      | grep -E "/pull/[0-9]+$" | head -1 || true)"
+    pr_num="${pr_url##*/}"
+  fi
+  if [ -z "$pr_num" ] && [ -n "$issue_num" ] && [ -n "$repo" ]; then
+    pr_num="$(gh_authed issue view "$issue_num" --repo "$repo" \
+      --json closedByPullRequestsReferences \
+      --jq '.closedByPullRequestsReferences[0].number // empty' 2>/dev/null || true)"
+  fi
+  if [ -n "$pr_num" ] && [ -n "$repo" ]; then
+    pr_json="$(gh_authed pr view "$pr_num" --repo "$repo" \
+      --json number,state,headRefName,mergedAt,closedAt,url 2>/dev/null || true)"
+    pr_state="$(jq -r '.state // empty' <<<"$pr_json")"
+    pr_head="$(jq -r '.headRefName // empty' <<<"$pr_json")"
+  fi
+  case "$pr_state" in
+    MERGED | CLOSED) note "PR #$pr_num is $pr_state" ;;
+    OPEN)
+      [ "$force" -eq 1 ] || fail "done: PR #$pr_num is still open — review/merge it first (--force sweeps anyway)"
+      warn "forcing sweep with PR #$pr_num open"
+      ;;
+    "") warn "no delivered PR verified (pre-delivery failure, or auth/expired token) — sweeping local state anyway" ;;
+  esac
+
+  # Archive receipt + evidence unless asked not to: the checkout and receipt
+  # disappear after this, so the tarball is the last durable copy besides the
+  # zeroshot run ledger itself.
+  if [ "$archive" -eq 1 ]; then
+    local archive_file
+    archive_file="$FACTORY_STATE_DIR/archive/$(basename "$job")-$(date +%Y%m%d-%H%M%S).tgz"
+    if [ "$dry_run" -eq 1 ]; then
+      note "dry-run: would archive job dir + zeroshot logs -> $archive_file"
+    else
+      mkdir -p "$FACTORY_STATE_DIR/archive" "$job/done"
+      printf '%s\n' "${pr_json:-{\}}" >"$job/done/pr.json"
+      [ -n "$run_id" ] && zeroshot logs "$run_id" >"$job/done/zeroshot-logs.txt" 2>/dev/null || true
+      tar -czf "$archive_file" -C "$(dirname "$job")" "$(basename "$job")" 2>/dev/null \
+        && pass "archived $archive_file" \
+        || warn "archive failed; continuing sweep (--no-archive equivalent)"
+    fi
+  fi
+
+  # Delete the delivered remote branch once its PR is terminal. refs/pull/N/head
+  # keeps the commits fetchable regardless.
+  if [ -n "$pr_head" ] && { [ "$pr_state" = "MERGED" ] || [ "$pr_state" = "CLOSED" ]; }; then
+    if gh_authed api "repos/$repo/git/refs/heads/$pr_head" >/dev/null 2>&1; then
+      if [ "$dry_run" -eq 1 ]; then
+        note "dry-run: would delete remote branch $pr_head (PR #$pr_num $pr_state)"
+      else
+        gh_authed api "repos/$repo/git/refs/heads/$pr_head" -X DELETE >/dev/null 2>&1 \
+          && pass "deleted remote branch $pr_head" \
+          || warn "could not delete remote branch $pr_head; delete it from the PR page"
+      fi
+    fi
+  fi
+
+  # Remove the job checkout (guarded to FACTORY_WORK_ROOT) and the receipt dir.
+  # GC root disappears with the receipt; run history stays in zeroshot state.
+  if [ "$keep_checkout" -eq 0 ] && [ -n "$workspace" ] && [ -d "$workspace" ]; then
+    case "$workspace" in
+      "$FACTORY_WORK_ROOT"/*) ;;
+      *) workspace="" && warn "checkout outside $FACTORY_WORK_ROOT; leaving it in place" ;;
+    esac
+  else
+    workspace=""
+  fi
+  if [ -n "$workspace" ]; then
+    local dirt
+    dirt="$(git -C "$workspace" status --porcelain -uno 2>/dev/null || true)"
+    if [ -n "$dirt" ] && [ "$force" -eq 0 ]; then
+      warn "checkout has uncommitted tracked changes; keeping it (inspect, or --force)"
+      workspace=""
+    fi
+  fi
+  if [ "$dry_run" -eq 1 ]; then
+    [ -n "$workspace" ] && note "dry-run: would rm -rf $workspace"
+    note "dry-run: would rm -rf $job (+ gc-root, active marker)"
+    return 0
+  fi
+  [ -n "$workspace" ] && rm -rf "$workspace" && note "removed checkout $workspace"
+  rm -f "$job/gc-root"
+  if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
+    rm -f "$ACTIVE_MARKER"
+  fi
+  rm -rf "$job"
+  pass "swept $(basename "$job"); zeroshot run history retained under \${ZEROSHOT_STATE_DIR:-~/.local/state/zeroshot}"
+}
+
 # -------------------------------------------------------------------- ui ---
 
 usage() {
@@ -886,6 +1039,12 @@ All commands run inside the factory profile:
   factory run https://github.com/OWNER/REPO/issues/N --attempt M
   factory status [JOB_DIR]
   factory stop [JOB_DIR]              force-stop the run, then reconcile
+  factory done JOB_DIR                post-review sweep: archive evidence,
+                                      remove checkout + receipt, delete the
+                                      delivered remote branch once its PR is
+                                      merged or closed
+                                      [--force] [--no-archive]
+                                      [--keep-checkout] [--dry-run]
 
 Environment:
   FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)
@@ -912,9 +1071,10 @@ main() {
     run) run "$@" ;;
     status) status "$@" ;;
     stop) stop "$@" ;;
+    done) done_job "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|run|status|stop)" ;;
+    *) fail "unknown command $cmd (expected doctor|run|status|stop|done)" ;;
   esac
 }
 

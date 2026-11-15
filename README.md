@@ -68,6 +68,8 @@ devenv --profile factory shell factory status ~/.local/state/factory/jobs/REPO-i
 # `{"response":...}` JSON that follows it is the machine contract, not the report
 
 # when terminal: inspect evidence + the App-authored PR, review and merge by hand
+devenv --profile factory shell factory done \
+  ~/.local/state/factory/jobs/REPO-issue-123-a1         # archive + sweep after merge
 devenv --profile factory down                          # stop services
 ```
 
@@ -157,6 +159,22 @@ On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
 | Stopped/exhausted run | Read reviewer diagnostics in `zeroshot logs`; clarify scope or authorize a new `--attempt`. |
 | PR delivery failure | Preserve the checkout; identify whether a PR exists before retrying; never push main or use personal creds. |
 
+## Post-merge cleanup
+
+Nothing watches the merge — review and merge on GitHub by hand (with
+`issueNumber` wired, merging also closes the issue), then sweep the job:
+
+```sh
+devenv --profile factory shell factory done ~/.local/state/factory/jobs/JOB
+```
+
+`factory done` verifies the run is terminal and the PR is merged or closed
+(refuses otherwise — `--force` overrides), archives the receipt + meta +
+`zeroshot logs` + PR state into `~/.local/state/factory/archive/`, deletes the
+delivered `zeroshot/v2-…` remote branch, removes the job checkout and receipt
+with its GC root. Zeroshot run history stays for postmortem/memory. Useful
+flags: `--dry-run`, `--keep-checkout`, `--no-archive`.
+
 ## Upgrade procedure
 
 Only while idle: bump versions/hashes in `nix/packages.nix` (zeroshot
@@ -164,7 +182,7 @@ SHA256SUMS, pi tarball integrity + vendored lockfile), test in this repo's own
 `devenv shell`/`devenv test`, commit+tag, then let the project's lock move to
 the new revision. Never run an unpinned updater (`pi update`, `zeroshot
 self-update`) against the store packages. Keep the previous closure's GC root
-until its jobs are terminal (`factory status` releases job roots).
+until its jobs are swept (`factory done` releases job roots).
 
 ## devenv version
 
