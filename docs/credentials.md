@@ -21,7 +21,7 @@ Settings → Developer settings → GitHub Apps → New GitHub App:
 - Repository permissions — what Zeroshot's `--pr` delivery actually calls:
   - **Contents: Read & write** (clone/fetch, push the run branch)
   - **Pull requests: Read & write** (create + rediscover the PR, readiness)
-  - **Issues: Read** (`gh issue view` for the frozen snapshot at submit)
+  - **Issues: Read & write** (`gh issue view` for the frozen snapshot at submit; delivery also posts the idempotent "Zeroshot opened pull request" issue comment and the `Closes #N` reference goes in the PR body — Read-only makes the comment POST 403 and fails delivery after the PR already exists)
   - **Checks: Read** (`statusCheckRollup` during PR readiness)
   - **Commit statuses: Read** (combined-status rollups)
   - **Actions: Read** (failed-job log fetches: `actions/jobs/{id}/logs`)

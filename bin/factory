@@ -503,7 +503,7 @@ run() {
       printf 'Implement GitHub issue %s in this checkout.\n\nRepository: %s\nIssue #%s: %s\nBase revision: %s\nFeature branch: %s\n\n--- Issue body (verbatim, frozen at %s) ---\n%s\n--- End issue body ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success.\n' \
         "$issue_url_frozen" "$full_repo" "$number" "$issue_title" "$base_sha" "$branch" "$created_at" \
         "$(jq -r '.body // ""' "$job/issue.json")"
-    )" '{task: $task}' >"$job/input.json"
+    )" --arg issueNumber "$number" '{task: $task, issueNumber: $issueNumber}' >"$job/input.json"
 
   # 4. Render the role runtime plan (immutable resource paths, no issue text).
   local node_conns='{}'
