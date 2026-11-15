@@ -749,8 +749,12 @@ status() {
   st="$(zeroshot status "$run_id" 2>&1)" || warn "zeroshot status returned an error for $run_id; reconciling anyway"
   printf '%s\n' "$st" | jq . 2>/dev/null | sed 's/^/     /' | head -60 || printf '     %s\n' "$st" | head -40
 
-  phase="$(printf '%s' "$st" | jq -r '.phase // .status // .state // empty' 2>/dev/null)"
-  term="$(printf '%s' "$st" | jq -r '.terminalResult // .terminal_result // .result // .outcome // .terminal // empty' 2>/dev/null)"
+  phase="$(printf '%s' "$st" | jq -r '
+    [.phase?, .status?, .state?, .status.phase?, .status.status?, .status.state?]
+    | map(select(type == "string")) | .[0] // ""' 2>/dev/null)"
+  term="$(printf '%s' "$st" | jq -r '
+    ([.. | objects | (.terminalResult? // .terminal_result?) | select(. != null)] | .[0])
+    | if type == "object" then (.status // .reason // "done") else . end // empty' 2>/dev/null)"
   receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? | select(type == "string")' 2>/dev/null | sort -u || true)"
 
   if [ -n "$receipt_urls" ]; then
@@ -771,10 +775,13 @@ status() {
 
 run_terminal_st() {
   # run_terminal_st STATUS_JSON -> 0 when the status reads as terminal.
-  # Field names vary across zeroshot builds; check the common shapes.
+  # zeroshot nests the verdict under .status.* (e.g. .status.phase=finished,
+  # .status.terminalResult.status=failed); search recursively and tolerate the
+  # flatter shapes other builds emit.
   printf '%s' "$1" | jq -e '
-    ((.terminalResult // .terminal_result // .result // .outcome // .terminal // empty) != null)
-    or ((.phase // .status // .state // "")
+    ([.. | objects | (.terminalResult? // .terminal_result?) | select(. != null)] | length) > 0
+    or (([.phase?, .status?, .state?, .status.phase?, .status.status?, .status.state?]
+         | map(select(type == "string")) | join(" "))
         | test("(?i)finish|complet|fail|stop|cancel|termin|abort|succeed"))
   ' >/dev/null 2>&1
 }
