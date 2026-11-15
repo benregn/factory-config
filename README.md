@@ -64,6 +64,8 @@ devenv --profile factory shell factory run \
 devenv --profile factory shell zeroshot status RUN_ID
 devenv --profile factory shell zeroshot logs RUN_ID
 devenv --profile factory shell factory status ~/.local/state/factory/jobs/REPO-issue-123-a1
+# each agent node ends with a `Summary:` line in the recorded output; the final
+# `{"response":...}` JSON that follows it is the machine contract, not the report
 
 # when terminal: inspect evidence + the App-authored PR, review and merge by hand
 devenv --profile factory down                          # stop services
