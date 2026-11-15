@@ -933,34 +933,53 @@ done_job() {
     warn "forcing sweep of non-terminal job (state=$state)"
   fi
 
-  # Gate 2: a delivered PR must be merged or closed. Discover it from the
-  # run's delivery links, or via the issue's closing-PR references.
-  local pr_url pr_num="" pr_json="" pr_state="" pr_head=""
-  [ -z "${st:-}" ] && [ -n "$run_id" ] && st="$(zeroshot status "$run_id" 2>/dev/null || true)"
-  if [ -n "${st:-}" ]; then
-    pr_url="$(printf '%s' "$st" | jq -r '.. | .url? | select(type == "string")' 2>/dev/null \
-      | grep -E "/pull/[0-9]+$" | head -1 || true)"
-    pr_num="${pr_url##*/}"
+  # Gate 2: a delivered PR must be merged or closed — verified, never assumed.
+  # Fail-closed: expired credentials, API errors, or an unreadable PR state all
+  # abort the sweep. Only a job that never reached zeroshot (no run id) is
+  # provably PR-free; 'submitting' stays ambiguous and is checked anyway.
+  local pr_url="" pr_num="" pr_json="" pr_state="" pr_head=""
+  if [ -z "$run_id" ] && [ "$state" != "submitting" ]; then
+    note "job never submitted (no run id) — no delivered PR possible"
+  else
+    [ -z "${st:-}" ] && [ -n "$run_id" ] \
+      && st="$(zeroshot status "$run_id" 2>/dev/null || true)"
+    if [ -n "${st:-}" ]; then
+      pr_url="$(printf '%s' "$st" | jq -r '.. | .url? | select(type == "string")' 2>/dev/null \
+        | grep -E "/pull/[0-9]+$" | head -1 || true)"
+      pr_num="${pr_url##*/}"
+      if [ -z "$repo" ] && [ -n "$pr_url" ]; then
+        repo="$(printf '%s' "$pr_url" | sed -nE 's#https?://[^/]+/([^/]+/[^/]+)/pull/[0-9]+$#\1#p')"
+      fi
+    fi
+    [ -n "$repo" ] \
+      || fail "done: no repository recorded and no delivery link found — cannot verify PR state; refusing to sweep"
+    # Auth first: an expired App token must not masquerade as "no PR".
+    if ! gh_authed api "repos/$repo" >/dev/null 2>&1; then
+      fail "done: cannot reach $repo via $(cred_host) (expired App token or broken gh auth) — refresh credentials (contrib/mint-app-token.sh) and retry; refusing to sweep blind"
+    fi
+    if [ -z "$pr_num" ] && [ -n "$issue_num" ]; then
+      if ! pr_num="$(gh_authed issue view "$issue_num" --repo "$repo" \
+          --json closedByPullRequestsReferences \
+          --jq '.closedByPullRequestsReferences[0].number // empty' 2>/dev/null)"; then
+        fail "done: could not query issue #$issue_num for linked PRs — refusing to sweep blind"
+      fi
+    fi
+    if [ -n "$pr_num" ]; then
+      if ! pr_json="$(gh_authed pr view "$pr_num" --repo "$repo" \
+          --json number,state,headRefName,mergedAt,closedAt,url 2>/dev/null)"; then
+        fail "done: could not read state of PR #$pr_num — refusing to sweep blind"
+      fi
+      pr_state="$(jq -r '.state // empty' <<<"$pr_json")"
+      pr_head="$(jq -r '.headRefName // empty' <<<"$pr_json")"
+      [ -n "$pr_state" ] || fail "done: PR #$pr_num returned no state — refusing to sweep blind"
+    fi
+    case "$pr_state" in
+      MERGED | CLOSED) note "PR #$pr_num is $pr_state" ;;
+      OPEN) fail "done: PR #$pr_num is still open — review/merge or close it first; open PRs are never swept" ;;
+      "") note "no delivered PR found for this run — sweeping local state" ;;
+      *) fail "done: PR #$pr_num has unrecognized state '$pr_state' — refusing to sweep" ;;
+    esac
   fi
-  if [ -z "$pr_num" ] && [ -n "$issue_num" ] && [ -n "$repo" ]; then
-    pr_num="$(gh_authed issue view "$issue_num" --repo "$repo" \
-      --json closedByPullRequestsReferences \
-      --jq '.closedByPullRequestsReferences[0].number // empty' 2>/dev/null || true)"
-  fi
-  if [ -n "$pr_num" ] && [ -n "$repo" ]; then
-    pr_json="$(gh_authed pr view "$pr_num" --repo "$repo" \
-      --json number,state,headRefName,mergedAt,closedAt,url 2>/dev/null || true)"
-    pr_state="$(jq -r '.state // empty' <<<"$pr_json")"
-    pr_head="$(jq -r '.headRefName // empty' <<<"$pr_json")"
-  fi
-  case "$pr_state" in
-    MERGED | CLOSED) note "PR #$pr_num is $pr_state" ;;
-    OPEN)
-      [ "$force" -eq 1 ] || fail "done: PR #$pr_num is still open — review/merge it first (--force sweeps anyway)"
-      warn "forcing sweep with PR #$pr_num open"
-      ;;
-    "") warn "no delivered PR verified (pre-delivery failure, or auth/expired token) — sweeping local state anyway" ;;
-  esac
 
   # Archive receipt + evidence unless asked not to: the checkout and receipt
   # disappear after this, so the tarball is the last durable copy besides the
@@ -1042,9 +1061,13 @@ All commands run inside the factory profile:
   factory done JOB_DIR                post-review sweep: archive evidence,
                                       remove checkout + receipt, delete the
                                       delivered remote branch once its PR is
-                                      merged or closed
+                                      verified merged or closed. Refuses when
+                                      the PR is open or its state cannot be
+                                      verified (expired token, API failure).
                                       [--force] [--no-archive]
                                       [--keep-checkout] [--dry-run]
+                                      (--force bypasses only the non-terminal
+                                      run and dirty-checkout gates)
 
 Environment:
   FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)

@@ -168,12 +168,18 @@ Nothing watches the merge — review and merge on GitHub by hand (with
 devenv --profile factory shell factory done ~/.local/state/factory/jobs/JOB
 ```
 
-`factory done` verifies the run is terminal and the PR is merged or closed
-(refuses otherwise — `--force` overrides), archives the receipt + meta +
-`zeroshot logs` + PR state into `~/.local/state/factory/archive/`, deletes the
-delivered `zeroshot/v2-…` remote branch, removes the job checkout and receipt
-with its GC root. Zeroshot run history stays for postmortem/memory. Useful
-flags: `--dry-run`, `--keep-checkout`, `--no-archive`.
+`factory done` verifies the run is terminal and the delivered PR is merged or
+closed, then archives the receipt + meta + `zeroshot logs` + PR state into
+`~/.local/state/factory/archive/`, deletes the delivered `zeroshot/v2-…`
+remote branch, and removes the job checkout and receipt with its GC root.
+Zeroshot run history stays for postmortem/memory.
+
+The PR check is fail-closed: an expired App token or any API failure aborts
+the sweep — re-mint via `contrib/mint-app-token.sh` (or fix `gh` auth) and
+retry. An open PR is never swept; `--force` only bypasses the non-terminal-run
+and dirty-checkout gates. A job that never submitted (no run id) has no PR to
+check and sweeps directly. Other flags: `--dry-run`, `--keep-checkout`,
+`--no-archive`.
 
 ## Upgrade procedure
 
