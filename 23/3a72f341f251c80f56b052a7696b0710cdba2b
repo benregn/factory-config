@@ -1,0 +1,25 @@
+resources/skills/factory-acceptance/SKILL.md
+  s_d2874553f8963e::t_46b88141b36761 14-17
+resources/skills/factory-implementation/SKILL.md
+  s_d2874553f8963e::t_c0c72242200570 15-18
+README.md
+  s_d2874553f8963e::t_cf8af80211f0b3 67-68
+resources/skills/factory-code-review/SKILL.md
+  s_d2874553f8963e::t_715d42422d4ea4 14-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "233a72f341f251c80f56b052a7696b0710cdba2b",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
