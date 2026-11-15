@@ -1,0 +1,26 @@
+docs/project-integration.md
+  s_d2874553f8963e::t_bc4f9122ee34b8 104-109
+  s_d2874553f8963e::t_1b07002f2b5005 60-63
+  s_d2874553f8963e::t_07d6ddd73078da 4-5,7,9,16,20-28,30-57
+  s_d2874553f8963e::t_88472f03de9b54 58-59
+bootstrap-vm.sh
+  s_d2874553f8963e::t_5695754936c754 135-140
+README.md
+  s_d2874553f8963e::t_a45d3d0fe4bc39 155-158
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f291e58acd39d03379806c6f14ecbb2fcfb52c4",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
