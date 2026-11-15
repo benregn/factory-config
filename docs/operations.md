@@ -1,0 +1,197 @@
+# Factory VM operations (exe.dev)
+
+Runbook for the one persistent VM that executes factory jobs over SSH. The
+person is the outer loop: pick the issue, watch the deadline, review and merge
+the PR. Nothing here polls, schedules, or merges on its own.
+
+Prereqs: `bootstrap-vm.sh` has run once (Nix, devenv, roots, linger,
+integrations), credentials chosen per `docs/credentials.md` §5/§6, and the
+project is cloned at the factory revision its lock pins.
+
+## Where things live
+
+| Path | Contents |
+| --- | --- |
+| `~/factory-work/<checkout>` | One git checkout per issue/attempt. |
+| `~/.local/state/factory/jobs/<job>/` | Receipt, meta, issue snapshot, rendered runtime, GC root. |
+| `~/.local/state/factory/archive/` | `factory done` tarballs (receipt + logs + PR state). |
+| `~/.local/state/factory/secrets/` | App token file (0700 dir, 0600 file). |
+| `~/.local/state/factory/devenv-state/<checkout>` | Relocated service state (Postgres data, sockets) — see Services. |
+| `~/.local/state/factory/active` | Marker: the job a bare `factory status`/`stop` resolves to. |
+| `~/.local/state/zeroshot/` | Run ledger, checkpoints, workspace snapshots. Zeroshot owns retention. |
+| `~/.config/factory/config` | Credential mode (`GH_HOST`), allowlist, model lane. |
+| `/nix/store` | Immutable tool closures; job `gc-root` files pin them while jobs live. |
+
+## SSH in
+
+Interactive session (for `run`, `doctor`, `up`):
+
+```sh
+ssh <vm>
+cd ~/factory-work/<checkout>
+```
+
+Non-interactive observation needs no TTY and no direnv, but `factory` exists
+**only inside the factory profile** and `devenv` may not be on a bare SSH
+PATH — address `devenv` by absolute path from the job checkout:
+
+```sh
+ssh <vm> 'cd ~/factory-work/<checkout> && \
+  ~/.nix-profile/bin/devenv --profile factory shell factory status \
+  ~/.local/state/factory/jobs/<job>'
+ssh <vm> 'cd ~/factory-work/<checkout> && \
+  ~/.nix-profile/bin/devenv --profile factory shell zeroshot logs <run-id>'
+```
+
+Optional UI: `ssh -L <port>:localhost:<port> <vm>` and browse the forwarded
+port. Closing the tunnel or the UI never stops the run.
+
+## Health checks
+
+```sh
+systemctl is-active nix-daemon          # active; else sudo systemctl start nix-daemon
+nix --version                           # client talks to the daemon
+loginctl show-user "$USER" -p Linger    # must print yes — bootstrap sets it
+df -h /                                 # headroom before a run
+```
+
+Linger is the session-lifetime policy: without it systemd reaps user
+processes at logout, which would kill the detached run controller and the
+service supervisor. If it ever reads `no`: `loginctl enable-linger "$USER"`,
+then verify a logout leaves `pgrep` targets alive (below).
+
+## Per-issue checklist
+
+```sh
+# 0. No active/unknown prior job
+ls ~/.local/state/factory/jobs/        # everything in here should be swept or understood
+cat ~/.local/state/factory/active 2>/dev/null
+
+# 1. Credentials (~1h token lifetime in App mode — mint right before run)
+#    App mode: install -m 0600 /dev/stdin ~/.local/state/factory/secrets/github-token
+#    Proxy mode: nothing — GH_HOST ambient auth (bootstrap persisted it)
+
+# 2. Fresh checkout + branch (clone recipe: README §Local operation)
+git -c http.extraHeader="Authorization: Bearer $(cat ~/.local/state/factory/secrets/github-token)" \
+  clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-N-aM   # App mode
+# or: gh repo clone OWNER/REPO ~/factory-work/REPO-issue-N-aM          # proxy mode
+cd ~/factory-work/REPO-issue-N-aM
+git switch -c factory/issue-N-aM origin/main
+
+# 3. Environment (first time on this VM also prebuilds it — do this before
+#    spending model tokens, so Linux packaging failures cost nothing)
+devenv --profile factory shell factory doctor
+devenv --profile factory up -d                          # services, detached
+devenv --profile factory tasks run factory:prepare
+
+# 4. Submit
+devenv --profile factory shell factory run \
+  https://github.com/OWNER/REPO/issues/N --attempt M
+#    -> note the printed JOB dir and run id. The run is detached;
+#       disconnecting this shell does not stop it.
+
+# 5. Observe from a second session (non-interactive form above)
+#    zeroshot status / zeroshot logs / factory status JOB
+
+# 6. Terminal -> inspect evidence, review + merge the App-authored PR by hand
+
+# 7. Sweep + stop services
+devenv --profile factory shell factory done ~/.local/state/factory/jobs/<job>
+devenv --profile factory down
+```
+
+Two rules that prevent every historical mistake:
+
+- **Never resubmit on ambiguity.** A `submitting` receipt means the submit may
+  have landed; reconcile via `factory status`/`zeroshot list` first.
+- **Match the attempt to the issue.** New issue → new `--attempt N` on a fresh
+  branch. Same issue again → fresh branch *and* attempt, so the run's
+  delivery can't collide with a closed PR's history.
+
+## During a run
+
+- The run is **detached**: zeroshot's controller owns it, not your shell.
+  Closing the SSH window, the tmux-less terminal, or the UI changes nothing.
+- **Deadline**: `meta.json` records `stopDeadlineMinutesFromSubmit` (default
+  45). The operator watches the clock — there is no watchdog. An overlong
+  run is stopped deliberately:
+  `devenv --profile factory shell factory stop <job>` (async force-stop,
+  then reconciles; the receipt stays for inspection).
+- **Disconnect/reconnect check** (once per VM setup, or on suspicion): exit
+  the session mid-run, SSH back, `factory status` must show the *same* run id
+  still progressing, and `pgrep -af 'postgres|process-compose'` must still
+  list the services. A duplicated run or dead services means linger (above)
+  is off.
+- Re-enter observation shells in the *same* pinned profile; don't update
+  packages or the factory input while a job is active.
+
+## Services
+
+`devenv --profile factory up -d` runs the project's service supervisor
+(process-compose: Postgres, app) detached — it survives shell exit and, with
+linger, logout. Stop services only after the run is terminal:
+`devenv --profile factory down`.
+
+Service state is **not** inside the checkout: `factory run` relocates it to
+`~/.local/state/factory/devenv-state/<checkout>` so zeroshot's workspace
+checkpoints never sweep live sockets or the Postgres data dir. `factory done`
+does not remove that directory; once services are down and the checkout is
+swept, its orphaned `devenv-state/<checkout>` is safe to `rm -rf` (check with
+`pgrep` first — deleting it under a running Postgres corrupts the data dir).
+
+## After merge: sweep
+
+`factory done <job>` verifies the run is terminal and the delivered PR is
+authoritatively `MERGED` or `CLOSED` — it **fails closed**: expired App token,
+any `gh` error, or an unreadable PR state aborts with nothing deleted, and an
+open PR is never swept (`--force` only bypasses the non-terminal-run and
+dirty-checkout gates). On success it archives receipt + meta + `zeroshot
+logs` + PR JSON to `~/.local/state/factory/archive/`, deletes the delivered
+`zeroshot/v2-…` branch, removes the checkout and receipt (releasing the job
+GC root). Zeroshot run history stays — it's the memory substrate, and
+zeroshot owns its retention. A run that never submitted has no PR to check
+and sweeps directly.
+
+## Disk tracking
+
+```sh
+df -h /
+du -sh ~/.local/state/zeroshot    # run ledger + restic checkpoint/snapshot repos — grows per run
+du -sh ~/.local/state/factory     # receipts, archives, devenv-state, secrets
+du -sh ~/factory-work/*           # per-checkout footprint
+du -sh /nix/store                 # whole store (slow on a big store)
+```
+
+Reclaim: sweep jobs with `factory done` (releases their GC roots), remove
+orphaned `devenv-state`, then `nix-collect-garbage` reclaims closures nothing
+roots — **only while no job is active**. Never GC mid-job, and never run an
+unpinned updater (`pi update`, `zeroshot self-update`) against the store
+packages. Zeroshot-side space is bounded by run count; preserve run history
+for postmortem/memory rather than pruning it manually.
+
+## Recovery
+
+The full table lives in README §Recovery — the one rule behind every row:
+preserve receipts and checkouts, reconcile what exists (`factory status`,
+`zeroshot list`, submission key), then deliberately choose resume or a new
+attempt. Common cases: lost SSH → reconnect and `factory status` (never
+resubmit); expired token → re-mint, then `factory status` or resume
+(re-resolves credentials); delivery failure → find out whether a PR exists
+before any retry; VM reboot → receipts + zeroshot state survive, services
+restart with `devenv --profile factory up -d`.
+
+## Phase-3 acceptance checklist
+
+Cheap checks (any time, no model tokens):
+
+- [ ] Non-interactive status: the `ssh <vm> 'cd … && ~/.nix-profile/bin/devenv …'` form above returns job state with no prompt.
+- [ ] `loginctl show-user $USER -p Linger` → `yes`.
+- [ ] Services survive disconnect: with `devenv --profile factory up -d` running, log out, SSH back, `pgrep -af 'postgres|process-compose'` non-empty.
+- [ ] Ordinary dev unaffected: plain `devenv shell` in the checkout gives the normal project environment (factory profile is opt-in only).
+- [ ] `factory doctor` all pass in the factory shell.
+
+Folded into the next real run (costs a run, so piggyback on a real issue):
+
+- [ ] Disconnect mid-run → reconnect → same run id still active, no duplicate.
+- [ ] `factory stop` on a deliberately-started run → controller goes terminal, receipt reconciles, checkout preserved.
+- [ ] `factory done` on its delivered PR after merge → archives + sweeps + deletes remote branch.

@@ -137,6 +137,9 @@ ssh <vm> 'chmod +x bootstrap-vm.sh && ./bootstrap-vm.sh'
 (`gh api` on the VM itself works too, if `gh` is installed and authenticated
 there — it isn't required, since this path needs no repo credential on the VM.)
 
+Day-2 operation on the VM — SSH observation, services, disk, sweep, and the
+acceptance checks — lives in `docs/operations.md`.
+
 then the same flow as local — clone at the **same tested factory revision**
 (the project's lock pins it), doctor, prepare, services, `factory run`. Keep
 the SSH observation session disposable; a second terminal watches status.
