@@ -16,6 +16,11 @@
 #                   --no-pr-feedback` delivery makes — is answered, with a
 #                   truthful `mergeQueue: null` for unqueued repositories.
 #
+# Independently of GH_HOST, `api repos/.../rules/branches/...` falls back to
+# `[]` when GitHub returns its plan-gating 403 ("Upgrade to GitHub Pro"):
+# repositories where branch rulesets are gated cannot have them, so an empty
+# list is truthful. Other failures propagate unchanged.
+#
 # Every other call, and every call when GH_HOST is unset or a cloud host,
 # forwards to the real gh unchanged.
 
@@ -26,6 +31,25 @@ TOKEN_FILE="${FACTORY_STATE_DIR:-$HOME/.local/state/factory}/secrets/github-toke
 
 [ "${1:-}" = "api" ] || exec "$REAL_GH" "$@"
 
+endpoint="${2:-}"
+
+case "$endpoint" in
+  repos/*/rules/branches/* | /repos/*/rules/branches/*)
+    out="$("$REAL_GH" "$@" 2>&1)" && { printf '%s\n' "$out"; exit 0; }
+    st=$?
+    case "$out" in
+      *"Upgrade to GitHub Pro"*)
+        printf '[]\n'
+        exit 0
+        ;;
+      *)
+        printf '%s\n' "$out" >&2
+        exit "$st"
+        ;;
+    esac
+    ;;
+esac
+
 host="${GH_HOST:-github.com}"
 case "$host" in
   github.com | *.ghe.com) exec "$REAL_GH" "$@" ;;
@@ -33,7 +57,6 @@ esac
 
 # `gh api <endpoint> [flags]` puts the endpoint first; zeroshot always calls
 # it that way (instance meta probe, repo paths, graphql).
-endpoint="${2:-}"
 case "$endpoint" in
   meta | /meta)
     printf '%s\n' '{"installed_version":"3.22.2","verifiable_password_authentication":false}'

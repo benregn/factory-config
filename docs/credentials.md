@@ -151,8 +151,8 @@ through (`/user`, `/rate_limit`-style global endpoints error with "only
 on it). All factory probes therefore hit the allowlisted repo itself.
 
 Because of that repo scoping, the factory profile replaces `gh` with a shim
-(`bin/gh-repo-proxy-shim`, installed as `gh`) that answers the two
-instance-wide calls Zeroshot's delivery makes:
+(`bin/gh-repo-proxy-shim`, installed as `gh`) that handles the calls
+Zeroshot's delivery makes beyond plain repo REST:
 
 - `gh api meta` — Zeroshot treats any non-cloud host as GitHub Enterprise
   Server and requires `installed_version >= 3.22.2`. The shim returns that
@@ -164,6 +164,13 @@ instance-wide calls Zeroshot's delivery makes:
   query, not just this one), and otherwise answers `mergeQueue: null` —
   truthful for repositories without a merge queue. Any other query without
   an App token fails loudly naming the proxy limitation.
+
+Independently of `GH_HOST`, `gh api repos/.../rules/branches/...` falls back
+to `[]` when GitHub answers its plan-gating 403 ("Upgrade to GitHub Pro or
+make this repository public"). Private repositories where branch rulesets are
+gated cannot have them, so an empty list is truthful — Zeroshot's
+pull-request-readiness check otherwise treats the 403 as fatal. Other
+failures propagate with the original output and exit status.
 
 Everything else — every `repos/...` endpoint, `gh auth`, `gh repo` — execs
 through to the real `gh` unchanged, as do all calls when `GH_HOST` is unset
