@@ -202,7 +202,7 @@ if [ -n "$GITHUB_HOST" ]; then
     fi
   else
     say "note: gh is not on PATH here; the factory profile supplies it — verify later with"
-    say "      'GH_HOST=$GITHUB_HOST gh api rate_limit' inside the factory shell"
+    say "      'GH_HOST=$GITHUB_HOST gh api repos/OWNER/REPO' inside the factory shell"
   fi
   # Functional truth for the git path: ambient-fetch the repo the integration
   # itself advertises.

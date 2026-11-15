@@ -224,7 +224,7 @@ doctor() {
     if [ -d "$active_job" ] && [ "$(jq -r '.state' "$active_job/receipt.json" 2>/dev/null || echo unknown)" = "active" ]; then
       warn "active job marker -> $active_job (only one job per machine)"
     elif [ -d "$active_job" ]; then
-      warn "stale active marker -> $active_job; run \`factory status $active_job\` to reconcile"
+      warn "stale active marker -> $active_job; run 'devenv --profile factory shell factory status $active_job' to reconcile"
     else
       warn "active marker points at missing job $active_job; reconcile before submitting"
     fi
@@ -422,7 +422,7 @@ run() {
     active_state="$(jq -r '.state // "unknown"' "$active_job/receipt.json" 2>/dev/null || echo unknown)"
     case "$active_state" in
       active | submitting | validated | prepared)
-        fail "run: another job is marked active: $active_job ($active_state); run \`factory status $active_job\` and reconcile" ;;
+        fail "run: another job is marked active: $active_job ($active_state); run 'devenv --profile factory shell factory status $active_job' and reconcile" ;;
     esac
     note "previous marker $active_job is $active_state; clearing"
     rm -f "$ACTIVE_MARKER"
@@ -568,7 +568,7 @@ run() {
         fi
       fi
       [ "$have_conn" -eq 1 ] \
-        || warn "no credential for provider '$PI_PROVIDER' — export ${fields[0]:-the provider key} or 'zeroshot connection set $conn_key'; worker may fail"
+        || warn "no credential for provider '$PI_PROVIDER' — export ${fields[0]:-the provider key} or 'devenv --profile factory shell zeroshot connection set $conn_key'; worker may fail"
       ;;
   esac
 
@@ -638,7 +638,7 @@ run() {
     receipt_state "$job" active "" "$run_id"
   else
     receipt_state "$job" submitting "no run id in submit output; reconcile via submission key"
-    warn "no run id parsed; job left as 'submitting' — reconcile with zeroshot list before any retry"
+    warn "no run id parsed; job left as 'submitting' — reconcile with 'devenv --profile factory shell zeroshot list' before any retry"
   fi
 
   cat <<EOF
@@ -650,7 +650,7 @@ PASS submitted
   observe:
     devenv --profile factory shell zeroshot status ${run_id:-RUN_ID}
     devenv --profile factory shell zeroshot logs ${run_id:-RUN_ID}
-    factory status $job
+    devenv --profile factory shell factory status $job
 EOF
 }
 
@@ -774,6 +774,9 @@ status() {
 usage() {
   cat >&2 <<'EOF'
 factory — Zeroshot software-factory wrapper (v1)
+
+All commands run inside the factory profile:
+  devenv --profile factory shell factory <command> [args]
 
   factory doctor [--smoke] [--tools-only]
   factory run https://github.com/OWNER/REPO/issues/N --attempt M
