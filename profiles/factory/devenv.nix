@@ -29,6 +29,12 @@ in
       pkgs.gnused
     ];
 
+    # NOTE: DEVENV_STATE cannot be relocated from here. devenv pins profile
+    # state to <root>/.devenv/profiles/factory/state after module evaluation,
+    # overriding both `devenv.state` and the environment. `factory run`
+    # replaces that dir with an out-of-workspace symlink before submit so
+    # zeroshot's checkpoints never sweep service sockets/data files.
+
     # Immutable resource bundle (runtime template, skills, extension, docs).
     env.FACTORY_HOME = "${factory.tools}/share/factory";
     # Pinned restic sidecar (the zeroshot wrapper also sets this for its own

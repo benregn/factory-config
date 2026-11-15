@@ -385,6 +385,36 @@ run() {
   [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
   [ -n "$(git status --porcelain)" ] && fail "run: checkout not clean; delivery requires a clean tree"
 
+  # Workspace checkpoints sweep EVERY path in the checkout, ignored or not —
+  # including .devenv/profiles/factory/state, where services put sockets and
+  # churning data files that break the snapshot. devenv pins that path (module
+  # and env cannot move it), so swap it for an out-of-workspace symlink. Safe
+  # while services run: mv preserves inodes and clients resolve via the link.
+  local devstate="$workspace/.devenv/profiles/factory/state"
+  local relocated="$STATE_DIR/devenv-state/$(basename "$workspace")"
+  if [ -d "$devstate" ] && [ ! -L "$devstate" ]; then
+    mkdir -p "$(dirname "$relocated")"
+    [ -d "$relocated" ] && rm -rf "$relocated"  # stale state from a dead attempt; disposable
+    mv "$devstate" "$relocated" && ln -s "$relocated" "$devstate" \
+      && note "devenv state relocated outside the checkpoint sweep: $devstate -> $relocated"
+  elif [ ! -e "$devstate" ]; then
+    mkdir -p "$relocated" "$(dirname "$devstate")"
+    ln -s "$relocated" "$devstate"
+    note "devenv state will live outside the checkpoint sweep: $devstate -> $relocated"
+  fi
+
+  # Anything still unreadable, non-traversable, or non-regular (socket/fifo/
+  # device) inside the checkout kills a checkpoint mid-run, after model spend.
+  local bad_paths
+  bad_paths="$(find "$workspace" -xdev \( ! -perm -u+r -o \( -type d ! -perm -u+x \) \) -print 2>/dev/null; \
+              find "$workspace" -xdev ! -type f ! -type d ! -type l -print 2>/dev/null \
+    | sort -u | head -10)"
+  if [ -n "$bad_paths" ]; then
+    printf 'FAIL run: workspace paths will break the workspace checkpoint:\n%s\n' "$bad_paths" >&2
+    note "devenv service state already auto-relocates outside the sweep; remove or relocate these paths and retry"
+    fail "run: fix the paths above and retry"
+  fi
+
   # git transport + API identity: per-repo credential helper scoped to the
   # configured host (works in the detached controller's minimal environment).
   # Reset the inherited helper chain first — without `credential.helper ''`,
