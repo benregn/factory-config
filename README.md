@@ -33,6 +33,14 @@ factory-config/
 - Native delivery is the only PR publisher: `--template software-change --pr
   --no-pr-feedback` under a GitHub App identity. The person reviews and merges;
   no auto-merge, no personal-identity fallback, one active job per machine.
+  `--no-pr-feedback` is deliberate: zeroshot's PR-feedback machinery only
+  inspects review conversations *during the delivery readiness window* (the
+  run still ends at "technically ready"), so it serves fast in-window bots,
+  not human review — ours arrives hours later as a new attempt. The trade we
+  accept: a rediscovered PR with pre-existing or unauthorized threads reports
+  ready without processing them — covered by the fresh-branch-per-attempt
+  convention (a new PR inherits no threads). `ci_failed`/`conflict` repair
+  loops are unaffected by the flag.
 - Installation tokens are minted manually on a trusted machine
   (`docs/credentials.md`), file-fed to git transport and the delivery
   connection, and planned around a recorded stop deadline (≤45 min).
@@ -161,6 +169,7 @@ On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
 | VM reboot/crash | Inspect zeroshot state + job receipt; services restart separately (`devenv --profile factory up -d`). |
 | Stopped/exhausted run | Read reviewer diagnostics in `zeroshot logs`; clarify scope or authorize a new `--attempt`. |
 | PR delivery failure | Preserve the checkout; identify whether a PR exists before retrying; never push main or use personal creds. |
+| PR got review comments | Runs end at "ready" (`--no-pr-feedback`); comments never reach a finished run. Fold the feedback into the issue/a new attempt on a fresh branch — a new PR is delivered, not edits to the old one. |
 
 ## Post-merge cleanup
 
