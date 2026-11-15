@@ -17,9 +17,10 @@
 #                   truthful `mergeQueue: null` for unqueued repositories.
 #
 # Independently of GH_HOST, `api repos/.../rules/branches/...` falls back to
-# `[]` when GitHub returns its plan-gating 403 ("Upgrade to GitHub Pro"):
-# repositories where branch rulesets are gated cannot have them, so an empty
-# list is truthful. Other failures propagate unchanged.
+# `[[]]` — one empty --paginate --slurp page — when GitHub returns its
+# plan-gating 403 ("Upgrade to GitHub Pro"): repositories where branch
+# rulesets are gated cannot have them, so no rules is truthful. Other
+# failures propagate unchanged.
 #
 # Every other call, and every call when GH_HOST is unset or a cloud host,
 # forwards to the real gh unchanged.
@@ -39,7 +40,8 @@ case "$endpoint" in
     st=$?
     case "$out" in
       *"Upgrade to GitHub Pro"*)
-        printf '[]\n'
+        # --paginate --slurp shape: array of pages; one empty page = no rules.
+        printf '[[]]\n'
         exit 0
         ;;
       *)

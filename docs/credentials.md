@@ -166,10 +166,11 @@ Zeroshot's delivery makes beyond plain repo REST:
   an App token fails loudly naming the proxy limitation.
 
 Independently of `GH_HOST`, `gh api repos/.../rules/branches/...` falls back
-to `[]` when GitHub answers its plan-gating 403 ("Upgrade to GitHub Pro or
-make this repository public"). Private repositories where branch rulesets are
-gated cannot have them, so an empty list is truthful — Zeroshot's
-pull-request-readiness check otherwise treats the 403 as fatal. Other
+to `[[]]` — one empty page in `--paginate --slurp` shape — when GitHub
+answers its plan-gating 403 ("Upgrade to GitHub Pro or make this repository
+public"). Private repositories where branch rulesets are gated cannot have
+them, so no rules is truthful — Zeroshot's pull-request-readiness check
+otherwise treats the 403 as fatal, and a bare `[]` as "no pages". Other
 failures propagate with the original output and exit status.
 
 Everything else — every `repos/...` endpoint, `gh auth`, `gh repo` — execs
