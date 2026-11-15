@@ -152,5 +152,7 @@ until its jobs are terminal (`factory status` releases job roots).
 ## devenv version
 
 Pin **2.4.0** (`v2.4.0` is the newest tag upstream at pin time; the spec's ≥2.4.1
-does not exist yet). Remote YAML composition (`imports:` of an input path) is
-verified working on this release; re-verify when 2.4.1+ ships.
+does not exist yet). YAML `imports:` of a private input path is avoided on
+purpose — it resolves eagerly and would make CI fetch the private repo; the
+conditional `fetchTree` import in `devenv.nix` is the supported pattern on this
+release. Re-verify when 2.4.1+ ships.

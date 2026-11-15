@@ -132,6 +132,12 @@ for d in "$HOME/factory-work" "$HOME/.local/state/factory" "$HOME/.local/state/z
 done
 mkdir -p "$HOME/.local/state/factory/secrets" "$HOME/.local/state/factory/jobs"
 chmod 700 "$HOME/.local/state/factory/secrets"
+
+# The config file doubles as the opt-in marker: project devenv.nix files import
+# the factory profile only when it exists, so private-input fetches never
+# happen on machines (CI, laptops) that never ran this bootstrap.
+mkdir -p "$HOME/.config/factory"
+touch "$HOME/.config/factory/config"
 ok "mutable roots: ~/factory-work, ~/.local/state/factory, ~/.local/state/zeroshot (disjoint)"
 
 for d in "$HOME/factory-work" "$HOME/.local/state/factory" "$HOME/.local/state/zeroshot"; do
