@@ -652,6 +652,7 @@ run() {
     --runtime-config "$job/runtime.json"
     --submission-key "$sub_key"
     --source-provider source.github
+    --source-base-url "https://$(cred_host)"
   )
   if [ -n "${GH_HOST:-}" ]; then
     # The empty-token login entry yields nothing for `gh auth token`; persist a
@@ -663,7 +664,6 @@ run() {
         || note "could not persist placeholder credential; relying on GH_ENTERPRISE_TOKEN env"
     fi
     GH_ENTERPRISE_TOKEN="$(factory_token)"; export GH_ENTERPRISE_TOKEN
-    zs_args+=( --source-base-url "https://$GH_HOST" )
   else
     GH_TOKEN="$(cat "$TOKEN_FILE")"; export GH_TOKEN
   fi
