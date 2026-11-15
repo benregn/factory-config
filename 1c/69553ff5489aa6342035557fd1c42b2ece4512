@@ -1,0 +1,26 @@
+profiles/factory/devenv.nix
+  s_d2874553f8963e::t_a1b2839788c20a 37
+  s_d2874553f8963e::t_7761724df31b32 32-36
+bin/factory
+  s_d2874553f8963e::t_b193070d2842ee 408,410-413,415-417
+  s_d2874553f8963e::t_615250c1598ff7 397
+  s_d2874553f8963e::t_fb8491bb6c087f 409
+  s_d2874553f8963e::t_680acb3ae83d51 388-396,398-407
+  s_d2874553f8963e::t_098f63c8e033dc 414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c69553ff5489aa6342035557fd1c42b2ece4512",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
