@@ -769,6 +769,33 @@ status() {
   fi
 }
 
+stop() {
+  local job="${1:-}"
+  if [ -z "$job" ]; then
+    [ -f "$ACTIVE_MARKER" ] && job="$(cat "$ACTIVE_MARKER")"
+    [ -n "$job" ] || fail "stop: no JOB_DIR and no active job marker"
+  fi
+  [ -f "$job/receipt.json" ] || fail "stop: $job is not a factory job directory"
+
+  local run_id
+  run_id="$(jq -r '.runId // empty' "$job/receipt.json")"
+  if [ -z "$run_id" ]; then
+    note "no run id recorded; nothing to force-stop — reconciling instead"
+    status "$job"
+    return $?
+  fi
+
+  note "force-stopping run $run_id ..."
+  local fs_out
+  if fs_out="$(zeroshot force-stop "$run_id" 2>&1)"; then
+    printf '%s\n' "$fs_out" | jq . 2>/dev/null | sed 's/^/     /' | head -20 || printf '     %s\n' "$fs_out"
+  else
+    warn "force-stop returned an error (run may already be terminal): $fs_out"
+  fi
+  sleep 2
+  status "$job"
+}
+
 # -------------------------------------------------------------------- ui ---
 
 usage() {
@@ -781,6 +808,7 @@ All commands run inside the factory profile:
   factory doctor [--smoke] [--tools-only]
   factory run https://github.com/OWNER/REPO/issues/N --attempt M
   factory status [JOB_DIR]
+  factory stop [JOB_DIR]              force-stop the run, then reconcile
 
 Environment:
   FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)
@@ -804,9 +832,10 @@ main() {
     doctor) doctor "$@" ;;
     run) run "$@" ;;
     status) status "$@" ;;
+    stop) stop "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|run|status)" ;;
+    *) fail "unknown command $cmd (expected doctor|run|status|stop)" ;;
   esac
 }
 
