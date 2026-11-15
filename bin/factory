@@ -31,6 +31,7 @@ PI_MODEL="${FACTORY_PI_MODEL:-openai-codex/gpt-6-luna}"
 PI_EFFORT="${FACTORY_PI_EFFORT:-high}"
 RUN_SIZE="${FACTORY_RUN_SIZE:-medium}"
 DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-45}"
+CHECKPOINTS="${FACTORY_CHECKPOINTS:-on}"
 
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARN %s\n' "$*" >&2; }
@@ -53,6 +54,7 @@ load_config() {
   PI_EFFORT="${FACTORY_PI_EFFORT:-$PI_EFFORT}"
   RUN_SIZE="${FACTORY_RUN_SIZE:-$RUN_SIZE}"
   DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-$DEADLINE_MINUTES}"
+  CHECKPOINTS="${FACTORY_CHECKPOINTS:-$CHECKPOINTS}"
   # GH_HOST selects the credential mode: set (e.g. exe.dev's internal GitHub)
   # -> gh's ambient auth for that host; unset -> GitHub App installation token.
   # Export it so gh, git helpers and the detached controller inherit the mode.
@@ -505,13 +507,21 @@ run() {
     node_conns="$FACTORY_PI_NODE_CONNECTIONS"
     printf '%s' "$node_conns" | jq -e . >/dev/null || fail "run: FACTORY_PI_NODE_CONNECTIONS is not valid JSON"
   fi
+  local checkpoints_json
+  case "$CHECKPOINTS" in
+    on) checkpoints_json=true ;;
+    off) checkpoints_json=false ;;
+    *) fail "run: FACTORY_CHECKPOINTS must be on|off (got $CHECKPOINTS)" ;;
+  esac
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
-    --arg effort "$PI_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" '
+    --arg effort "$PI_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
+    --argjson checkpoints "$checkpoints_json" '
       walk(if type == "string" then
         gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
         gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
         gsub("__SIZE__"; $size)
       else . end)
+      | .workspaceCheckpoints = $checkpoints
       | if $conns != {} then .nodes |= with_entries(
           if .value.kind == "agent" then .value.connections = $conns else . end)
         else . end
@@ -655,6 +665,8 @@ run() {
   fi
   printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0" 2>/dev/null || true
 
+  [ "$CHECKPOINTS" = off ] \
+    && warn "workspace checkpoints disabled — fast iteration, but this run cannot be resumed"
   note "validating submission..."
   if ! zeroshot "${zs_args[@]}" --validate-only >"$job/validate.out" 2>&1; then
     receipt_state "$job" failed "validate-only failed"
@@ -880,6 +892,8 @@ Environment:
   FACTORY_PI_{PROVIDER,MODEL,EFFORT}   model lane (openai, openai-codex/gpt-6-luna, high)
   FACTORY_RUN_SIZE       runtime plan size (medium)
   FACTORY_DEADLINE_MINUTES             recorded stop deadline (45)
+  FACTORY_CHECKPOINTS    on|off (on). off skips workspace snapshots for fast
+                         experiments; the run cannot be resumed
   FACTORY_PI_NODE_CONNECTIONS          optional JSON object of connection key -> [ENV,...]
 EOF
   exit "${1:-2}"

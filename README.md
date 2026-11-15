@@ -74,6 +74,21 @@ submission key and rendered runtime into the job receipt under
 `~/.local/state/factory/jobs/`, validates with `--validate-only`, then submits
 detached. Disconnecting the shell does not stop the run.
 
+### Fast iteration while debugging
+
+The initial workspace snapshot (restic, whole checkout incl. `deps/`/`_build/`)
+can take several minutes before the first agent starts. Two shortcuts:
+
+- `FACTORY_CHECKPOINTS=off` on the `factory run` command skips workspace
+  snapshots entirely (`workspaceCheckpoints: false` in the runtime plan).
+  Preparation becomes near-instant; the run **cannot be resumed** — use for
+  repeated experiments only, not the real flow.
+- A failed run with checkpoints can be continued without a fresh submission:
+  `zeroshot checkpoints RUN_ID` lists saved graph boundaries, and
+  `zeroshot resume RUN_ID --from-checkpoint ID --discard-workspace-changes`
+  replays only the suffix (e.g. just `deliver`) in the resuming shell's
+  captured environment.
+
 ## Model provider (pi lanes)
 
 Worker/acceptance/code run on pi under a **private agent dir** — the

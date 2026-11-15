@@ -101,16 +101,26 @@ rather than at `config.devenv.state`, which has a symlink ancestor once
 relocated:
 
 ```nix
-profiles.factory.module.env = {
-  SOUND_SHELF_DEV_STORAGE_ROOT =
-    lib.mkDefault "${config.env.FACTORY_EXTERNAL_STATE or (toString config.devenv.state)}/media";
-  SOUND_SHELF_DEV_UPLOAD_ROOT =
-    lib.mkDefault "${config.env.FACTORY_EXTERNAL_STATE or (toString config.devenv.state)}/uploads";
-};
+profiles.factory.module.env =
+  let
+    stateRoot =
+      let override = builtins.getEnv "FACTORY_STATE_DIR";
+      in if override != "" then override
+         else "${builtins.getEnv "HOME"}/.local/state/factory";
+    external = "${stateRoot}/devenv-state/${builtins.baseNameOf (toString config.devenv.root)}";
+  in
+  {
+    SOUND_SHELF_DEV_STORAGE_ROOT = "${external}/media";
+    SOUND_SHELF_DEV_UPLOAD_ROOT = "${external}/uploads";
+  };
 ```
 
-(The `or` fallback keeps evaluation working if the imported factory predates
-`FACTORY_EXTERNAL_STATE`.)
+Use direct definitions, not `lib.mkDefault`: the base profile's own
+`mkDefault` values for the same keys would collide at equal priority.
+
+A profile module's own env cannot be read back via `config.env` at that
+level, so the project mirrors the layout — the comment in
+`profiles/factory/devenv.nix` documents the same computation.
 
 ## 3. Verify before the first run
 
