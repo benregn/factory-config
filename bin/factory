@@ -259,9 +259,13 @@ doctor() {
     fi
     note "PR author = the proxy's App identity; /user is not proxied — verify on the first delivered PR"
   elif [ -r "$TOKEN_FILE" ]; then
-    [ "$(stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || stat -c '%a' "$TOKEN_FILE" 2>/dev/null)" = "600" ] \
-      && pass "github token file present (0600)" \
-      || warn "$TOKEN_FILE should be mode 0600"
+    # Any group/other read bit makes the secret world-or-group readable.
+    # Portable across GNU/BSD stat (their -f/-c flags mean different things).
+    if [ -n "$(find "$TOKEN_FILE" \( -perm -g+r -o -perm -o+r \) 2>/dev/null)" ]; then
+      warn "$TOKEN_FILE should be mode 0600"
+    else
+      pass "github token file present (0600)"
+    fi
     # Installation tokens cannot call /user (that is a user-token endpoint);
     # prove the token the way the job uses it: read access to the allowlisted repo.
     if [ -n "${ALLOWED_REPO:-}" ]; then
