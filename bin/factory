@@ -746,11 +746,11 @@ status() {
   fi
 
   local st phase term receipt_urls
-  st="$(zeroshot status "$run_id" 2>&1)" || { printf 'FAIL zeroshot status failed for %s:\n%s\n' "$run_id" "$st" >&2; return 1; }
+  st="$(zeroshot status "$run_id" 2>&1)" || warn "zeroshot status returned an error for $run_id; reconciling anyway"
   printf '%s\n' "$st" | jq . 2>/dev/null | sed 's/^/     /' | head -60 || printf '     %s\n' "$st" | head -40
 
-  phase="$(printf '%s' "$st" | jq -r '.phase // .status // empty' 2>/dev/null)"
-  term="$(printf '%s' "$st" | jq -r '.terminalResult // .terminal_result // empty' 2>/dev/null)"
+  phase="$(printf '%s' "$st" | jq -r '.phase // .status // .state // empty' 2>/dev/null)"
+  term="$(printf '%s' "$st" | jq -r '.terminalResult // .terminal_result // .result // .outcome // .terminal // empty' 2>/dev/null)"
   receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? | select(type == "string")' 2>/dev/null | sort -u || true)"
 
   if [ -n "$receipt_urls" ]; then
@@ -758,7 +758,7 @@ status() {
     printf '%s\n' "$receipt_urls" | sed 's/^/     /'
   fi
 
-  if [ -n "$term" ] || [ "$phase" = "finished" ]; then
+  if run_terminal_st "$st"; then
     if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
       rm -f "$ACTIVE_MARKER"; receipt_state "$job" terminal "terminal: ${term:-$phase}" "$run_id"
       pass "terminal state confirmed (${term:-$phase}); active marker cleared"
@@ -767,6 +767,16 @@ status() {
   else
     note "run is live (${phase:-unknown}); disconnecting the observer does not stop it"
   fi
+}
+
+run_terminal_st() {
+  # run_terminal_st STATUS_JSON -> 0 when the status reads as terminal.
+  # Field names vary across zeroshot builds; check the common shapes.
+  printf '%s' "$1" | jq -e '
+    ((.terminalResult // .terminal_result // .result // .outcome // .terminal // empty) != null)
+    or ((.phase // .status // .state // "")
+        | test("(?i)finish|complet|fail|stop|cancel|termin|abort|succeed"))
+  ' >/dev/null 2>&1
 }
 
 stop() {
@@ -792,7 +802,12 @@ stop() {
   else
     warn "force-stop returned an error (run may already be terminal): $fs_out"
   fi
-  sleep 2
+  # force-stop is asynchronous — poll until the controller reports terminal.
+  local _
+  for _ in 1 2 3 4 5 6 7; do
+    sleep 3
+    run_terminal_st "$(zeroshot status "$run_id" 2>/dev/null || true)" && break
+  done
   status "$job"
 }
 
