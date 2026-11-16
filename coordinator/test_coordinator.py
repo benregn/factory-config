@@ -924,28 +924,17 @@ class FactoryRunEnvTest(unittest.TestCase):
         shutil.copy(repo / "runtime" / "pi.json.in",
                     self.factory_home / "runtime" / "pi.json.in")
         # Real git checkout: upstream must resolve or `run` reconfigures it.
-        self.checkout = root / "checkout"
-        self.checkout.mkdir()
-        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t",
-               "-C", str(self.checkout)]
-        subprocess.run(git + ["init", "-b", "main"], check=True,
-                       capture_output=True)
-        subprocess.run(git + ["commit", "--allow-empty", "-m", "x"],
-                       check=True, capture_output=True)
-        subprocess.run(git + ["remote", "add", "origin",
-                              "https://github.com/o/r"],
-                       check=True, capture_output=True)
-        subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"],
-                       check=True, capture_output=True)
-        subprocess.run(git + ["branch", "-u", "origin/main"],
-                       check=True, capture_output=True)
+        self.root = root
+        self.checkout = self._make_checkout("checkout")
         # GH_TOKEN/GITHUB_TOKEN are poisoned on purpose: they must NOT reach
-        # the zeroshot process in App mode.
+        # the zeroshot process in App mode. FACTORY_CONFIG points at a
+        # nonexistent file so a developer's real worker config can't leak in.
         self.env = {
             "PATH": f"{bins}:{os.environ['PATH']}",
             "HOME": os.environ["HOME"],
             "FACTORY_STATE_DIR": str(self.state),
             "FACTORY_HOME": str(self.factory_home),
+            "FACTORY_CONFIG": str(root / "no-config"),
             "ZS_DB": str(self.zsdb),
             "ZS_ENV_LOG": str(self.env_log),
             "FACTORY_ALLOWED_REPO": "o/r",
@@ -981,6 +970,56 @@ class FactoryRunEnvTest(unittest.TestCase):
         # connection resolves to a static env value that shadows the file.
         runtime = json.loads((job / "runtime.json").read_text())
         self.assertNotIn("connections", runtime["nodes"]["deliver"])
+
+    def _make_checkout(self, name: str) -> Path:
+        checkout = self.root / name
+        checkout.mkdir()
+        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+               "-C", str(checkout)]
+        subprocess.run(git + ["init", "-b", "main"], check=True,
+                       capture_output=True)
+        subprocess.run(git + ["commit", "--allow-empty", "-m", "x"],
+                       check=True, capture_output=True)
+        subprocess.run(git + ["remote", "add", "origin",
+                              "https://github.com/o/r"],
+                       check=True, capture_output=True)
+        subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"],
+                       check=True, capture_output=True)
+        subprocess.run(git + ["branch", "-u", "origin/main"],
+                       check=True, capture_output=True)
+        return checkout
+
+    def _run(self, attempt: int, env: dict,
+             cwd: Path | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.factory), "run",
+             "https://github.com/o/r/issues/5", "--attempt", str(attempt)],
+            capture_output=True, text=True, env=env,
+            cwd=str(cwd or self.checkout))
+
+    def test_injected_deadline_beats_worker_config(self):
+        # A config-file entry must not override an explicitly injected env
+        # value — the coordinator owns the deadline. The config still
+        # applies when nothing is injected (worker-local tuning).
+        cfg = self.state / "factory.conf"
+        cfg.write_text("FACTORY_DEADLINE_MINUTES=45\n")
+        env = {**self.env,
+               "FACTORY_CONFIG": str(cfg),
+               "FACTORY_DEADLINE_MINUTES": "240"}
+        p = self._run(1, env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        meta = json.loads(
+            (self.state / "jobs/o-r-issue-5-a1/meta.json").read_text())
+        self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 240)
+        # Same config, nothing injected: the worker-local value applies.
+        # (`run` dirties a checkout — second run gets a fresh one.)
+        (self.state / "active").unlink()
+        env2 = {**self.env, "FACTORY_CONFIG": str(cfg)}
+        p = self._run(2, env2, cwd=self._make_checkout("checkout2"))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        meta = json.loads(
+            (self.state / "jobs/o-r-issue-5-a2/meta.json").read_text())
+        self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 45)
 
 
 if __name__ == "__main__":

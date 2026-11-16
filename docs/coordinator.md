@@ -190,6 +190,7 @@ new `--attempt N`, which stages a fresh branch and PR.
 | Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`. App-mode submits bind `ZEROSHOT_GITHUB_TOKEN_FILE` (no static `GH_TOKEN`, no `github` connection): the delivery adapter re-opens the file per issuance, so pushes land on a live run. Runs may exceed one hour. |
 | Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged` or `closed`. |
 | Linked PR from another attempt            | PR ownership is the executor's delivery head `zeroshot/v2-<sha256(run_id)[:20]>` — derived from the run id, never the checkout branch. Discovery binds only that head; `factory done` verifies the same before sweeping, and refuses when no run id exists to verify against. |
+| Manually resumed run (`zeroshot resume`)  | Outside the automated path: a successor run keeps the ORIGINAL delivery head but gets a new run id, and status exposes no lineage field — discovery/`done` cannot verify it. Reconcile the PR and sweep manually. |
 | meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 

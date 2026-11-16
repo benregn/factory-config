@@ -32,6 +32,11 @@ PI_MODEL="${FACTORY_PI_MODEL:-openai-codex/gpt-6-luna}"
 PI_EFFORT="${FACTORY_PI_EFFORT:-high}"
 RUN_SIZE="${FACTORY_RUN_SIZE:-medium}"
 DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-45}"
+# The coordinator injects FACTORY_DEADLINE_MINUTES into `factory run`'s env —
+# control owns the deadline. Snapshot the injected value now: sourcing the
+# worker config in load_config would otherwise clobber the env var and let a
+# local entry win over control's authoritative value.
+DEADLINE_MINUTES_INJECTED="${FACTORY_DEADLINE_MINUTES-}"
 CHECKPOINTS="${FACTORY_CHECKPOINTS:-on}"
 
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
@@ -54,7 +59,10 @@ load_config() {
   PI_MODEL="${FACTORY_PI_MODEL:-$PI_MODEL}"
   PI_EFFORT="${FACTORY_PI_EFFORT:-$PI_EFFORT}"
   RUN_SIZE="${FACTORY_RUN_SIZE:-$RUN_SIZE}"
-  DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-$DEADLINE_MINUTES}"
+  # Control-owned deadline: an explicitly injected env value (from the
+  # coordinator's `factory run` env) beats any config-file entry; the config
+  # applies only when nothing was injected.
+  DEADLINE_MINUTES="${DEADLINE_MINUTES_INJECTED:-${FACTORY_DEADLINE_MINUTES:-$DEADLINE_MINUTES}}"
   CHECKPOINTS="${FACTORY_CHECKPOINTS:-$CHECKPOINTS}"
   # GH_HOST selects the credential mode: set (e.g. exe.dev's internal GitHub)
   # -> gh's ambient auth for that host; unset -> GitHub App installation token.
@@ -1179,6 +1187,12 @@ done_job() {
     # never the checkout/feature branch (native v2 pushes zeroshot/v2-<hash>).
     # Without a run id we cannot name this attempt's delivery; any linked PR
     # is then unverifiable and blocks the sweep.
+    # LIMITATION (fresh runs only): a `zeroshot resume` successor keeps the
+    # ORIGINAL delivery_run_id/branch but gets a new run id — if the receipt
+    # ever records a successor id, this derivation names the wrong head and
+    # the real PR reads as "another delivery". Resumed jobs are manual-only;
+    # do not run `done` against them. Zeroshot status exposes no lineage
+    # field, so there is no authoritative resume detection at this boundary.
     local delivery_head=""
     [ -n "$run_id" ] && delivery_head="$(delivery_head_branch "$run_id")"
     if [ "$state" = "submitting" ] && [ -z "$run_id" ]; then
