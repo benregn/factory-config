@@ -1,0 +1,35 @@
+bootstrap-control.sh
+  s_d2874553f8963e::t_8cc73f6d8d10b4 290-300,306-321
+  s_d2874553f8963e::t_66be4d17a95a5f 41
+  s_d2874553f8963e::t_4fd9057f9ef170 190,195
+  s_d2874553f8963e::t_ba3325f988cf91 53
+  s_d2874553f8963e::t_ff42ef7e59106d 11-13
+  s_da329e3f17ec15::t_6fb031d38991d2 66-76
+docs/coordinator.md
+  s_d2874553f8963e::t_c027b2a05d0ddf 44-49
+  s_d2874553f8963e::t_0da705c4845c8f 33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b7f9604fda352fd4b86ccb165a7a9b749429cae3",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    },
+    "s_da329e3f17ec15": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_da329e3f17ec15",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
