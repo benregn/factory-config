@@ -5,6 +5,9 @@
 #
 #   ./bootstrap-vm.sh                 check/verify; print what it would do
 #   ./bootstrap-vm.sh --install-nix   also run the official Nix installer
+#   ./bootstrap-vm.sh --driver-repo OWNER/REPO
+#                                     also clone the target-repo driver
+#                                     checkout to ~/factory-work/_driver
 #
 # It never installs Zeroshot/Pi globally, never copies credentials, and never
 # runs an issue. Safe to re-run: every step is idempotent.
@@ -13,12 +16,19 @@ set -euo pipefail
 PIN_NIX_VERSION="2.35"     # require >= this major.minor when nix exists
 PIN_DEVENV_TAG="v2.4.0"    # pinned devenv release (newest tag at pin time)
 INSTALL_NIX=0
+DRIVER_REPO=""
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 ok() { printf 'PASS %s\n' "$*"; }
 
-[ "${1:-}" = "--install-nix" ] && INSTALL_NIX=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install-nix) INSTALL_NIX=1; shift ;;
+    --driver-repo) DRIVER_REPO="$2"; shift 2 ;;
+    *) fail "unknown arg $1" ;;
+  esac
+done
 
 say "== factory VM bootstrap =="
 say "arch: $(uname -m)  os: $(uname -s)  user: $(id -un)  home: $HOME"
@@ -295,6 +305,22 @@ if [ -n "$GITHUB_HOST" ] && command -v git >/dev/null 2>&1; then
   ok "git insteadOf: ssh forms of github.com -> https://$GITHUB_HOST/ (nix input fetches use the internal host)"
 fi
 
+# --- 3d. Distro ssh_config options nix ssh cannot parse -----------------------
+# exe.dev images ship `GSSAPIAuthentication yes` under Host * in
+# /etc/ssh/ssh_config. The nixpkgs ssh that nix/devenv git fetches exec
+# lacks GSSAPI support and dies on it ("Unsupported option"), aborting the
+# profile eval. Comment every uncommented GSSAPI* line — system ssh
+# tolerates their absence and nothing on the worker uses kerberos.
+SYS_SSH_CFG=/etc/ssh/ssh_config
+if [ -f "$SYS_SSH_CFG" ] && grep -qE '^[[:space:]]*GSSAPI' "$SYS_SSH_CFG"; then
+  if sudo -n sed -i 's/^\([[:space:]]*\)\(GSSAPI[A-Za-z]*\)/#\1\2/' "$SYS_SSH_CFG" 2>/dev/null; then
+    ok "commented GSSAPI options in $SYS_SSH_CFG (nix ssh cannot parse them)"
+  else
+    say "WARN $SYS_SSH_CFG has GSSAPI options nix ssh cannot parse; fix with:"
+    say "     sudo sed -i 's/^\\( *\\)\\(GSSAPI\\)/#\\1\\2/' $SYS_SSH_CFG"
+  fi
+fi
+
 # --- 4. Persistent user-session policy (detached run survives logout) -------
 if command -v loginctl >/dev/null 2>&1; then
   if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo no)" != "yes" ]; then
@@ -308,6 +334,31 @@ if command -v loginctl >/dev/null 2>&1; then
   fi
 else
   say "WARN loginctl unavailable; verify user-session lifetime across logout before real jobs"
+fi
+
+# --- 4b. Driver checkout (opt-in via --driver-repo) ---------------------------
+# _driver is the pristine local clone `factory stage` branches each job
+# checkout from. Ambient https serves auth where the integration is attached;
+# App mode falls back to the token file through a git credential helper so
+# the token never reaches argv. Skips cleanly when the checkout exists or no
+# fetch credential is provisioned yet.
+if [ -n "$DRIVER_REPO" ]; then
+  if [ -d "$HOME/factory-work/_driver/.git" ]; then
+    ok "driver checkout present: ~/factory-work/_driver"
+  elif [ -n "$GITHUB_HOST" ]; then
+    git clone "https://$GITHUB_HOST/$DRIVER_REPO" "$HOME/factory-work/_driver" \
+      && ok "driver cloned via ambient https: $DRIVER_REPO"
+  elif [ -s "$HOME/.local/state/factory/secrets/github-token" ]; then
+    # shellcheck disable=SC2016  # $(cat) must expand inside git's helper call
+    git -c credential.helper='!f(){ echo username=x-access-token;
+        echo "password=$(cat "$HOME/.local/state/factory/secrets/github-token")"; };f' \
+      clone "https://github.com/$DRIVER_REPO" "$HOME/factory-work/_driver" \
+      && ok "driver cloned via App token file: $DRIVER_REPO"
+  else
+    say "WARN --driver-repo given but no fetch credential available yet:"
+    say "     attach the github integration or seed"
+    say "     ~/.local/state/factory/secrets/github-token, then re-run"
+  fi
 fi
 
 # --- 5. Report ---------------------------------------------------------------
