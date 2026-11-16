@@ -167,10 +167,11 @@ and sweeps directly.
 
 **Resumed runs are manual-only.** `factory` never resumes; if you run
 `zeroshot resume` yourself, the successor gets a new run id but keeps the
-ORIGINAL delivery head (`zeroshot/v2-<sha256(original run id)[:20]>`), and
-`zeroshot status` exposes no lineage field for the factory to detect that.
-Coordinator discovery and `done` will not find the PR under the successor —
-reconcile the PR and sweep by hand instead.
+ORIGINAL delivery head (`zeroshot/v2-<sha256(original run id)[:20]>`).
+`zeroshot status` does expose lineage (`workspaceRecovery.resumedFrom` /
+`successorRunId`), but the factory doesn't walk the chain yet — `done`
+detects a successor-bound run id via `resumedFrom` and refuses rather
+than mis-binding. Reconcile the PR and sweep by hand instead.
 
 ## Disk tracking
 

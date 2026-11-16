@@ -180,6 +180,7 @@ case "$1" in
   status)
     case "${ZS_STATUS:-live}" in
       terminal) echo '{"phase":"finished","terminalResult":{"status":"finished"}}' ;;
+      resumed)  echo '{"phase":"finished","terminalResult":{"status":"finished"},"workspaceRecovery":{"resumedFrom":"orig-run-1"}}' ;;
       fail)     echo "status boom" >&2; exit 1 ;;
       *)        echo '{"phase":"active","status":"running"}' ;;
     esac
@@ -881,6 +882,16 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "active")
+
+    def test_done_refuses_resume_successor(self):
+        # status.workspaceRecovery.resumedFrom means the recorded run is a
+        # successor: the delivery head derives from the predecessor, not
+        # this run id — `done` must refuse instead of mis-binding.
+        job = self._active_job("o-r-issue-7-a3", "run-7")
+        p = self._verb("done", job, ZS_STATUS="resumed")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("resumedFrom", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())  # nothing swept
 
     def test_stop_confirmed_terminal_returns_zero(self):
         job = self._active_job("o-r-issue-9-a1", "run-9")

@@ -1170,6 +1170,17 @@ done_job() {
     [ -z "${st:-}" ] && [ -n "$run_id" ] \
       && st="$(zeroshot status "$run_id" 2>/dev/null || true)"
     if [ -n "${st:-}" ]; then
+      # Resume lineage is exposed by status (workspaceRecovery.resumedFrom /
+      # successorRunId). If THIS run resumed from a predecessor, it is a
+      # successor: delivery keeps the ORIGINAL delivery_run_id/head, so a
+      # head derived from $run_id names the wrong branch and every check
+      # below would mis-bind. The factory does not walk lineage yet —
+      # refuse rather than misbehave. (successorRunId is harmless: this run
+      # stays the delivery-run ancestor, so its head derivation holds.)
+      local resumed_from
+      resumed_from="$(printf '%s' "$st" \
+        | jq -r '.workspaceRecovery.resumedFrom // empty' 2>/dev/null || true)"
+      [ -z "$resumed_from" ] || fail "done: run $run_id is a resume successor (resumedFrom=$resumed_from) — delivery head derives from the predecessor; reconcile the PR manually"
       pr_url="$(printf '%s' "$st" | jq -r '.. | .url? | select(type == "string")' 2>/dev/null \
         | grep -E "/pull/[0-9]+$" | head -1 || true)"
       pr_num="${pr_url##*/}"
@@ -1186,13 +1197,10 @@ done_job() {
     # Ownership is the executor's delivery head, derived from the run id —
     # never the checkout/feature branch (native v2 pushes zeroshot/v2-<hash>).
     # Without a run id we cannot name this attempt's delivery; any linked PR
-    # is then unverifiable and blocks the sweep.
-    # LIMITATION (fresh runs only): a `zeroshot resume` successor keeps the
-    # ORIGINAL delivery_run_id/branch but gets a new run id — if the receipt
-    # ever records a successor id, this derivation names the wrong head and
-    # the real PR reads as "another delivery". Resumed jobs are manual-only;
-    # do not run `done` against them. Zeroshot status exposes no lineage
-    # field, so there is no authoritative resume detection at this boundary.
+    # is then unverifiable and blocks the sweep. A resume successor's run id
+    # fails the resumedFrom guard above before reaching here; resolving a
+    # resumed job's real delivery head means walking that lineage back to
+    # the original run id — not implemented, so resumed jobs stay manual.
     local delivery_head=""
     [ -n "$run_id" ] && delivery_head="$(delivery_head_branch "$run_id")"
     if [ "$state" = "submitting" ] && [ -z "$run_id" ]; then
