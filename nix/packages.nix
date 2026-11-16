@@ -15,7 +15,7 @@
 
 let
   versions = {
-    zeroshot = "11.1.0";
+    zeroshot = "16.0.0";
     pi = "1.5.0";
     tools = "0.1.0";
   };
@@ -24,24 +24,24 @@ let
   # Deliberately independent of any project's languages.javascript setting.
   piNode = pkgs.nodejs_24;
 
-  # Release targets published by the-open-engine/zeroshot for v11.1.0.
+  # Release targets published by the-open-engine/zeroshot for v16.0.0.
   # Hashes are the upstream SHA256SUMS entries, verified at pin time.
   zeroshotRelease = {
     "aarch64-darwin" = {
       target = "aarch64-apple-darwin";
-      sha256 = "1252ef03bea4456e4ea8fec4b59dc9114fc7cf470b9a63244f264e12dce86c31";
+      sha256 = "2b6c5030baf1c75a1748010cbac7b83bc27dfcbd2a405c6772e8162af8b414b7";
     };
     "x86_64-darwin" = {
       target = "x86_64-apple-darwin";
-      sha256 = "e1ee10f7701cff325154f14ca02d4c5fa0905e16bc86e930f5e6184c2f005ae8";
+      sha256 = "0e4d417aa08c16098fd90a10b60c5d108f804304f5b0b1c9720da4f09a5ef4d7";
     };
     "aarch64-linux" = {
       target = "aarch64-unknown-linux-musl";
-      sha256 = "917614b784bb28d8856bd1e6a39396e4b1982f9ccfa24f23d87ca88673de3c2f";
+      sha256 = "44010848d71315f129d5ea4e5de7d652f9cb2c7a5cd540b0f6229d6e0e6b724a";
     };
     "x86_64-linux" = {
       target = "x86_64-unknown-linux-musl";
-      sha256 = "01f176aef643d8f4cf99f66e929e11d53f7e52d1c5b6ce8d576ee0431924bb11";
+      sha256 = "7cc6bfc35d870c047f3b52c93462ae3ef33e6d76efeb7783fd7ce9d41e0ed5d7";
     };
   };
 

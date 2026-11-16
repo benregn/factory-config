@@ -23,7 +23,7 @@ RUNTIME_TEMPLATE="$FACTORY_HOME/runtime/pi.json.in"
 CONFIG_FILE="${FACTORY_CONFIG:-$HOME/.config/factory/config}"
 
 # Pinned expectations (kept in sync with nix/packages.nix).
-PIN_ZEROSHOT="11.1.0"
+PIN_ZEROSHOT="16.0.0"
 PIN_PI="1.5.0"
 
 # Runtime defaults; override per environment or config file.

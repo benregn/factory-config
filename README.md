@@ -12,7 +12,7 @@ factory-config/
   profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
   coordinator/test_coordinator.py          # stdlib unittest suite, stub worker/gh
-  nix/packages.nix                         # pinned zeroshot 11.1.0, pi 1.5.0, tools 0.1.0
+  nix/packages.nix                         # pinned zeroshot 16.0.0, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # doctor / run / status
   bin/factory-git-credential               # git credential helper (plumbing, not a workflow command)
