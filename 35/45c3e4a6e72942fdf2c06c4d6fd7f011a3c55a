@@ -1,0 +1,28 @@
+coordinator/coordinator.py
+  s_d2874553f8963e::t_1bd666cb7cf03e 882-883
+  s_d2874553f8963e::t_a1f8172fbc6f86 155-156
+  s_d2874553f8963e::t_60515847a6cb21 863
+  s_d2874553f8963e::t_6a523080bca035 399,407-423,426-427,437-440,443-519,523
+  s_d2874553f8963e::t_ec3839d41090df 182-183
+coordinator/test_coordinator.py
+  s_d2874553f8963e::t_1020e825080e7d 199
+  s_d2874553f8963e::t_d9583c27a79900 119-121,123-127
+  s_d2874553f8963e::t_efe43874777d3f 402-470
+  s_d2874553f8963e::t_78dba8c2fb5929 219-221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3545c3e4a6e72942fdf2c06c4d6fd7f011a3c55a",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
