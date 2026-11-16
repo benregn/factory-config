@@ -170,8 +170,11 @@ and sweeps directly.
 ORIGINAL delivery head (`zeroshot/v2-<sha256(original run id)[:20]>`).
 `zeroshot status` does expose lineage (`workspaceRecovery.resumedFrom` /
 `successorRunId`), but the factory doesn't walk the chain yet — `done`
-detects a successor-bound run id via `resumedFrom` and refuses rather
-than mis-binding. Reconcile the PR and sweep by hand instead.
+refuses when **either** field is present. `resumedFrom` means the recorded
+run is a successor and the head derivation would mis-bind; `successorRunId`
+means a child run still shares this workspace and the parent being terminal
+proves nothing about the child — sweeping could delete a live run's
+checkout. Reconcile the PR and sweep by hand instead.
 
 ## Disk tracking
 

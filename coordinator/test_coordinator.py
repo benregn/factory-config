@@ -181,6 +181,7 @@ case "$1" in
     case "${ZS_STATUS:-live}" in
       terminal) echo '{"phase":"finished","terminalResult":{"status":"finished"}}' ;;
       resumed)  echo '{"phase":"finished","terminalResult":{"status":"finished"},"workspaceRecovery":{"resumedFrom":"orig-run-1"}}' ;;
+      succeeded) echo '{"phase":"finished","terminalResult":{"status":"finished"},"workspaceRecovery":{"successorRunId":"run-child-1"}}' ;;
       fail)     echo "status boom" >&2; exit 1 ;;
       *)        echo '{"phase":"active","status":"running"}' ;;
     esac
@@ -891,6 +892,17 @@ class FactoryStatusReplayTest(unittest.TestCase):
         p = self._verb("done", job, ZS_STATUS="resumed")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("resumedFrom", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())  # nothing swept
+
+    def test_done_refuses_parent_with_successor(self):
+        # workspaceRecovery.successorRunId means a child run was admitted
+        # against this workspace. The parent being terminal proves nothing
+        # about the child — sweeping would delete a live successor's
+        # checkout, so `done` must refuse on this lineage direction too.
+        job = self._active_job("o-r-issue-7-a4", "run-parent")
+        p = self._verb("done", job, ZS_STATUS="succeeded")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("successorRunId", p.stderr)
         self.assertTrue((job / "receipt.json").exists())  # nothing swept
 
     def test_stop_confirmed_terminal_returns_zero(self):

@@ -1171,16 +1171,19 @@ done_job() {
       && st="$(zeroshot status "$run_id" 2>/dev/null || true)"
     if [ -n "${st:-}" ]; then
       # Resume lineage is exposed by status (workspaceRecovery.resumedFrom /
-      # successorRunId). If THIS run resumed from a predecessor, it is a
-      # successor: delivery keeps the ORIGINAL delivery_run_id/head, so a
-      # head derived from $run_id names the wrong branch and every check
-      # below would mis-bind. The factory does not walk lineage yet —
-      # refuse rather than misbehave. (successorRunId is harmless: this run
-      # stays the delivery-run ancestor, so its head derivation holds.)
-      local resumed_from
-      resumed_from="$(printf '%s' "$st" \
-        | jq -r '.workspaceRecovery.resumedFrom // empty' 2>/dev/null || true)"
-      [ -z "$resumed_from" ] || fail "done: run $run_id is a resume successor (resumedFrom=$resumed_from) — delivery head derives from the predecessor; reconcile the PR manually"
+      # successorRunId). Either direction makes this receipt unsafe to sweep:
+      #   - resumedFrom: THIS run is a successor — delivery keeps the ORIGINAL
+      #     delivery_run_id/head, so a head derived from $run_id names the
+      #     wrong branch and every check below would mis-bind.
+      #   - successorRunId: THIS run admitted a successor that SHARES this
+      #     workspace — the parent being terminal proves nothing about the
+      #     child; sweeping here could delete a live run's checkout.
+      # The factory does not walk lineage yet — resumed jobs stay manual.
+      local lineage
+      lineage="$(printf '%s' "$st" \
+        | jq -r '.workspaceRecovery | "\(.resumedFrom // "")\n\(.successorRunId // "")"' 2>/dev/null || true)"
+      [ -z "$(printf '%s' "$lineage" | tr -d '[:space:]')" ] \
+        || fail "done: run $run_id has resume lineage (resumedFrom=$(printf '%s' "$lineage" | sed -n 1p), successorRunId=$(printf '%s' "$lineage" | sed -n 2p)) — resumed jobs are manual-only; reconcile the PR and sweep by hand"
       pr_url="$(printf '%s' "$st" | jq -r '.. | .url? | select(type == "string")' 2>/dev/null \
         | grep -E "/pull/[0-9]+$" | head -1 || true)"
       pr_num="${pr_url##*/}"
@@ -1197,10 +1200,11 @@ done_job() {
     # Ownership is the executor's delivery head, derived from the run id —
     # never the checkout/feature branch (native v2 pushes zeroshot/v2-<hash>).
     # Without a run id we cannot name this attempt's delivery; any linked PR
-    # is then unverifiable and blocks the sweep. A resume successor's run id
-    # fails the resumedFrom guard above before reaching here; resolving a
-    # resumed job's real delivery head means walking that lineage back to
-    # the original run id — not implemented, so resumed jobs stay manual.
+    # is then unverifiable and blocks the sweep. Any run carrying resume
+    # lineage (resumedFrom or successorRunId) fails the guard above before
+    # reaching here; resolving a resumed job's real delivery head means
+    # walking that lineage back to the original run id — not implemented,
+    # so resumed jobs stay manual.
     local delivery_head=""
     [ -n "$run_id" ] && delivery_head="$(delivery_head_branch "$run_id")"
     if [ "$state" = "submitting" ] && [ -z "$run_id" ]; then
