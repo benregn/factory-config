@@ -348,7 +348,7 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=$ENV_FILE
 WorkingDirectory=$CHECKOUT
-ExecStart=$HOME/.nix-profile/bin/devenv --profile control shell -- python3 coordinator/coordinator.py loop
+ExecStart=$HOME/.nix-profile/bin/devenv --profile control shell -- python3 -u coordinator/coordinator.py loop
 Restart=always
 RestartSec=15
 
