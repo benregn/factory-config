@@ -8,7 +8,9 @@
 #
 # Options:
 #   --repo OWNER/REPO     allowlisted repo the coordinator may act on (required)
-#   --worker HOST         ssh target for the worker VM (required)
+#   --worker HOST         ssh target/alias for the worker VM (required)
+#   --worker-addr ADDR    resolved hostname for --worker; default
+#                         <worker>.exe.xyz for bare names on exe.dev
 #   --driver PATH         worker-side driver checkout (default ~/factory-work/_driver)
 #   --app-id N            GitHub App id
 #   --installation-id N   App installation id
@@ -36,7 +38,7 @@ UNIT="factory-coordinator.service"
 # DRIVER is a WORKER-side path: the tilde must reach the remote shell for
 # expansion there, so it is quoted literally on purpose (SC2088).
 # shellcheck disable=SC2088
-ALLOWED_REPO="" WORKER="" DRIVER='~/factory-work/_driver'
+ALLOWED_REPO="" WORKER="" WORKER_ADDR="" DRIVER='~/factory-work/_driver'
 APP_ID="" INSTALLATION_ID="" APP_KEY_SRC="" TOKEN_FILE=""
 PIN_REV="origin/main" INSTALL_NIX=0 DO_START=0
 
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --repo) ALLOWED_REPO="$2"; shift 2 ;;
     --worker) WORKER="$2"; shift 2 ;;
+    --worker-addr) WORKER_ADDR="$2"; shift 2 ;;
     --driver) DRIVER="$2"; shift 2 ;;
     --app-id) APP_ID="$2"; shift 2 ;;
     --installation-id) INSTALLATION_ID="$2"; shift 2 ;;
@@ -59,6 +62,17 @@ while [ $# -gt 0 ]; do
     *) fail "unknown arg $1" ;;
   esac
 done
+
+# Resolve the worker's ssh hostname and its exe.dev VM name once: ssh config
+# HostName + known_hosts seeding need the resolved address (a bare alias does
+# not resolve), and `ssh-key add --vm=` takes the bare exe.dev VM name.
+if [ -n "$WORKER" ] && [ -z "$WORKER_ADDR" ]; then
+  case "$WORKER" in
+    *.*) WORKER_ADDR="$WORKER" ;;          # already a hostname or IP
+    *)   WORKER_ADDR="$WORKER.exe.xyz" ;;  # exe.dev convention
+  esac
+fi
+WORKER_VM="${WORKER%.exe.xyz}"
 
 say "== factory control bootstrap =="
 say "arch: $(uname -m)  os: $(uname -s)  user: $(id -un)  home: $HOME"
@@ -173,12 +187,12 @@ fi
 
 # --- 4. factory-config checkout at the pinned revision -------------------------
 mkdir -p "$HOME/.ssh" && touch "$HOME/.ssh/known_hosts"
-for kh in github.com ${GITHUB_HOST:+$GITHUB_HOST} ${WORKER:+$WORKER}; do
+for kh in github.com ${GITHUB_HOST:+$GITHUB_HOST} ${WORKER_ADDR:+$WORKER_ADDR}; do
   ssh-keyscan -T 10 "$kh" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
 done
 sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
 chmod 600 "$HOME/.ssh/known_hosts"
-ok "ssh known_hosts seeded (github.com${GITHUB_HOST:+ $GITHUB_HOST}${WORKER:+ $WORKER})"
+ok "ssh known_hosts seeded (github.com${GITHUB_HOST:+ $GITHUB_HOST}${WORKER_ADDR:+ $WORKER_ADDR})"
 
 CHECKOUT="$CONTROL_ROOT/factory-config"
 if [ -d "$CHECKOUT/.git" ]; then
@@ -273,18 +287,38 @@ else
   ok "worker key $SSH_KEY already exists"
 fi
 SSH_CONFIG="$HOME/.ssh/config"; touch "$SSH_CONFIG"; chmod 600 "$SSH_CONFIG"
-if [ -n "$WORKER" ] && ! grep -qsE "^Host[[:space:]]+$WORKER([[:space:]]|$)" "$SSH_CONFIG"; then
-  printf '\nHost %s\n  IdentityFile %s\n  IdentitiesOnly yes\n' \
-    "$WORKER" "$SSH_KEY" >> "$SSH_CONFIG"
-  ok "added Host $WORKER block to $SSH_CONFIG"
+if [ -n "$WORKER" ]; then
+  if ! grep -qsE "^Host[[:space:]]+$WORKER([[:space:]]|$)" "$SSH_CONFIG"; then
+    printf '\nHost %s\n  HostName %s\n  IdentityFile %s\n  IdentitiesOnly yes\n' \
+      "$WORKER" "$WORKER_ADDR" "$SSH_KEY" >> "$SSH_CONFIG"
+    ok "added Host $WORKER -> $WORKER_ADDR block to $SSH_CONFIG"
+  elif ! awk -v w="$WORKER" \
+      '/^Host[ \t]/{blk=($2==w)} blk && /^[ \t]*HostName[ \t]/{f=1} END{exit !f}' \
+      "$SSH_CONFIG"; then
+    sed -i "/^Host[[:space:]]*$WORKER\([[:space:]]\|$\)/a\\  HostName $WORKER_ADDR" "$SSH_CONFIG"
+    ok "added HostName $WORKER_ADDR to existing Host $WORKER block"
+  fi
 fi
 if [ -n "$WORKER" ]; then
   if ssh -o BatchMode=yes -o ConnectTimeout=8 "$WORKER" true 2>/dev/null; then
     ok "ssh $WORKER works"
   else
-    say "WARN ssh $WORKER not yet authorized — add this pubkey to the worker's"
-    say "     ~/.ssh/authorized_keys, then re-run:"
-    sed 's/^/     /' "$SSH_KEY.pub"
+    # exe.dev authenticates at the gateway against keys registered to the
+    # account, not the VM's authorized_keys. Register this key VM-scoped when
+    # the gateway is reachable from here (e.g. bootstrap under `ssh -A`);
+    # otherwise print the exact command to run where `ssh exe.dev` works.
+    if ssh -o BatchMode=yes -o ConnectTimeout=8 exe.dev whoami >/dev/null 2>&1 \
+        && ssh exe.dev ssh-key add --vm="$WORKER_VM" < "$SSH_KEY.pub" >/dev/null 2>&1; then
+      ok "registered $SSH_KEY.pub with exe.dev (vm-scoped: $WORKER_VM)"
+    fi
+    if ssh -o BatchMode=yes -o ConnectTimeout=8 "$WORKER" true 2>/dev/null; then
+      ok "ssh $WORKER works"
+    else
+      say "WARN ssh $WORKER not yet authorized — register this key with exe.dev from"
+      say "     any machine with account ssh access, then re-run this script:"
+      say "     ssh <control-vm>.exe.xyz 'cat $SSH_KEY.pub' | ssh exe.dev ssh-key add --vm=$WORKER_VM"
+      sed 's/^/     /' "$SSH_KEY.pub"
+    fi
   fi
 else
   say "WARN --worker not given; ssh config skipped"

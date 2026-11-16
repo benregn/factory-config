@@ -30,7 +30,7 @@ bootstrapped per `docs/operations.md`.
 
 ```sh
 scp bootstrap-control.sh app.private-key.pem <control-vm>:~/
-ssh <control-vm>
+ssh -A <control-vm>   # -A lets bootstrap register the worker key with exe.dev itself
 ./bootstrap-control.sh --repo OWNER/REPO --worker factory-runner \
   --app-id N --installation-id M --app-key app.private-key.pem \
   [--token-file tok | --install-nix | --rev SHA | --start]
@@ -41,8 +41,12 @@ points there — you can remove the home-dir original afterward.
 
 **Then**
 
-1. If warned, add the printed `~/.ssh/factory-control.pub` to the
-   worker's `authorized_keys`, re-run the script (idempotent).
+1. If the ssh probe warns, register the printed `~/.ssh/factory-control.pub`
+   with exe.dev — worker VMs authenticate through the exe.dev gateway against
+   account-registered keys, not the VM's `authorized_keys`. Run the printed
+   `ssh exe.dev ssh-key add --vm=<worker>` command from any machine with
+   account access (or run the whole bootstrap under `ssh -A` and it registers
+   itself), then re-run the script (idempotent).
 2. Review `~/.config/factory-control/env`.
 3. `systemctl --user start factory-coordinator.service` (skip if
    `--start`), watch `journalctl --user -fu factory-coordinator.service`.
