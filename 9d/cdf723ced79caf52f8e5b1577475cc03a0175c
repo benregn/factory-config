@@ -1,0 +1,29 @@
+contrib/mint-app-token.sh
+  s_d2874553f8963e::t_3e508d22660aa4 53-54
+  s_d2874553f8963e::t_dd62d347a5d813 39-52,55-57,61-62
+  s_d2874553f8963e::t_11ceeb457eb4fb 7,13,20
+docs/credentials.md
+  s_d2874553f8963e::t_9b170e8fe79338 55-68
+coordinator/test_coordinator.py
+  s_d2874553f8963e::t_d1e66fe3f1dc26 11,13
+  s_d2874553f8963e::t_b8872e2540366b 382-420
+coordinator/coordinator.py
+  s_d2874553f8963e::t_74842dec9d7405 383
+  s_d2874553f8963e::t_7593421b561028 359,362-363,369-370
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9dcdf723ced79caf52f8e5b1577475cc03a0175c",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
