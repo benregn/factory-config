@@ -1,0 +1,73 @@
+coordinator/coordinator.py
+  s_d2874553f8963e::t_972084dc6e01c3 562
+  s_d2874553f8963e::t_1f047f6fae6b45 755-758
+  s_d2874553f8963e::t_2f157df017f288 258
+  s_d2874553f8963e::t_ad922449a687cd 165-166
+  s_d2874553f8963e::t_60ab04a83bf652 745-747
+  s_d2874553f8963e::t_aa7e5d51791ce1 73,78,85
+  s_d2874553f8963e::t_db548f9aea7c2a 804-813
+  s_d2874553f8963e::t_ac2eba71b0914f 239
+  s_d2874553f8963e::t_9e84098a258ede 683,686-687
+  s_d2874553f8963e::t_2ac6e9845e4e75 46
+  s_d2874553f8963e::t_2c383b02341b29 821-824,833-834,836-839,841-843,846-850
+  s_d2874553f8963e::t_132780d78daec7 336-342
+  s_d2874553f8963e::t_0192ae83f2537c 223
+  s_d2874553f8963e::t_a3e0904db3ab59 763-765,769-783
+  s_d2874553f8963e::t_f327a6523f3ab3 118
+  s_d2874553f8963e::t_d132025f21fd87 719-720
+  s_d2874553f8963e::t_449e0b3dd7d072 889,891
+  s_d2874553f8963e::t_82c0b240df561b 196-197
+docs/operations.md
+  s_d2874553f8963e::t_3dff19933884aa 119-121
+  s_d2874553f8963e::t_6f34ab577a1387 148-153
+  s_d2874553f8963e::t_fe4b21f2a5283d 154-156
+bin/factory
+  s_d2874553f8963e::t_9a1cc7bc4fe6dc 1030-1032
+  s_d2874553f8963e::t_951d6e3cf9c5c3 1131-1132,1134-1135,1137,1140-1151,1161-1163
+  s_d2874553f8963e::t_0c99c20947a4a6 957-960
+  s_d2874553f8963e::t_618a06e6a6239a 1187
+  s_d2874553f8963e::t_c4b192c5c23560 1217,1219
+  s_d2874553f8963e::t_bf7eafc7c2a721 977-979,981,983-984
+  s_d2874553f8963e::t_bbc3f8bbd78d2a 1035-1046
+  s_d2874553f8963e::t_f4708496c12a06 810-813
+docs/coordinator.md
+  s_d2874553f8963e::t_7550bffc3cc718 172-175
+  s_d2874553f8963e::t_5ec8f2f1c6eeaa 188-189,191-193
+  s_d2874553f8963e::t_ad5c53f83411b4 124
+README.md
+  s_d2874553f8963e::t_f23ac1de202cb5 191-194
+  s_bd1d791c808fe7::t_e50ae932658702 172
+coordinator/test_coordinator.py
+  s_d2874553f8963e::t_f8a510f839e471 394-395,403-492
+  s_d2874553f8963e::t_23b6af054cfdca 86-88
+  s_d2874553f8963e::t_39980e1ef68f75 170-177
+  s_d2874553f8963e::t_8ed25a3a036348 114-118
+  s_d2874553f8963e::t_5264ea80b7247c 316,588
+  s_d2874553f8963e::t_f93923c03c478f 750-797
+  s_d2874553f8963e::t_7dfb54d2c12566 493
+  s_bd1d791c808fe7::t_132a56908f7417 336,576
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9775f5c9c3bd794c45ce15ae120dc0c2b3636416",
+  "prompts": {},
+  "sessions": {
+    "s_bd1d791c808fe7": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_bd1d791c808fe7",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    },
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
