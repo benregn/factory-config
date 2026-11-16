@@ -807,6 +807,10 @@ run() {
   receipt_state "$job" validated
 
   note "submitting detached (deadline: ${DEADLINE_MINUTES}m from now; operator enforces)..."
+  # Persist submission intent BEFORE the external effect: a crash between
+  # executor admission and the receipt update below must never leave a live
+  # run behind a 'validated' receipt that reads as "never submitted".
+  receipt_state "$job" submitting "submission issued; awaiting run id"
   local submit_out run_id=""
   submit_out="$(zeroshot "${zs_args[@]}" --detach 2>&1)" || {
     receipt_state "$job" submitting "submit command exited nonzero; reconcile before retrying"
@@ -950,7 +954,10 @@ status() {
   fi
 
   local st phase term receipt_urls
-  st="$(zeroshot status "$run_id" 2>&1)" || warn "zeroshot status returned an error for $run_id; reconciling anyway"
+  st="$(zeroshot status "$run_id" 2>&1)" || {
+    warn "zeroshot status failed for $run_id — observation inconclusive; receipt untouched (retry later)"
+    return 2
+  }
   printf '%s\n' "$st" | jq . 2>/dev/null | sed 's/^/     /' | head -60 || printf '     %s\n' "$st" | head -40
 
   phase="$(printf '%s' "$st" | jq -r '
@@ -967,9 +974,14 @@ status() {
   fi
 
   if run_terminal_st "$st"; then
+    # A positively observed terminal result belongs on the receipt regardless
+    # of marker state — the marker only gates clearing ITSELF.
+    receipt_state "$job" terminal "terminal: ${term:-$phase}" "$run_id"
     if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
-      rm -f "$ACTIVE_MARKER"; receipt_state "$job" terminal "terminal: ${term:-$phase}" "$run_id"
+      rm -f "$ACTIVE_MARKER"
       pass "terminal state confirmed (${term:-$phase}); active marker cleared"
+    else
+      pass "terminal state confirmed (${term:-$phase})"
     fi
     note "keep the checkout, job receipt and logs until the PR is reviewed and merged"
     note "then sweep it with: devenv --profile factory shell factory done $job"
@@ -1015,12 +1027,23 @@ stop() {
     warn "force-stop returned an error (run may already be terminal): $fs_out"
   fi
   # force-stop is asynchronous — poll until the controller reports terminal.
-  local _
-  for _ in 1 2 3 4 5 6 7; do
-    sleep 3
+  local _ tries="${FACTORY_STOP_POLL_TRIES:-7}" nap="${FACTORY_STOP_POLL_SECONDS:-3}"
+  for _ in $(seq "$tries"); do
+    sleep "$nap"
     run_terminal_st "$(zeroshot status "$run_id" 2>/dev/null || true)" && break
   done
-  status "$job"
+  # A stop request is not a stop confirmation: refresh the receipt, then only
+  # exit 0 when the run is positively terminal. Callers that treat a 0 as
+  # "stopped" would otherwise release ownership of a still-spending run.
+  status "$job" || true
+  local rstate
+  rstate="$(jq -r '.state // empty' "$job/receipt.json" 2>/dev/null || true)"
+  if [ "$rstate" = "terminal" ] \
+     || run_terminal_st "$(zeroshot status "$run_id" 2>/dev/null || true)"; then
+    return 0
+  fi
+  warn "stop unconfirmed: run $run_id is not known-terminal — ownership stays with the caller; reconcile via 'factory status $job'"
+  return 2
 }
 
 # ------------------------------------------------------------------- done --
@@ -1105,12 +1128,27 @@ done_job() {
     if ! gh_authed api "repos/$repo" >/dev/null 2>&1; then
       fail "done: cannot reach $repo via $(cred_host) (expired App token or broken gh auth) — refresh credentials (contrib/mint-app-token.sh) and retry; refusing to sweep blind"
     fi
+    local feature_branch
+    feature_branch="$(jq -r '.featureBranch // empty' "$job/meta.json")"
     if [ -z "$pr_num" ] && [ -n "$issue_num" ]; then
-      if ! pr_num="$(gh_authed issue view "$issue_num" --repo "$repo" \
+      local candidates cand cand_head
+      if ! candidates="$(gh_authed issue view "$issue_num" --repo "$repo" \
           --json closedByPullRequestsReferences \
-          --jq '.closedByPullRequestsReferences[0].number // empty' 2>/dev/null)"; then
+          --jq '[.closedByPullRequestsReferences[].number] | join(" ")' 2>/dev/null)"; then
         fail "done: could not query issue #$issue_num for linked PRs — refusing to sweep blind"
       fi
+      # Issue linkage is discovery, not ownership: a previous attempt may have
+      # closed the same issue. Only a PR whose head is THIS attempt's feature
+      # branch counts as its delivery — anything else must not authorize a sweep.
+      for cand in $candidates; do
+        cand_head="$(gh_authed pr view "$cand" --repo "$repo" \
+          --json headRefName --jq '.headRefName // empty' 2>/dev/null || true)"
+        if [ -n "$feature_branch" ] && [ "$cand_head" = "$feature_branch" ]; then
+          pr_num="$cand"; break
+        fi
+      done
+      [ -n "$pr_num" ] \
+        || note "issue-linked PRs (if any) belong to other branches — none is this attempt's delivery"
     fi
     if [ -n "$pr_num" ]; then
       if ! pr_json="$(gh_authed pr view "$pr_num" --repo "$repo" \
@@ -1120,6 +1158,9 @@ done_job() {
       pr_state="$(jq -r '.state // empty' <<<"$pr_json")"
       pr_head="$(jq -r '.headRefName // empty' <<<"$pr_json")"
       [ -n "$pr_state" ] || fail "done: PR #$pr_num returned no state — refusing to sweep blind"
+      if [ -n "$feature_branch" ] && [ "$pr_head" != "$feature_branch" ]; then
+        fail "done: PR #$pr_num head '$pr_head' is not this attempt's branch '$feature_branch' — refusing to sweep on another attempt's PR"
+      fi
     fi
     case "$pr_state" in
       MERGED | CLOSED) note "PR #$pr_num is $pr_state" ;;
@@ -1143,7 +1184,7 @@ done_job() {
       [ -n "$run_id" ] && zeroshot logs "$run_id" >"$job/done/zeroshot-logs.txt" 2>/dev/null || true
       tar -czf "$archive_file" -C "$(dirname "$job")" "$(basename "$job")" 2>/dev/null \
         && pass "archived $archive_file" \
-        || warn "archive failed; continuing sweep (--no-archive equivalent)"
+        || fail "done: archive failed — refusing to delete evidence it was meant to preserve (--no-archive to skip)"
     fi
   fi
 
@@ -1173,9 +1214,9 @@ done_job() {
   fi
   if [ -n "$workspace" ]; then
     local dirt
-    dirt="$(git -C "$workspace" status --porcelain -uno 2>/dev/null || true)"
+    dirt="$(git -C "$workspace" status --porcelain 2>/dev/null || true)"
     if [ -n "$dirt" ] && [ "$force" -eq 0 ]; then
-      warn "checkout has uncommitted tracked changes; keeping it (inspect, or --force)"
+      warn "checkout has uncommitted changes or untracked files; keeping it (inspect, or --force)"
       workspace=""
     fi
   fi

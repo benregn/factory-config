@@ -169,6 +169,7 @@ On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
 | Expired App token | Mint a fresh one into the secrets file; resume deliberately or new attempt. |
 | VM reboot/crash | Inspect zeroshot state + job receipt; services restart separately (`devenv --profile factory up -d`). |
 | Stopped/exhausted run | Read reviewer diagnostics in `zeroshot logs`; clarify scope or authorize a new `--attempt`. |
+| Stop returned nonzero | The run is NOT confirmed stopped — `factory status` reconciles; retry `factory stop` after it reports terminal. A stop request is not a stop confirmation. |
 | PR delivery failure | Preserve the checkout; identify whether a PR exists before retrying; never push main or use personal creds. |
 | PR got review comments | Runs end at "ready" (`--no-pr-feedback`); comments never reach a finished run. Fold the feedback into the issue/a new attempt on a fresh branch — a new PR is delivered, not edits to the old one. |
 
@@ -187,8 +188,10 @@ closed, then archives the receipt + meta + `zeroshot logs` + PR state into
 remote branch, and removes the job checkout and receipt with its GC root.
 Zeroshot run history stays for postmortem/memory.
 
-The PR check is fail-closed: an expired App token or any API failure aborts
-the sweep — re-mint via `contrib/mint-app-token.sh` (or fix `gh` auth) and
+The PR check is fail-closed: an expired App token, any API failure, a failed
+archive, or a linked PR whose head is not this attempt's feature branch
+(another attempt's delivery never authorizes this sweep) aborts the sweep —
+re-mint via `contrib/mint-app-token.sh` (or fix `gh` auth) and
 retry. An open PR is never swept; `--force` only bypasses the non-terminal-run
 and dirty-checkout gates. A job that never submitted (no run id) has no PR to
 check and sweeps directly. Other flags: `--dry-run`, `--keep-checkout`,

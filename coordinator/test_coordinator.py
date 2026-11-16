@@ -83,8 +83,9 @@ EOF
     mkdir -p "$j"
     printf '{"state":"active","runId":"run-42","submissionKey":"%s"}\n' "$jn" > "$j/receipt.json"
     printf 'run\0--submission-key\0%s\0' "$jn" > "$j/zeroshot.argv0"
-    printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"factory/b","baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":45}\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$j/meta.json"
+    fb="factory/$(printf '%s' "$jn" | sed 's/^[^-]*-[^-]*-//')"
+    printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"%s","baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":45}\n' \
+      "$fb" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$j/meta.json"
     case " ${STUB_FAIL:-} " in
       *" run-silent "*) echo "reply lost" >&2; exit 1 ;;
     esac
@@ -110,6 +111,11 @@ EOF
 
   *factory\ stop*)
     j="$(rmap "${remote##* }")"
+    case " ${STUB_FAIL:-} " in
+      *" stop-unconfirmed "*)
+        # force-stop accepted but the run stays live: receipt untouched, rc=2.
+        echo "stop unconfirmed" >&2; exit 2 ;;
+    esac
     printf '{"state":"terminal","note":"terminal: stopped","runId":"run-42"}\n' > "$j/receipt.json"
     echo "stopped" ;;
 
@@ -161,7 +167,14 @@ key=""
 prev=""; for a in "$@"; do [ "$prev" = "--submission-key" ] && key="$a"; prev="$a"; done
 case "$1" in
   connection) exit 0 ;;
-  status) echo '{"phase":"active","status":"running"}'; exit 0 ;;
+  force-stop) echo '{"stopping":true}'; exit 0 ;;
+  status)
+    case "${ZS_STATUS:-live}" in
+      terminal) echo '{"phase":"finished","terminalResult":{"status":"finished"}}' ;;
+      fail)     echo "status boom" >&2; exit 1 ;;
+      *)        echo '{"phase":"active","status":"running"}' ;;
+    esac
+    exit 0 ;;
   run)
     mkdir -p "$ZS_DB"
     if [ -f "$ZS_DB/$key" ]; then cat "$ZS_DB/$key"
@@ -300,7 +313,7 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9,
                                "url": "https://github.com/o/r/pull/9",
-                               "state": "OPEN", "headRefName": "zeroshot/v2-x"}])
+                               "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.AWAITING_REVIEW)
@@ -320,7 +333,7 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED", "headRefName": "b"}])
+                               "state": "MERGED", "headRefName": "factory/issue-5-a1"}])
         self.set_pr("MERGED")
         self.coord.tick()  # verified -> publishing; pr view MERGED -> done -> merged
         self.assertEqual(self.refresh(job).state, State.MERGED)
@@ -378,12 +391,105 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.db.conn.commit()
         self.coord.tick()
         job = self.refresh(job)
+        # Stub stop wrote a terminal receipt -> STOPPING resolved to FAILED in
+        # the same tick, deadline context preserved in the reason.
         self.assertEqual(job.state, State.FAILED)
         self.assertIn("deadline", job.fail_reason)
         self.assertTrue(self.ssh_calls("factory stop"))
         bodies = [r[0] for r in self.coord.db.conn.execute(
             "SELECT comment_body FROM outbox").fetchall()]
         self.assertTrue(any("deadline" in b for b in bodies))
+
+    def test_stop_unconfirmed_keeps_ownership(self):
+        # force-stop accepted but the run stays live: park in STOPPING with
+        # the lease held — never FAILED, never released — until the executor
+        # is positively terminal.
+        os.environ["STUB_FAIL"] = "stop-unconfirmed"
+        job = self.enqueue()
+        self.coord.tick()
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET deadline_at = '2000-01-01T00:00:00Z' WHERE id = ?",
+            (job.id,))
+        self.coord.db.conn.commit()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.STOPPING)
+        self.assertIsNotNone(job.stop_requested_at)
+        self.assertTrue(self.ssh_calls("factory stop"))
+        self.assertIsNotNone(self.coord.db.conn.execute(
+            "SELECT job_id FROM repo_leases WHERE job_id = ?",
+            (job.id,)).fetchone())
+        self.coord.tick()  # still live -> still STOPPING (re-stop throttled)
+        self.assertEqual(self.refresh(job).state, State.STOPPING)
+        (self.remote_job(job) / ".terminal").write_text("stopped")
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.FAILED)
+        self.assertIn("deadline", job.fail_reason)
+
+    def test_ssh_transport_drop_is_transient_not_failed(self):
+        # ssh exit 255 is a transport failure — the remote verb may have run;
+        # it must retry, never permanently fail the job.
+        os.environ["STUB_FAIL"] = "ssh-drop"
+        job = self.enqueue()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.CLAIMED)  # token push dropped; lease held
+        os.environ["STUB_FAIL"] = ""
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.RUNNING)
+
+    def test_pr_discovery_requires_branch_ownership(self):
+        # Issue linkage is discovery, not ownership: an earlier attempt's PR
+        # also closes the issue and must never bind to THIS attempt.
+        job = self.enqueue()
+        self.coord.tick()
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[
+            {"number": 7, "url": "https://github.com/o/r/pull/7",
+             "state": "MERGED", "headRefName": "factory/issue-5-a0"},
+            {"number": 9, "url": "https://github.com/o/r/pull/9",
+             "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.AWAITING_REVIEW)
+        self.assertEqual(job.pr_number, 9)   # NOT nodes[0]=7
+
+    def test_pr_discovery_no_own_branch_waits(self):
+        job = self.enqueue()
+        self.coord.tick()
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[
+            {"number": 7, "url": "https://github.com/o/r/pull/7",
+             "state": "MERGED", "headRefName": "factory/issue-5-a0"}])
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.VERIFIED)
+
+    def test_closed_pr_is_not_merged(self):
+        job = self.enqueue()
+        self.coord.tick()
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
+                               "state": "CLOSED",
+                               "headRefName": "factory/issue-5-a1"}])
+        self.set_pr("CLOSED")
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.CLOSED)
+
+    def test_meta_unreadable_defers_advance(self):
+        # A receipt exists but meta.json is unreadable: advance must defer the
+        # RUNNING transition rather than invent workspace/deadline fallbacks.
+        os.environ["STUB_FAIL"] = "run-silent"
+        job = self.enqueue()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.RUNNING)
+        (self.remote_job(job) / "meta.json").unlink()
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET state='preparing' WHERE id = ?", (job.id,))
+        self.coord.db.conn.commit()
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.PREPARING)
 
     def test_token_refresh_pushes_when_stale(self):
         job = self.enqueue()
@@ -467,7 +573,7 @@ class CoordinatorTest(unittest.TestCase):
         coord2 = Coordinator(self.coord.cfg, log=lambda *_: None)
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED", "headRefName": "b"}])
+                               "state": "MERGED", "headRefName": "factory/issue-5-a1"}])
         self.set_pr("MERGED")
         coord2.tick()
         job2 = coord2.db.jobs_in(State.MERGED)[0]
@@ -479,7 +585,7 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "OPEN", "headRefName": "b"}])
+                               "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
         self.coord.tick()
         posts = [l for l in self.gh_log.read_text().splitlines()
                  if "POST" in l and "comments" in l]
@@ -640,6 +746,54 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "submitting")
+
+    def _active_job(self, name: str, run_id: str) -> Path:
+        job = self._job(name, "active")
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "active", "runId": run_id, "submissionKey": name}))
+        return job
+
+    def _verb(self, verb: str, job_dir: Path, **extra_env: str):
+        env = {**self.env, **extra_env}
+        return subprocess.run(
+            ["bash", str(self.factory), verb, str(job_dir)],
+            capture_output=True, text=True, env=env)
+
+    def test_terminal_persists_without_active_marker(self):
+        # A positively observed terminal run lands on the receipt even when
+        # the active marker is absent — the marker only gates clearing itself.
+        job = self._active_job("o-r-issue-6-a1", "run-6")
+        p = self._verb("status", job, ZS_STATUS="terminal")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "terminal")
+
+    def test_status_observation_failure_preserves_uncertainty(self):
+        # A failed status call must not write anything: the job stays 'active'
+        # and the caller gets an honest nonzero result, not a bogus report.
+        job = self._active_job("o-r-issue-7-a1", "run-7")
+        p = self._verb("status", job, ZS_STATUS="fail")
+        self.assertEqual(p.returncode, 2)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+
+    def test_stop_unconfirmed_returns_nonzero(self):
+        # force-stop accepted, run still live: stop must NOT return 0 — a
+        # caller treating 0 as "stopped" would release a still-spending run.
+        job = self._active_job("o-r-issue-8-a1", "run-8")
+        p = self._verb("stop", job, ZS_STATUS="live",
+                       FACTORY_STOP_POLL_TRIES="2", FACTORY_STOP_POLL_SECONDS="0.1")
+        self.assertEqual(p.returncode, 2)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+
+    def test_stop_confirmed_terminal_returns_zero(self):
+        job = self._active_job("o-r-issue-9-a1", "run-9")
+        p = self._verb("stop", job, ZS_STATUS="terminal",
+                       FACTORY_STOP_POLL_TRIES="2", FACTORY_STOP_POLL_SECONDS="0.1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "terminal")
 
 
 if __name__ == "__main__":

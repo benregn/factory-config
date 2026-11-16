@@ -121,6 +121,7 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_TICK_SECONDS`      | `30`                                                              |
 | `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs |
 | `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
+| `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
 | `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
 | `FACTORY_CONTROL_{GH,SSH,MINT}_BIN` | `gh` / `ssh` / `contrib/mint-app-token.sh`                        |
@@ -168,8 +169,10 @@ Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 ## Job states
 
 `queued → claimed → preparing → running → verified → publishing →
-awaiting-review → merged`. Side states: `failed`, `cancelled`, and
-`needs-decision` (intake only — one comment, never retried).
+awaiting-review → merged`. Side states: `stopping` (stop requested,
+confirmation pending — lease held), `closed` (PR closed without merge),
+`failed`, `cancelled`, and `needs-decision` (intake only — one comment,
+never retried).
 
 Awaiting-review is terminal for the coordinator: it watches the PR
 (`MERGED`/`CLOSED` → `factory done`; `OPEN` → holds forever). Human
@@ -182,10 +185,12 @@ new `--attempt N`, which stages a fresh branch and PR.
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Service restart / `kill -9`               | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
 | Lost submit reply (ssh died during `run`) | Receipt reads `submitting`; `factory status` replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. Never a second `run` invocation. |
-| Deadline exceeded (RUNNING)               | `factory stop`, one escalation comment, `failed`.                                                                           |
-| Worker unreachable                        | `TransientError` → job stays put, retried next tick.                                                                        |
+| Deadline exceeded (RUNNING)               | `factory stop` → `stopping` + one escalation comment, lease held. Reconcile owns it: terminal receipt → `failed` (deadline context kept); still live → `factory stop` re-issued every `STOP_RETRY_SECONDS`. A stop request is never treated as a stop confirmation. |
+| Worker unreachable                        | `TransientError` → job stays put, retried next tick. ssh exit 255 (transport failure) counts as unreachable — the remote verb may have run. |
 | Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`; git transport picks it up per request and the next `factory status` re-syncs the deliver node's connection. Runs may exceed one hour. |
-| Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged`.                                                         |
+| Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged` or `closed`. |
+| Linked PR from another attempt            | PR discovery binds only a PR whose head is this attempt's feature branch; `factory done` verifies the same before sweeping. |
+| meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 
 Every worker effect is one ssh argv carrying a quoted remote command;

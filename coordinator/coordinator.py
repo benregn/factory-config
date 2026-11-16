@@ -43,7 +43,7 @@ GRAPHQL_LINKED_PRS = """\
 query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
     issue(number:$number) {
-      closedByPullRequestsReferences(first:10, includeClosedPrs:true) {
+      closedByPullRequestsReferences(first:25, includeClosedPrs:true) {
         nodes { number url state headRefName }
       }
     }
@@ -70,17 +70,19 @@ class State(StrEnum):
     CLAIMED = "claimed"
     PREPARING = "preparing"
     RUNNING = "running"
+    STOPPING = "stopping"          # stop requested; terminal confirmation pending
     VERIFIED = "verified"          # graph terminal-success, PR not yet confirmed
     PUBLISHING = "publishing"      # PR discovered, state not yet read
     AWAITING_REVIEW = "awaiting-review"
     MERGED = "merged"
+    CLOSED = "closed"              # PR closed without merge — distinct from merged
     FAILED = "failed"
     CANCELLED = "cancelled"
     NEEDS_DECISION = "needs-decision"
 
 
 TERMINAL_STATES = frozenset(
-    {State.MERGED, State.FAILED, State.CANCELLED, State.NEEDS_DECISION}
+    {State.MERGED, State.CLOSED, State.FAILED, State.CANCELLED, State.NEEDS_DECISION}
 )
 
 # Receipt note is "terminal: <terminalResult.status>" — same success/failure
@@ -113,6 +115,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   fail_reason       TEXT,
   deadline_at       TEXT,
   token_pushed_at   TEXT,                    -- last worker secrets-file push
+  stop_requested_at TEXT,                    -- last `factory stop` issue (STOPPING)
   retry_count       INTEGER NOT NULL DEFAULT 0,
   successor_of      INTEGER,
   created_at        TEXT NOT NULL,
@@ -159,6 +162,8 @@ class Config:
     ready_label: str = "factory:ready"
     token_refresh_seconds: int = 2400      # re-mint+push while RUNNING; App
                                            # tokens live 1h, 20min of slack
+    stop_retry_seconds: int = 300          # re-issue `factory stop` on a
+                                           # STOPPING job after this long
     ssh_timeout: int = 300
     api_timeout: int = 60
 
@@ -188,6 +193,8 @@ class Config:
             ready_label=env.get("FACTORY_CONTROL_READY_LABEL", "factory:ready"),
             token_refresh_seconds=int(
                 env.get("FACTORY_CONTROL_TOKEN_REFRESH_SECONDS", "2400")),
+            stop_retry_seconds=int(
+                env.get("FACTORY_CONTROL_STOP_RETRY_SECONDS", "300")),
         )
 
 
@@ -213,6 +220,7 @@ class Job:
     fail_reason: str | None = None
     deadline_at: str | None = None
     token_pushed_at: str | None = None
+    stop_requested_at: str | None = None
     created_at: str = ""
     updated_at: str = ""
 
@@ -228,6 +236,7 @@ class Job:
             pr_number=r["pr_number"], status_comment_id=r["status_comment_id"],
             fail_reason=r["fail_reason"], deadline_at=r["deadline_at"],
             token_pushed_at=r["token_pushed_at"],
+            stop_requested_at=r["stop_requested_at"],
             created_at=r["created_at"], updated_at=r["updated_at"],
         )
 
@@ -246,7 +255,7 @@ class Database:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        for col in ("token_pushed_at",):  # pre-existing DBs
+        for col in ("token_pushed_at", "stop_requested_at"):  # pre-existing DBs
             cols = {r["name"] for r in
                     self.conn.execute("PRAGMA table_info(jobs)")}
             if col not in cols:
@@ -324,6 +333,13 @@ class Runner:
             p = self._ssh_remote(remote, stdin, timeout)
         except (subprocess.TimeoutExpired, OSError) as e:
             raise TransientError(f"ssh transport: {e}") from e
+        if p.returncode == 255:
+            # ssh reserves 255 for its own transport failures: connect,
+            # auth, or a dropped link — the remote verb may have started or
+            # even completed. That is an UNKNOWN outcome, not a failed one.
+            # (A remote command exiting exactly 255 is misclassified, but
+            # every retried verb here is idempotent, so that is the safe side.)
+            raise TransientError(f"ssh transport exited 255: {p.stderr.strip()[:300]}")
         if p.returncode != 0:
             raise FactoryError(f"remote exited {p.returncode}: {p.stderr.strip()[:400]}")
         return p.stdout
@@ -542,8 +558,8 @@ class Coordinator:
         self.claim_queued()
         self.advance()
         self.refresh_worker_tokens()
-        self.reconcile()
         self.enforce_deadlines()
+        self.reconcile()
         self.review_prs()
         self.flush_outbox()
 
@@ -664,10 +680,11 @@ class Coordinator:
         raise TransientError(f"receipt probe: {p.stderr.strip()[:200]}")
 
     def _read_meta(self, job: Job) -> dict[str, Any]:
+        """Required frozen record — unreadable means defer, never guess."""
         try:
             return json.loads(self.runner.cat(f"{job.job_dir}/meta.json"))
-        except (FactoryError, TransientError, json.JSONDecodeError):
-            return {}
+        except (FactoryError, TransientError, json.JSONDecodeError) as e:
+            raise TransientError(f"meta unreadable: {e}") from e
 
     def _read_receipt(self, job: Job) -> dict[str, Any]:
         try:
@@ -699,7 +716,8 @@ class Coordinator:
 
     # ----------------------------------------------------------- reconcile --
     def reconcile(self) -> None:
-        for job in self.db.jobs_in(State.RUNNING, State.VERIFIED, State.PUBLISHING):
+        for job in self.db.jobs_in(State.RUNNING, State.STOPPING,
+                                   State.VERIFIED, State.PUBLISHING):
             try:
                 self._reconcile_one(job)
             except TransientError as e:
@@ -724,7 +742,9 @@ class Coordinator:
             self.db.update(job, run_id=run_id)
 
         if state == "submitting":
-            # Submission outcome unknown: reconcile by key only. Never resubmit.
+            # Submission outcome unknown: reconcile by key only. Never
+            # resubmit — but keep the lease: this job still owns the repo.
+            self._lease(job)
             self.log(f"job {job.submission_key}: receipt 'submitting' — waiting on key reconciliation")
             return
         if state == "aborted":
@@ -732,16 +752,35 @@ class Coordinator:
             self._release_lease(job)
             return
         if state == "failed" or (state == "terminal" and _TERM_BAD.search(note)):
-            self.db.transition(job, State.FAILED, fail_reason=note or "run failed")
+            reason = note or "run failed"
+            if job.state == State.STOPPING and job.fail_reason:
+                reason = f"{job.fail_reason} → {reason}"
+            self.db.transition(job, State.FAILED, fail_reason=reason)
             self.queue_comment(job.id, f"factory: run failed — {note or 'see job receipt'}")
             self._release_lease(job)
             return
         if state == "terminal":
-            # Graph terminal-success. A successful graph is not a PR.
+            # Graph terminal-success. A successful graph is not a PR — even a
+            # stopped job may have finished before the stop landed; its PR is
+            # a real delivery.
             self.db.transition(job, State.VERIFIED)
             self._discover_pr(job)
             return
-        # active/validated: still live. Refresh the lease each pass.
+        # active/validated: still live. A STOPPING job gets its stop re-issued
+        # on a throttle — force-stop is asynchronous and the first request may
+        # not have landed; the lease stays held either way.
+        if job.state == State.STOPPING:
+            requested = (parse_iso(job.stop_requested_at)
+                         if job.stop_requested_at else None)
+            if not requested or utcnow() - requested > timedelta(
+                    seconds=self.cfg.stop_retry_seconds):
+                try:
+                    self.runner.factory(
+                        self.cfg.driver_dir, "stop", job.job_dir or "",
+                        timeout=self.cfg.api_timeout)
+                    self.db.update(job, stop_requested_at=iso(utcnow()))
+                except (FactoryError, TransientError) as e:
+                    self.log(f"job {job.submission_key}: stop re-issue deferred ({e})")
         self._lease(job)
 
     def _discover_pr(self, job: Job) -> None:
@@ -762,7 +801,16 @@ class Coordinator:
         if not nodes:
             self.log(f"job {job.submission_key}: verified but no linked PR yet")
             return
-        node = nodes[0]
+        # Issue linkage is discovery, not ownership: earlier attempts' PRs
+        # also close the issue. Only a PR whose head is THIS attempt's
+        # feature branch is its delivery.
+        node = next(
+            (n for n in nodes if n.get("headRefName") == job.branch), None)
+        if node is None:
+            self.log(
+                f"job {job.submission_key}: linked PRs exist but none on "
+                f"{job.branch}; waiting for this attempt's delivery")
+            return
         self.db.transition(
             job, State.PUBLISHING, pr_url=node["url"], pr_number=node["number"])
         self.log(f"job {job.submission_key}: delivered {node['url']}")
@@ -770,7 +818,10 @@ class Coordinator:
     # ------------------------------------------------------------ deadline --
     def enforce_deadlines(self) -> None:
         # Deadline measures the live run only: VERIFIED/PUBLISHING rows are
-        # already terminal — there is nothing left to stop.
+        # already terminal — there is nothing left to stop. A stop request is
+        # not a stop confirmation: reaching the worker at all moves the job to
+        # STOPPING, where reconcile owns it until the executor is positively
+        # terminal. The lease is NEVER released on an unconfirmed stop.
         for job in self.db.jobs_in(State.RUNNING):
             deadline = parse_iso(job.deadline_at)
             if not deadline or utcnow() < deadline:
@@ -779,18 +830,24 @@ class Coordinator:
                 self.runner.factory(
                     self.cfg.driver_dir, "stop", job.job_dir or "",
                     timeout=self.cfg.api_timeout)
-            except (FactoryError, TransientError) as e:
-                self.log(f"job {job.submission_key}: stop failed ({e}); retry next tick")
+            except TransientError as e:
+                self.log(f"job {job.submission_key}: stop unreachable ({e}); retry next tick")
                 continue
+            except FactoryError as e:
+                # The verb ran and reported unconfirmed/failed — that is
+                # exactly what STOPPING exists to keep reconciling.
+                self.log(f"job {job.submission_key}: stop unconfirmed ({e})")
             self.db.transition(
-                job, State.FAILED,
-                fail_reason=f"deadline exceeded ({job.deadline_at})")
+                job, State.STOPPING,
+                stop_requested_at=iso(utcnow()),
+                fail_reason=f"deadline exceeded ({job.deadline_at}); stop confirmation pending")
             self.queue_comment(
                 job.id,
-                f"factory: stopped — deadline {job.deadline_at[:16]}Z exceeded. "
-                "Manual inspection needed before any new attempt.")
-            self._release_lease(job)
-            self.log(f"job {job.submission_key}: deadline exceeded, stopped")
+                f"factory: deadline {job.deadline_at[:16]}Z exceeded — stop "
+                "requested; awaiting terminal confirmation. The lease stays "
+                "held; manual inspection needed before any new attempt.")
+            self._lease(job)
+            self.log(f"job {job.submission_key}: deadline exceeded, stop requested")
 
     # -------------------------------------------------------------- review --
     def review_prs(self) -> None:
@@ -829,9 +886,9 @@ class Coordinator:
         except FactoryError as e:
             self.log(f"job {job.submission_key}: done deferred ({e})")
             return
-        self.db.transition(job, State.MERGED)
+        self.db.transition(job, State.MERGED if state == "MERGED" else State.CLOSED)
         self.queue_comment(
-            job.id, f"factory: {'merged' if state == 'MERGED' else 'closed'} — {job.pr_url}")
+            job.id, f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}")
         self._release_lease(job)
         self.log(f"job {job.submission_key}: PR {state}, swept")
 

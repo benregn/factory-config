@@ -116,7 +116,9 @@ Two rules that prevent every historical mistake:
   45). The operator watches the clock — there is no watchdog. An overlong
   run is stopped deliberately:
   `devenv --profile factory shell factory stop <job>` (async force-stop,
-  then reconciles; the receipt stays for inspection).
+  then reconciles; the receipt stays for inspection). Stop exits nonzero
+  until the run is positively terminal — a stop request is not a stop
+  confirmation, and exit 2 means "unconfirmed, keep reconciling".
 - **Disconnect/reconnect check** (once per VM setup, or on suspicion): exit
   the session mid-run, SSH back, `factory status` must show the *same* run id
   still progressing, and `pgrep -af 'postgres|process-compose'` must still
@@ -143,10 +145,15 @@ swept, its orphaned `devenv-state/<checkout>` is safe to `rm -rf` (check with
 
 `factory done <job>` verifies the run is terminal and the delivered PR is
 authoritatively `MERGED` or `CLOSED` — it **fails closed**: expired App token,
-any `gh` error, or an unreadable PR state aborts with nothing deleted, and an
-open PR is never swept (`--force` only bypasses the non-terminal-run and
-dirty-checkout gates). On success it archives receipt + meta + `zeroshot
-logs` + PR JSON to `~/.local/state/factory/archive/`, deletes the delivered
+any `gh` error, an unreadable PR state, or a linked PR whose head is not this
+attempt's feature branch (a previous attempt's delivery must never authorize
+this sweep) all abort with nothing deleted; an open PR is never swept
+(`--force` only bypasses the non-terminal-run and dirty-checkout gates, and
+the dirtiness check counts untracked files too). On success it archives
+receipt + meta + `zeroshot
+logs` + PR JSON to `~/.local/state/factory/archive/` (a failed archive also
+aborts the sweep — evidence is never deleted past a failed backup), deletes
+the delivered
 `zeroshot/v2-…` branch, removes the checkout and receipt (releasing the job
 GC root). Zeroshot run history stays — it's the memory substrate, and
 zeroshot owns its retention. A run that never submitted has no PR to check
