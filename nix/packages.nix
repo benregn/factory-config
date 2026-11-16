@@ -166,13 +166,15 @@ let
   # `gh` replacement for the factory profile: answers instance-wide API calls
   # (meta, graphql) that repo-scoped GitHub proxies cannot serve. The real gh
   # stays in the closure through the @REAL_GH@ reference; every other call is
-  # exec'd through unchanged.
-  ghShim = pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
+  # exec'd through unchanged. Low priority: in envs that also carry a real gh
+  # (e.g. profiles.control over the dev shell), the real gh must win — the
+  # shim only serves proxy-scoped worker environments.
+  ghShim = pkgs.lowPrio (pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
     mkdir -p $out/bin
     substitute ${../bin/gh-repo-proxy-shim} $out/bin/gh \
       --replace-fail "@REAL_GH@" "${pkgs.gh}/bin/gh"
     chmod 755 $out/bin/gh
-  '';
+  '');
 
 in
 {

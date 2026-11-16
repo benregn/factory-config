@@ -1,0 +1,804 @@
+#!/usr/bin/env python3
+"""coordinator.py — durable intake and reconciliation for the software factory.
+
+One long-lived control-side service. It claims factory:ready work, drives the
+worker's audited `factory` verbs over SSH argv (never a shell, never zeroshot,
+never issue text on a command line), persists every transition in SQLite, and
+reconciles job rows to worker truth after restarts.
+
+Scope (devenv-factory-mvp 04): one worker, one job per repository, no agent
+judgment. needs-decision is a comment for the person, not LLM triage.
+
+Worker contracts this file relies on (bin/factory):
+  job name       OWNER-REPO-issue-N-aM       == submission key
+  checkout       $FACTORY_WORK_ROOT/REPO-issue-N-aM
+  receipt dir    $FACTORY_STATE_DIR/jobs/<job name>/
+  receipt states submitting | validated | active | terminal | failed | aborted
+  meta.json      repository, issue.{number,url,title}, attempt, baseSha,
+                 featureBranch, workspace, submissionKey, createdAt,
+                 stopDeadlineMinutesFromSubmit, ...
+  `stage` prints a "PASS staged" block; `run` a "PASS submitted" block;
+  `status` reconciles receipt<->run and never resubmits; `done` is self-gating.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
+GRAPHQL_LINKED_PRS = """\
+query($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) {
+      closedByPullRequestsReferences(first:10, includeClosedPrs:true) {
+        nodes { number url state headRefName }
+      }
+    }
+  }
+}"""
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def parse_iso(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+class State(StrEnum):
+    QUEUED = "queued"
+    CLAIMED = "claimed"
+    PREPARING = "preparing"
+    RUNNING = "running"
+    VERIFIED = "verified"          # graph terminal-success, PR not yet confirmed
+    PUBLISHING = "publishing"      # PR discovered, state not yet read
+    AWAITING_REVIEW = "awaiting-review"
+    MERGED = "merged"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    NEEDS_DECISION = "needs-decision"
+
+
+TERMINAL_STATES = frozenset(
+    {State.MERGED, State.FAILED, State.CANCELLED, State.NEEDS_DECISION}
+)
+
+# Receipt note is "terminal: <terminalResult.status>" — same success/failure
+# split bin/factory's run_terminal_st applies, minus the always-true 'termin'.
+_TERM_OK = re.compile(r"(?i)finish|complet|succeed")
+_TERM_BAD = re.compile(r"(?i)fail|stop|cancel|abort|error")
+
+SCHEMA = """\
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS jobs (
+  id                INTEGER PRIMARY KEY,
+  tracker           TEXT NOT NULL DEFAULT 'github',
+  issue_node_id     TEXT,
+  repo              TEXT NOT NULL,           -- owner/repo
+  issue_number      INTEGER NOT NULL,
+  issue_url         TEXT NOT NULL,
+  content_digest    TEXT,                    -- sha256(title+body) at freeze
+  attempt           INTEGER NOT NULL,
+  submission_key    TEXT NOT NULL,
+  state             TEXT NOT NULL,
+  run_id            TEXT,
+  workspace         TEXT,
+  branch            TEXT,
+  base_sha          TEXT,
+  job_dir           TEXT,
+  pr_url            TEXT,
+  pr_number         INTEGER,
+  status_comment_id INTEGER,
+  fail_reason       TEXT,
+  deadline_at       TEXT,
+  retry_count       INTEGER NOT NULL DEFAULT 0,
+  successor_of      INTEGER,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  UNIQUE (repo, issue_number, attempt)
+);
+CREATE TABLE IF NOT EXISTS repo_leases (
+  repo       TEXT PRIMARY KEY,
+  job_id     INTEGER NOT NULL REFERENCES jobs(id),
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+  id           INTEGER PRIMARY KEY,
+  job_id       INTEGER NOT NULL REFERENCES jobs(id),
+  comment_body TEXT NOT NULL,
+  posted_at    TEXT,
+  attempts     INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+@dataclass
+class Config:
+    """Everything the coordinator needs; tests inject stub bin paths."""
+    db_path: Path
+    worker: str                       # ssh target, e.g. factory-runner
+    driver_dir: str                   # remote factory-profile driver checkout
+    work_root: str = "~/factory-work"
+    worker_state: str = "~/.local/state/factory"
+    allowed_repo: str = ""
+    gh_bin: str = "gh"
+    ssh_bin: str = "ssh"
+    mint_bin: str = "contrib/mint-app-token.sh"
+    app_id: str = ""
+    installation_id: str = ""
+    app_key: str = ""
+    gh_token: str = ""                # preseeded control token (proxy/dev mode)
+    deadline_minutes: int = 45
+    lease_minutes: int = 360
+    tick_seconds: int = 30
+    ssh_timeout: int = 300
+    api_timeout: int = 60
+
+    @classmethod
+    def from_env(cls) -> Config:
+        env = os.environ
+        return cls(
+            db_path=Path(env.get(
+                "FACTORY_CONTROL_DB",
+                f"{env.get('FACTORY_CONTROL_STATE', str(Path.home() / '.local/state/factory-control'))}/coordinator.db")),
+            worker=env.get("FACTORY_CONTROL_WORKER", "factory-runner"),
+            driver_dir=env.get("FACTORY_CONTROL_DRIVER", "~/factory-work/_driver"),
+            work_root=env.get("FACTORY_CONTROL_WORK_ROOT", "~/factory-work"),
+            worker_state=env.get("FACTORY_CONTROL_WORKER_STATE", "~/.local/state/factory"),
+            allowed_repo=env.get("FACTORY_ALLOWED_REPO", ""),
+            gh_bin=env.get("FACTORY_CONTROL_GH_BIN", "gh"),
+            ssh_bin=env.get("FACTORY_CONTROL_SSH_BIN", "ssh"),
+            mint_bin=env.get("FACTORY_CONTROL_MINT_BIN", "contrib/mint-app-token.sh"),
+            app_id=env.get("FACTORY_APP_ID", ""),
+            installation_id=env.get("FACTORY_APP_INSTALLATION_ID", ""),
+            app_key=env.get("FACTORY_APP_KEY", ""),
+            gh_token=env.get("FACTORY_CONTROL_GH_TOKEN", ""),
+            deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "45")),
+            lease_minutes=int(env.get("FACTORY_CONTROL_LEASE_MINUTES", "360")),
+            tick_seconds=int(env.get("FACTORY_CONTROL_TICK_SECONDS", "30")),
+        )
+
+
+@dataclass
+class Job:
+    id: int
+    repo: str
+    issue_number: int
+    issue_url: str
+    state: State
+    attempt: int
+    submission_key: str
+    issue_node_id: str | None = None
+    content_digest: str | None = None
+    run_id: str | None = None
+    workspace: str | None = None
+    branch: str | None = None
+    base_sha: str | None = None
+    job_dir: str | None = None
+    pr_url: str | None = None
+    pr_number: int | None = None
+    status_comment_id: int | None = None
+    fail_reason: str | None = None
+    deadline_at: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, r: sqlite3.Row) -> Job:
+        return cls(
+            id=r["id"], repo=r["repo"], issue_number=r["issue_number"],
+            issue_url=r["issue_url"], state=State(r["state"]),
+            attempt=r["attempt"], submission_key=r["submission_key"],
+            issue_node_id=r["issue_node_id"], content_digest=r["content_digest"],
+            run_id=r["run_id"], workspace=r["workspace"], branch=r["branch"],
+            base_sha=r["base_sha"], job_dir=r["job_dir"], pr_url=r["pr_url"],
+            pr_number=r["pr_number"], status_comment_id=r["status_comment_id"],
+            fail_reason=r["fail_reason"], deadline_at=r["deadline_at"],
+            created_at=r["created_at"], updated_at=r["updated_at"],
+        )
+
+
+class FactoryError(Exception):
+    """A worker verb or credential step failed; the job takes the failure."""
+
+
+class TransientError(Exception):
+    """Reconcile/observe path failed; retry next tick, job state unchanged."""
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+
+    def get(self, job_id: int) -> Job:
+        return Job.from_row(self.conn.execute(
+            "SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+
+    def jobs_in(self, *states: State) -> list[Job]:
+        marks = ",".join("?" * len(states))
+        rows = self.conn.execute(
+            f"SELECT * FROM jobs WHERE state IN ({marks}) ORDER BY id",
+            [str(s) for s in states],
+        ).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def update(self, job: Job, **fields: Any) -> None:
+        if "state" in fields:
+            fields["state"] = str(fields["state"])
+        fields["updated_at"] = iso(utcnow())
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        self.conn.execute(
+            f"UPDATE jobs SET {cols} WHERE id = ?",
+            [*fields.values(), job.id],
+        )
+        self.conn.commit()
+        for k, v in fields.items():
+            if k == "state":
+                v = State(v)
+            setattr(job, k, v)
+
+    def transition(self, job: Job, state: State, **fields: Any) -> None:
+        self.update(job, state=state, **fields)
+
+
+class Runner:
+    """Subprocess boundary. Every worker effect is one ssh argv call carrying a
+    single fully-quoted remote command string; tokens travel only on stdin or
+    in a child-only GH_TOKEN env."""
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self._control_token: tuple[str, float] | None = (
+            (cfg.gh_token, time.time() + 3000) if cfg.gh_token else None)
+
+    @staticmethod
+    def _q(*tokens: str) -> str:
+        return " ".join(shlex.quote(t) for t in tokens)
+
+    @staticmethod
+    def _rp(path: str) -> str:
+        """Remote path token: a quoted '~/...' would never tilde-expand on the
+        remote shell, so ~/x travels as "$HOME"/x instead."""
+        if path.startswith("~/"):
+            return '"$HOME"' + shlex.quote(path[1:])
+        if path == "~":
+            return '"$HOME"'
+        return shlex.quote(path)
+
+    def _ssh_remote(self, remote: str, stdin: str | None = None,
+                    timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [self.cfg.ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+             self.cfg.worker, remote],
+            input=stdin, capture_output=True, text=True,
+            timeout=timeout or self.cfg.ssh_timeout,
+        )
+
+    def ssh(self, remote: str, stdin: str | None = None,
+            timeout: int | None = None) -> str:
+        """ssh or raise TransientError (transport) / FactoryError (remote verb)."""
+        try:
+            p = self._ssh_remote(remote, stdin, timeout)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise TransientError(f"ssh transport: {e}") from e
+        if p.returncode != 0:
+            raise FactoryError(f"remote exited {p.returncode}: {p.stderr.strip()[:400]}")
+        return p.stdout
+
+    def factory(self, cwd: str, verb: str, *args: str,
+                timeout: int | None = None) -> str:
+        remote = (
+            f"cd {self._rp(cwd)} && exec devenv --profile factory shell"
+            f" factory {verb} " + " ".join(self._arg(a) for a in args)
+        )
+        return self.ssh(remote, timeout=timeout)
+
+    @staticmethod
+    def _arg(token: str) -> str:
+        """Verb arg rendering: path-looking tokens become remote paths
+        (~/x -> "$HOME"/x so the remote shell expands it); everything else is
+        plain quoted data. Without this a quoted '~/...' reaches `factory`
+        as a literal tilde."""
+        if token.startswith("~/") or token == "~":
+            return Runner._rp(token)
+        return shlex.quote(token)
+
+    def cat(self, *paths: str) -> str:
+        return self.ssh(" ".join(["cat", *(self._rp(p) for p in paths)]))
+
+    def install_token(self, token: str) -> None:
+        self.ssh(
+            " ".join(["install", "-m", "0600", "/dev/stdin",
+                      self._rp(f"{self.cfg.worker_state}/secrets/github-token")]),
+            stdin=token + "\n",
+        )
+
+    def mint(self) -> str:
+        """Mint a repo-scoped installation token via contrib/mint-app-token.sh.
+        The App private key never leaves control; the token rides argv only as
+        the script's stdout."""
+        try:
+            p = subprocess.run(
+                [self.cfg.mint_bin, "--app-id", self.cfg.app_id,
+                 "--installation-id", self.cfg.installation_id,
+                 "--key", self.cfg.app_key,
+                 "--repos", self.cfg.allowed_repo],
+                capture_output=True, text=True, timeout=self.cfg.api_timeout,
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise TransientError(f"mint: {e}") from e
+        if p.returncode != 0 or not p.stdout.strip():
+            raise FactoryError(f"mint failed: {p.stderr.strip()[:300]}")
+        return p.stdout.strip()
+
+    def control_token(self) -> str:
+        """Lazily minted installation token for control's own gh calls;
+        held in process memory only."""
+        if self._control_token is None or time.time() > self._control_token[1] - 300:
+            token = self.mint()
+            self._control_token = (token, time.time() + 3300)
+        return self._control_token[0]
+
+    def gh(self, *args: str, timeout: int | None = None) -> str:
+        env_overrides = {"GH_TOKEN": self.control_token()}
+        try:
+            p = subprocess.run(
+                [self.cfg.gh_bin, *args],
+                capture_output=True, text=True,
+                timeout=timeout or self.cfg.api_timeout,
+                env={**os.environ, **env_overrides},
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise TransientError(f"gh: {e}") from e
+        if p.returncode != 0:
+            raise TransientError(f"gh {args[0]}: {p.stderr.strip()[:300]}")
+        return p.stdout
+
+
+def parse_issue_url(url: str) -> tuple[str, str, int]:
+    m = ISSUE_URL_RE.match(url.strip())
+    if not m:
+        raise ValueError(f"unsupported issue URL (want https://github.com/OWNER/REPO/issues/N): {url}")
+    return m.group(1), m.group(2), int(m.group(3))
+
+
+class Coordinator:
+    def __init__(self, cfg: Config, log=print) -> None:
+        self.cfg = cfg
+        self.db = Database(cfg.db_path)
+        self.runner = Runner(cfg)
+        self.log = log
+
+    # ------------------------------------------------------------- intake --
+    def enqueue(self, issue_url: str, attempt: int | None = None) -> Job:
+        owner, repo_name, number = parse_issue_url(issue_url)
+        repo = f"{owner}/{repo_name}"
+        if self.cfg.allowed_repo and repo != self.cfg.allowed_repo:
+            raise ValueError(f"repo {repo} not allowlisted ({self.cfg.allowed_repo})")
+        raw = self.runner.gh(
+            "issue", "view", issue_url, "--json", "id,title,body")
+        info = json.loads(raw)
+        digest = hashlib.sha256(
+            f"{info.get('title', '')}\n{info.get('body') or ''}".encode()
+        ).hexdigest()
+        if attempt is None:
+            row = self.db.conn.execute(
+                "SELECT COALESCE(MAX(attempt), 0) + 1 AS a FROM jobs WHERE repo = ? AND issue_number = ?",
+                (repo, number)).fetchone()
+            attempt = row["a"]
+        job_name = f"{owner}-{repo_name}-issue-{number}-a{attempt}"
+        workspace = f"{self.cfg.work_root}/{repo_name}-issue-{number}-a{attempt}"
+        job_dir = f"{self.cfg.worker_state}/jobs/{job_name}"
+        branch = f"factory/issue-{number}-a{attempt}"
+        now = iso(utcnow())
+        cur = self.db.conn.execute(
+            """INSERT INTO jobs (issue_node_id, repo, issue_number, issue_url,
+               content_digest, attempt, submission_key, state, workspace,
+               branch, job_dir, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (info.get("id"), repo, number, issue_url, digest, attempt,
+             job_name, str(State.QUEUED), workspace, branch, job_dir, now, now),
+        )
+        self.db.conn.commit()
+        self.queue_comment(
+            cur.lastrowid,
+            f"factory: queued — attempt {attempt} · key `{job_name}`")
+        return self.db.jobs_in(State.QUEUED)[-1]
+
+    # --------------------------------------------------------------- tick --
+    def tick(self) -> None:
+        self.release_expired_leases()
+        self.claim_queued()
+        self.advance()
+        self.reconcile()
+        self.enforce_deadlines()
+        self.review_prs()
+        self.flush_outbox()
+
+    def loop(self) -> None:
+        self.log(f"coordinator: tick every {self.cfg.tick_seconds}s, db {self.cfg.db_path}")
+        while True:
+            try:
+                self.tick()
+            except Exception as e:  # top-level guard: a tick bug must not kill the service
+                self.log(f"tick error: {e}")
+            time.sleep(self.cfg.tick_seconds)
+
+    # -------------------------------------------------------------- lease --
+    def release_expired_leases(self) -> None:
+        self.db.conn.execute(
+            "DELETE FROM repo_leases WHERE expires_at < ?", (iso(utcnow()),))
+        self.db.conn.commit()
+
+    def _lease(self, job: Job) -> None:
+        expires = iso(utcnow() + timedelta(minutes=self.cfg.lease_minutes))
+        self.db.conn.execute(
+            "INSERT OR REPLACE INTO repo_leases (repo, job_id, expires_at) VALUES (?,?,?)",
+            (job.repo, job.id, expires))
+        self.db.conn.commit()
+
+    def _release_lease(self, job: Job) -> None:
+        self.db.conn.execute(
+            "DELETE FROM repo_leases WHERE repo = ? AND job_id = ?",
+            (job.repo, job.id))
+        self.db.conn.commit()
+
+    # --------------------------------------------------------------- claim --
+    def claim_queued(self) -> None:
+        for job in self.db.jobs_in(State.QUEUED):
+            held = self.db.conn.execute(
+                "SELECT job_id FROM repo_leases WHERE repo = ?", (job.repo,)
+            ).fetchone()
+            if held:
+                continue
+            self._lease(job)
+            self.db.transition(job, State.CLAIMED)
+            self.log(f"job {job.submission_key}: claimed (repo lease held)")
+
+    # ------------------------------------------------------------- advance --
+    def advance(self) -> None:
+        for job in self.db.jobs_in(State.CLAIMED, State.PREPARING):
+            try:
+                self._advance_one(job)
+            except TransientError as e:
+                self.log(f"job {job.submission_key}: transient ({e}); retry next tick")
+            except (FactoryError, ValueError, KeyError, json.JSONDecodeError) as e:
+                self.db.transition(job, State.FAILED, fail_reason=f"advance: {e}")
+                self.queue_comment(
+                    job.id, f"factory: failed during preparation — {e}")
+                self._release_lease(job)
+                self.log(f"job {job.submission_key}: FAILED in advance: {e}")
+
+    def _advance_one(self, job: Job) -> None:
+        if job.state == State.CLAIMED:
+            if self.cfg.app_id:  # App mode: control mints and pushes the token
+                token = self.runner.mint()
+                self.runner.install_token(token)
+                self.log(f"job {job.submission_key}: token pushed")
+            self.runner.factory(
+                self.cfg.driver_dir, "stage", job.issue_url,
+                "--attempt", str(job.attempt),
+                timeout=self.cfg.ssh_timeout)
+            self._lease(job)
+            # stage is rerunnable; reaching PREPARING means it completed once.
+            self.db.transition(job, State.PREPARING)
+            self.log(f"job {job.submission_key}: staged at {job.workspace}")
+        # PREPARING -> submit. `run` writes its receipt BEFORE contacting
+        # zeroshot, so the rule is: invoke `run` only while the receipt is
+        # provably absent. After any submit error, re-probe instead of
+        # resubmitting — a receipt that exists (even 'submitting') means the
+        # run verb already ran and reconcile owns it from RUNNING.
+        if self._receipt_exists(job):
+            receipt = self._read_receipt(job)
+        else:
+            try:
+                self.runner.factory(
+                    job.workspace or "", "run", job.issue_url,
+                    "--attempt", str(job.attempt),
+                    timeout=self.cfg.ssh_timeout)
+            except (TransientError, FactoryError):
+                if not self._receipt_exists(job):
+                    raise  # genuinely never started; PREPARING retries submit
+            receipt = self._read_receipt(job)
+        run_id = receipt.get("runId") or None
+        meta = self._read_meta(job)
+        deadline = iso(
+            (parse_iso(meta.get("createdAt")) or utcnow())
+            + timedelta(minutes=int(meta.get("stopDeadlineMinutesFromSubmit",
+                                            self.cfg.deadline_minutes))))
+        self._lease(job)
+        self.db.transition(
+            job, State.RUNNING, run_id=run_id,
+            workspace=meta.get("workspace", job.workspace),
+            branch=meta.get("featureBranch", job.branch),
+            base_sha=meta.get("baseSha"),
+            deadline_at=deadline)
+        self.queue_comment(
+            job.id,
+            f"factory: running — attempt {job.attempt} · run {run_id or 'reconciling'} "
+            f"· deadline {deadline[:16]}Z")
+        self.log(f"job {job.submission_key}: submitted, run {run_id or '(submitting)'}")
+
+    def _receipt_exists(self, job: Job) -> bool:
+        """Remote probe: True if the job's receipt.json exists on the worker.
+        Transport trouble raises TransientError — callers then change nothing."""
+        p = self.runner._ssh_remote(
+            f"test -f {Runner._rp(job.job_dir + '/receipt.json')}")
+        if p.returncode == 0:
+            return True
+        if p.returncode == 1:
+            return False
+        raise TransientError(f"receipt probe: {p.stderr.strip()[:200]}")
+
+    def _read_meta(self, job: Job) -> dict[str, Any]:
+        try:
+            return json.loads(self.runner.cat(f"{job.job_dir}/meta.json"))
+        except (FactoryError, TransientError, json.JSONDecodeError):
+            return {}
+
+    def _read_receipt(self, job: Job) -> dict[str, Any]:
+        try:
+            return json.loads(self.runner.cat(f"{job.job_dir}/receipt.json"))
+        except (FactoryError, TransientError, json.JSONDecodeError) as e:
+            raise TransientError(f"receipt unreadable: {e}") from e
+
+    # ----------------------------------------------------------- reconcile --
+    def reconcile(self) -> None:
+        for job in self.db.jobs_in(State.RUNNING, State.VERIFIED, State.PUBLISHING):
+            try:
+                self._reconcile_one(job)
+            except TransientError as e:
+                self.log(f"job {job.submission_key}: reconcile deferred ({e})")
+
+    def _reconcile_one(self, job: Job) -> None:
+        # `status` reconciles receipt<->run on the worker (submission-key lookup,
+        # active-marker clearing). It never resubmits, so calling it is always safe.
+        if job.job_dir:
+            try:
+                self.runner.factory(
+                    self.cfg.driver_dir, "status", job.job_dir,
+                    timeout=self.cfg.api_timeout + 60)
+            except FactoryError as e:
+                self.log(f"job {job.submission_key}: status note: {e}")
+        receipt = self._read_receipt(job)
+        state, note = receipt.get("state", ""), receipt.get("note", "") or ""
+        run_id = receipt.get("runId") or job.run_id
+        if run_id and run_id != job.run_id:
+            self.db.update(job, run_id=run_id)
+
+        if state == "submitting":
+            # Submission outcome unknown: reconcile by key only. Never resubmit.
+            self.log(f"job {job.submission_key}: receipt 'submitting' — waiting on key reconciliation")
+            return
+        if state == "aborted":
+            self.db.transition(job, State.CANCELLED, fail_reason=note or "aborted by operator")
+            self._release_lease(job)
+            return
+        if state == "failed" or (state == "terminal" and _TERM_BAD.search(note)):
+            self.db.transition(job, State.FAILED, fail_reason=note or "run failed")
+            self.queue_comment(job.id, f"factory: run failed — {note or 'see job receipt'}")
+            self._release_lease(job)
+            return
+        if state == "terminal":
+            # Graph terminal-success. A successful graph is not a PR.
+            self.db.transition(job, State.VERIFIED)
+            self._discover_pr(job)
+            return
+        # active/validated: still live. Refresh the lease each pass.
+        self._lease(job)
+
+    def _discover_pr(self, job: Job) -> None:
+        """Issue -> linked PR via GitHub's closing-references graph (same path
+        `factory done` trusts), using control's in-memory token."""
+        owner, name = job.repo.split("/", 1)
+        try:
+            out = self.runner.gh(
+                "api", "graphql", "-f", f"query={GRAPHQL_LINKED_PRS}",
+                "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"number={job.issue_number}")
+            nodes = (json.loads(out)
+                     ["data"]["repository"]["issue"]
+                     ["closedByPullRequestsReferences"]["nodes"])
+        except (TransientError, json.JSONDecodeError, KeyError, TypeError) as e:
+            self.log(f"job {job.submission_key}: PR discovery deferred ({e})")
+            return
+        if not nodes:
+            self.log(f"job {job.submission_key}: verified but no linked PR yet")
+            return
+        node = nodes[0]
+        self.db.transition(
+            job, State.PUBLISHING, pr_url=node["url"], pr_number=node["number"])
+        self.log(f"job {job.submission_key}: delivered {node['url']}")
+
+    # ------------------------------------------------------------ deadline --
+    def enforce_deadlines(self) -> None:
+        # Deadline measures the live run only: VERIFIED/PUBLISHING rows are
+        # already terminal — there is nothing left to stop.
+        for job in self.db.jobs_in(State.RUNNING):
+            deadline = parse_iso(job.deadline_at)
+            if not deadline or utcnow() < deadline:
+                continue
+            try:
+                self.runner.factory(
+                    self.cfg.driver_dir, "stop", job.job_dir or "",
+                    timeout=self.cfg.api_timeout)
+            except (FactoryError, TransientError) as e:
+                self.log(f"job {job.submission_key}: stop failed ({e}); retry next tick")
+                continue
+            self.db.transition(
+                job, State.FAILED,
+                fail_reason=f"deadline exceeded ({job.deadline_at})")
+            self.queue_comment(
+                job.id,
+                f"factory: stopped — deadline {job.deadline_at[:16]}Z exceeded. "
+                "Manual inspection needed before any new attempt.")
+            self._release_lease(job)
+            self.log(f"job {job.submission_key}: deadline exceeded, stopped")
+
+    # -------------------------------------------------------------- review --
+    def review_prs(self) -> None:
+        for job in self.db.jobs_in(State.PUBLISHING, State.AWAITING_REVIEW):
+            try:
+                self._review_one(job)
+            except TransientError as e:
+                self.log(f"job {job.submission_key}: pr check deferred ({e})")
+
+    def _review_one(self, job: Job) -> None:
+        if not job.pr_number:
+            return
+        out = self.runner.gh(
+            "pr", "view", str(job.pr_number), "--repo", job.repo,
+            "--json", "state")
+        state = (json.loads(out).get("state") or "").upper()
+        if state == "OPEN":
+            if job.state != State.AWAITING_REVIEW:
+                self.db.transition(job, State.AWAITING_REVIEW)
+                self.queue_comment(
+                    job.id,
+                    f"factory: awaiting review — {job.pr_url}")
+            self._lease(job)
+            return
+        if state not in ("MERGED", "CLOSED"):
+            raise TransientError(f"unrecognized pr state {state!r}")
+        # Self-gating: `done` re-verifies everything before sweeping.
+        try:
+            self.runner.factory(
+                self.cfg.driver_dir, "done", job.job_dir or "",
+                timeout=self.cfg.ssh_timeout)
+        except FactoryError as e:
+            self.log(f"job {job.submission_key}: done deferred ({e})")
+            return
+        self.db.transition(job, State.MERGED)
+        self.queue_comment(
+            job.id, f"factory: {'merged' if state == 'MERGED' else 'closed'} — {job.pr_url}")
+        self._release_lease(job)
+        self.log(f"job {job.submission_key}: PR {state}, swept")
+
+    # -------------------------------------------------------------- outbox --
+    def queue_comment(self, job_id: int, body: str) -> None:
+        self.db.conn.execute(
+            "INSERT INTO outbox (job_id, comment_body) VALUES (?,?)",
+            (job_id, body))
+        self.db.conn.commit()
+
+    def flush_outbox(self) -> None:
+        # One updatable comment per job: pending rows collapse to the LATEST
+        # body, posted once against the stored comment id. Replays and multiple
+        # transitions in one tick can therefore never duplicate comments.
+        rows = self.db.conn.execute(
+            "SELECT job_id, MAX(id) AS oid FROM outbox WHERE posted_at IS NULL"
+            " GROUP BY job_id ORDER BY oid").fetchall()
+        for row in rows:
+            job = self.db.get(row["job_id"])  # fresh: comment id may have been set this pass
+            body = self.db.conn.execute(
+                "SELECT comment_body FROM outbox WHERE id = ?",
+                (row["oid"],)).fetchone()["comment_body"]
+            try:
+                self._post_comment(job, body)
+            except (TransientError, FactoryError) as e:
+                self.db.conn.execute(
+                    "UPDATE outbox SET attempts = attempts + 1"
+                    " WHERE job_id = ? AND posted_at IS NULL", (job.id,))
+                self.db.conn.commit()
+                self.log(f"comment for job {job.submission_key} deferred ({e})")
+                continue
+            self.db.conn.execute(
+                "UPDATE outbox SET posted_at = ? WHERE job_id = ? AND posted_at IS NULL",
+                (iso(utcnow()), job.id))
+            self.db.conn.commit()
+
+    def _post_comment(self, job: Job, body: str) -> None:
+        """Upsert the job's single status comment: PATCH by stored comment id,
+        POST exactly once. Caller marks the outbox rows posted."""
+        if job.status_comment_id:
+            self.runner.gh(
+                "api", "-X", "PATCH",
+                f"repos/{job.repo}/issues/comments/{job.status_comment_id}",
+                "-f", f"body={body}")
+        else:
+            out = self.runner.gh(
+                "api", "-X", "POST",
+                f"repos/{job.repo}/issues/{job.issue_number}/comments",
+                "-f", f"body={body}")
+            self.db.update(job, status_comment_id=json.loads(out)["id"])
+
+    # -------------------------------------------------------------- report --
+    def list_jobs(self) -> str:
+        rows = self.db.conn.execute(
+            "SELECT submission_key, state, run_id, pr_number, updated_at, fail_reason"
+            " FROM jobs ORDER BY id").fetchall()
+        if not rows:
+            return "no jobs"
+        lines = []
+        for r in rows:
+            extra = f" pr#{r['pr_number']}" if r["pr_number"] else ""
+            fail = f" ({r['fail_reason'][:60]})" if r["fail_reason"] else ""
+            lines.append(f"{r['submission_key']:<44} {r['state']:<16} "
+                         f"{r['run_id'] or '-':<10}{extra} {r['updated_at']}{fail}")
+        return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="coordinator")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="create the state dir and schema")
+    enq = sub.add_parser("enqueue", help="freeze an issue into a queued job (manual intake)")
+    enq.add_argument("issue_url")
+    enq.add_argument("--attempt", type=int, default=None)
+    sub.add_parser("tick", help="one reconciliation+advance pass")
+    sub.add_parser("loop", help="tick forever")
+    sub.add_parser("list", help="print job table")
+    sub.add_parser("flush", help="post pending outbox comments")
+    args = ap.parse_args(argv)
+
+    cfg = Config.from_env()
+    if args.cmd == "init":
+        Database(cfg.db_path)
+        print(f"initialized {cfg.db_path}")
+        return 0
+
+    coord = Coordinator(cfg)
+    try:
+        if args.cmd == "enqueue":
+            job = coord.enqueue(args.issue_url, attempt=args.attempt)
+            print(f"queued {job.submission_key} ({job.issue_url})")
+        elif args.cmd == "tick":
+            coord.tick()
+        elif args.cmd == "loop":
+            coord.loop()
+        elif args.cmd == "list":
+            print(coord.list_jobs())
+        elif args.cmd == "flush":
+            coord.flush_outbox()
+    except (FactoryError, TransientError, ValueError) as e:
+        print(f"coordinator: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

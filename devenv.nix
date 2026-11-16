@@ -8,11 +8,17 @@ let
   factory = import ./nix/packages.nix { inherit pkgs lib; };
 in
 {
+  # The control VM clones this repo and runs the coordinator inside
+  # `devenv --profile control shell` — the same pinned-environment mechanism
+  # the worker uses for `profiles.factory`.
+  imports = [ ./profiles/control/devenv.nix ];
+
   packages = [
     factory.zeroshot
     factory.pi
     factory.tools
 
+    pkgs.python314
     pkgs.git
     factory.ghShim
     pkgs.jq
