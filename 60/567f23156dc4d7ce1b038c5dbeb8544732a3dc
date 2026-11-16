@@ -1,0 +1,23 @@
+docs/coordinator.md
+  s_821ed625ac8b4a::t_e76ac7c79ecf7a 131
+coordinator/coordinator.py
+  s_821ed625ac8b4a::t_97a52a7479738a 225-226
+  s_821ed625ac8b4a::t_02a48a70b74b6a 406-407
+  s_821ed625ac8b4a::t_f0abb48ab2faa9 162-165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60567f23156dc4d7ce1b038c5dbeb8544732a3dc",
+  "prompts": {},
+  "sessions": {
+    "s_821ed625ac8b4a": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "rune-baseball",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
