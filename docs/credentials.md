@@ -52,13 +52,20 @@ contrib/mint-app-token.sh \
 chmod 600 ~/.local/state/factory/secrets/github-token
 ```
 
-Plan the job inside token validity: record a stop deadline of **at most 45
-minutes** for a fresh one-hour token (`FACTORY_DEADLINE_MINUTES`). If the run
-outlives it, mint a fresh token into the same file — `factory status`
-re-syncs the `github` connection from the file on each check, and a resume
-re-resolves credentials — so refresh-then-reconcile/recover, don't resubmit.
-Git transport re-reads the file per push via `!factory-git-credential`, but
-the `gh` API token the delivery holds is the value synced at submit.
+`--role` selects the permission set requested on the scoped token —
+`worker` (default) carries everything git transport and Zeroshot delivery
+need including `issues:write` (the post-PR comment POST 403s under read and
+fails delivery *after* the PR exists); `control` is the narrower set the
+coordinator's own `gh` calls use. Unlisted permissions stay `none` — the
+App's own grant cannot widen an explicit request.
+
+Runs may outlive the one-hour token: refresh the file in place — git
+transport re-reads it per push via `!factory-git-credential`, and `factory
+status` re-syncs the `github` connection from the file on each check.
+Under the coordinator this is automatic (mid-run re-push every ~40 min);
+by hand, mint into the same path — refresh, don't resubmit. The stop
+deadline (`FACTORY_CONTROL_DEADLINE_MINUTES`, default 240) is a runaway
+guard, no longer bounded by token validity.
 
 ## 3. Verify identity
 

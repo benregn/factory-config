@@ -356,16 +356,18 @@ class Runner:
             stdin=token + "\n",
         )
 
-    def mint(self) -> str:
+    def mint(self, role: str = "worker") -> str:
         """Mint a repo-scoped installation token via contrib/mint-app-token.sh.
         The App private key never leaves control; the token rides argv only as
-        the script's stdout."""
+        the script's stdout. `worker` tokens carry the delivery permission set;
+        `control` tokens are narrower — control's own gh calls only."""
         try:
             p = subprocess.run(
                 [self.cfg.mint_bin, "--app-id", self.cfg.app_id,
                  "--installation-id", self.cfg.installation_id,
                  "--key", self.cfg.app_key,
-                 "--repos", self.cfg.allowed_repo],
+                 "--repos", self.cfg.allowed_repo,
+                 "--role", role],
                 capture_output=True, text=True, timeout=self.cfg.api_timeout,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
@@ -378,7 +380,7 @@ class Runner:
         """Lazily minted installation token for control's own gh calls;
         held in process memory only."""
         if self._control_token is None or time.time() > self._control_token[1] - 300:
-            token = self.mint()
+            token = self.mint("control")
             self._control_token = (token, time.time() + 3300)
         return self._control_token[0]
 

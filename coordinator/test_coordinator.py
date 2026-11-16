@@ -8,7 +8,9 @@ record every invocation argv for assertions.
 """
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -376,6 +378,45 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.tick()  # RUNNING but token is fresh: no re-mint, no re-push
         self.assertEqual(len(self.mint_log.read_text().splitlines()), 1)
         self.assertEqual(len(self.ssh_calls("/dev/stdin")), 1)
+
+    def test_mint_request_body_role_scoped_permissions(self):
+        """The emitted installation-token request must carry the permissions
+        each role's callers actually use — a scoped token cannot be widened
+        by the App grant, and issues:read would 403 both the delivery
+        comment POST and the coordinator's status comments."""
+        script = Path(__file__).parent.parent / "contrib/mint-app-token.sh"
+        if not all(shutil.which(t) for t in ("openssl", "jq")):
+            self.skipTest("openssl/jq not on PATH")
+        key = self.fixtures / "app.private-key.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"],
+                       check=True, capture_output=True)
+        curl_log = self.fixtures / "curl-body.log"
+        curl_dir = Path(self.tmp.name) / "curlbin"
+        curl_dir.mkdir()
+        write_exe(
+            curl_dir / "curl",
+            '#!/usr/bin/env bash\n'
+            'while [ $# -gt 0 ]; do [ "$1" = "-d" ] && printf "%s\\n" "$2"'
+            f' >> "{curl_log}"; shift; done\n'
+            'echo \'{"token":"tok","expires_at":"x"}\'\n')
+        env = {**os.environ,
+               "PATH": f"{curl_dir}:{os.environ['PATH']}"}
+        expected = {
+            "worker": {"contents": "write", "pull_requests": "write",
+                       "issues": "write", "checks": "read", "statuses": "read",
+                       "actions": "read", "administration": "read"},
+            "control": {"issues": "write", "pull_requests": "read"},
+        }
+        for role, want in expected.items():
+            curl_log.write_text("")
+            out = subprocess.run(
+                ["bash", str(script), "--app-id", "1", "--installation-id", "2",
+                 "--key", str(key), "--repos", "o/r", "--role", role],
+                capture_output=True, text=True, env=env)
+            self.assertEqual(out.returncode, 0, f"{role}: {out.stderr}")
+            body = json.loads(curl_log.read_text().strip())
+            self.assertEqual(body["permissions"], want, role)
+            self.assertEqual(body["repositories"], ["r"], role)
 
     def test_failed_receipt_marks_failed(self):
         job = self.enqueue()
