@@ -1,0 +1,23 @@
+bootstrap-vm.sh
+  s_d2874553f8963e::t_4b1d998f303494 324-333
+bootstrap-control.sh
+  s_d2874553f8963e::t_323b08e050648d 199-213,216-217,219
+bin/factory
+  s_d2874553f8963e::t_1721e09bb18820 425-435
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f42ee87fcc20e0cf8981726b0e2983bac90bf201",
+  "prompts": {},
+  "sessions": {
+    "s_d2874553f8963e": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "grand-energy",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson"
+    }
+  }
+}
