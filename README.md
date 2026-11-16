@@ -9,16 +9,22 @@ guide. It contains **no secrets and nothing mutable**.
 factory-config/
   devenv.nix / devenv.yaml / devenv.lock   # development shell for the factory itself
   profiles/factory/devenv.nix              # defines profiles.factory; importing does not activate it
+  profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
+  coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
+  coordinator/test_coordinator.py          # stdlib unittest suite, stub worker/gh
   nix/packages.nix                         # pinned zeroshot 11.1.0, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # doctor / run / status
   bin/factory-git-credential               # git credential helper (plumbing, not a workflow command)
   runtime/pi.json.in                       # worker/acceptance/code/deliver runtime plan template
   resources/                               # audited shared extension + role skills
-  bootstrap-vm.sh                          # thin, rerunnable VM preparation
+  bootstrap-vm.sh                          # thin, rerunnable worker-VM preparation
+  bootstrap-control.sh                     # control-VM preparation (coordinator host)
   contrib/mint-app-token.sh                # mint an App installation token on a trusted machine
   docs/credentials.md                      # GitHub App, token, branch protection runbook
   docs/project-integration.md              # how a project wires in
+  docs/operations.md                       # worker-VM runbook
+  docs/coordinator.md                      # control-VM runbook (service, intake, recovery)
 ```
 
 ## Design invariants

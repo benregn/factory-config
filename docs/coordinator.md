@@ -1,0 +1,171 @@
+# Factory coordinator operations (control VM)
+
+Runbook for the small control VM that owns durable intake and
+reconciliation. It claims `factory:ready` issues, drives the worker VM
+through the audited `factory` verbs over SSH, and keeps one updatable
+status comment per job. The person is still the outer loop: label the
+issue, review the PR, merge by hand. The coordinator never invokes
+`zeroshot` directly and never puts issue text into a command line.
+
+Prereqs: `bootstrap-control.sh` has run once (Nix, devenv, roots,
+factory-config checkout, App key, env file, worker ssh key, linger,
+systemd unit, `profiles.control` prebuild), and the worker VM is
+bootstrapped per `docs/operations.md`.
+
+## Topology
+
+| | control VM (`factory-control`) | worker VM (`factory-runner`) |
+| --- | --- | --- |
+| Runs | `coordinator.py loop` (systemd user service) | `factory` verbs, only when ssh'd |
+| Holds | coordinator DB, App **private key**, env file | minted hourly App tokens, job checkouts |
+| Never holds | job checkouts, run state | the App private key |
+
+## Where things live
+
+| Path | Contents |
+| --- | --- |
+| `~/factory-control/factory-config/` | Control's clone of this repo, pinned rev. |
+| `~/.config/factory-control/env` | Coordinator configuration (`systemd EnvironmentFile`). |
+| `~/.config/factory-control/app.private-key.pem` | GitHub App private key, 0600. |
+| `~/.local/state/factory-control/coordinator.db` | Jobs, repo leases, comment outbox (SQLite WAL). |
+| `~/.local/state/factory-control/secrets/` | 0700 dir; holds the re-clone token if token auth was used. |
+| `~/.ssh/factory-control{,.pub}` | Dedicated worker keypair; `Host` block in `~/.ssh/config`. |
+| `~/.config/systemd/user/factory-coordinator.service` | The unit. |
+
+On the **worker** side (reached only over ssh): `~/factory-work/_driver`
+is the long-lived staging checkout — never a job workspace, never swept.
+Job checkouts `~/factory-work/<REPO>-issue-N-aM` and receipts
+`~/.local/state/factory/jobs/<job>/receipt.json` are the worker's truth;
+the coordinator reads them, never the reverse.
+
+## Service lifecycle
+
+```sh
+systemctl --user start  factory-coordinator.service
+systemctl --user status factory-coordinator.service
+systemctl --user stop   factory-coordinator.service
+journalctl  --user -fu  factory-coordinator.service
+```
+
+The unit runs
+`devenv --profile control shell -- python3 coordinator/coordinator.py loop`
+with `EnvironmentFile=~/.config/factory-control/env` and
+`Restart=always`. Linger (`loginctl show-user "$USER" -p Linger` → `yes`)
+keeps it alive across logout; bootstrap sets it.
+
+Start order matters on first boot: review the env file **before**
+`start` — the service mints and pushes a token on its first job.
+
+## Configuration (`~/.config/factory-control/env`)
+
+Plain `KEY=value`, merge-preserved across bootstrap re-runs. Required:
+
+| Key | Meaning |
+| --- | --- |
+| `FACTORY_ALLOWED_REPO` | `OWNER/REPO` — the only repository the poller and `enqueue` accept. |
+| `FACTORY_CONTROL_WORKER` | ssh alias of the worker VM (see `~/.ssh/config`). |
+| `FACTORY_APP_ID` / `FACTORY_APP_INSTALLATION_ID` | GitHub App identifiers for minting. |
+| `FACTORY_APP_KEY` | Path to the App private key (control-side only). |
+
+Optional overrides (defaults in parentheses):
+
+| Key | Default |
+| --- | --- |
+| `FACTORY_CONTROL_DRIVER` | `~/factory-work/_driver` (worker-side staging checkout) |
+| `FACTORY_CONTROL_WORK_ROOT` | `~/factory-work` |
+| `FACTORY_CONTROL_WORKER_STATE` | `~/.local/state/factory` |
+| `FACTORY_CONTROL_DB` | `$FACTORY_CONTROL_STATE/coordinator.db` |
+| `FACTORY_CONTROL_READY_LABEL` | `factory:ready` |
+| `FACTORY_CONTROL_POLL_SECONDS` | `60` |
+| `FACTORY_CONTROL_TICK_SECONDS` | `30` |
+| `FACTORY_CONTROL_DEADLINE_MINUTES` | `45` — RUNNING jobs past this are `factory stop`ped + escalated |
+| `FACTORY_CONTROL_LEASE_MINUTES` | `360` — one active job per repo; leases expire |
+| `FACTORY_CONTROL_GH_TOKEN` | preseeded control-side token (proxy/dev mode; else minted lazily) |
+| `FACTORY_CONTROL_{GH,SSH,MINT}_BIN` | `gh` / `ssh` / `contrib/mint-app-token.sh` |
+
+After editing the env file: `systemctl --user restart factory-coordinator`.
+
+## Intake
+
+**Label path** — apply `factory:ready` to an open issue in the
+allowlisted repo. The poller (every `POLL_SECONDS`) claims it:
+
+- Body present → queued job (first attempt), one status comment.
+- Empty body → `needs-decision` row + one comment. Fill in the body and
+  it re-queues on the next content change; nothing else retries it.
+- Issue already tracked → skipped. The label creates only the first
+  attempt; retries are always manual.
+
+**Manual path** — inside the control profile:
+
+```sh
+cd ~/factory-control/factory-config
+devenv --profile control shell -- \
+  python3 coordinator/coordinator.py enqueue https://github.com/OWNER/REPO/issues/N
+devenv --profile control shell -- \
+  python3 coordinator/coordinator.py enqueue <url> --attempt 2   # explicit retry
+```
+
+## Operator commands
+
+Run from `~/factory-control/factory-config` inside `devenv --profile
+control shell --` (or without the wrapper if the tools are on PATH):
+
+| Command | Does |
+| --- | --- |
+| `coordinator.py list` | Job table: state, attempt, key, PR. |
+| `coordinator.py tick` | One full reconciliation pass (poll→claim→advance→reconcile→deadlines→review→flush). |
+| `coordinator.py poll` | One intake poll, ignoring the interval. |
+| `coordinator.py flush` | Post pending outbox comments now. |
+| `coordinator.py loop` | Tick forever — what the unit runs. |
+| `coordinator.py init` | Create DB/schema (bootstrap's smoke does this implicitly). |
+
+Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
+'select * from jobs;'` — the `sqlite3` CLI is in the control profile.
+
+## Job states
+
+`queued → claimed → preparing → running → verified → publishing →
+awaiting-review → merged`. Side states: `failed`, `cancelled`, and
+`needs-decision` (intake only — one comment, never retried).
+
+Awaiting-review is terminal for the coordinator: it watches the PR
+(`MERGED`/`CLOSED` → `factory done`; `OPEN` → holds forever). Human
+review feedback never re-enters a finished run — it becomes input to a
+new `--attempt N`, which stages a fresh branch and PR.
+
+## Failure & recovery semantics
+
+| Situation | Behavior |
+| --- | --- |
+| Service restart / `kill -9` | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
+| Lost submit reply (ssh died during `run`) | Job's receipt appears as `submitting` → reconciles by submission key; never a second run. |
+| Deadline exceeded (RUNNING) | `factory stop`, one escalation comment, `failed`. |
+| Worker unreachable | `TransientError` → job stays put, retried next tick. |
+| Token expiry mid-run | Mint+push per submission; control-side `gh` calls mint lazily in-process. |
+| Merged/closed PR | `factory done` (self-gating — open PRs are never swept) → `merged`. |
+| Ineligible labeled issue | one `needs-decision` comment; never retried. |
+
+Every worker effect is one ssh argv carrying a quoted remote command;
+tokens travel only on ssh stdin. No secret reaches the DB, logs,
+comments, or argv.
+
+## Smoke checks
+
+```sh
+# service up, ticking
+journalctl --user -u factory-coordinator.service -n 20   # "coordinator: tick every 30s …"
+
+# ssh path to worker
+ssh -o BatchMode=yes <worker> 'cd ~/factory-work/_driver && \
+  ~/.nix-profile/bin/devenv --profile factory shell factory doctor'
+
+# intake without a label (dry): manual enqueue of a closed issue, then
+devenv --profile control shell -- python3 coordinator/coordinator.py list
+```
+
+## Deliberately absent (phase fence)
+
+No webhooks, no orchestrator/LLM triage, no multi-worker scheduling, no
+auto-merge, no dashboard, no budgets, no VM provisioning. One repo
+lease, one control service, one worker. See spec `04-coordinator.md` §7.
