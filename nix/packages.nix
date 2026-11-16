@@ -169,7 +169,7 @@ let
   # exec'd through unchanged. Low priority: in envs that also carry a real gh
   # (e.g. profiles.control over the dev shell), the real gh must win — the
   # shim only serves proxy-scoped worker environments.
-  ghShim = pkgs.lowPrio (pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
+  ghShim = pkgs.lib.lowPrio (pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
     mkdir -p $out/bin
     substitute ${../bin/gh-repo-proxy-shim} $out/bin/gh \
       --replace-fail "@REAL_GH@" "${pkgs.gh}/bin/gh"

@@ -52,9 +52,11 @@ query($owner:String!, $name:String!, $number:Int!) {
 
 
 def delivery_head_branch(run_id: str) -> str:
-    """Executor delivery-head contract (pinned zeroshot v11 native v2):
+    """Managed delivery head for zeroshot <=15 local runs:
     `zeroshot/v2-` + first 20 hex chars of sha256(run_id). Derived from the
-    run id — the delivery branch, NOT the checkout/feature branch."""
+    run id — the delivery branch, NOT the checkout/feature branch. zeroshot
+    >=16 pushes the checked-out branch instead; those receipts carry
+    meta.deliveryHead (frozen at submit) and callers must prefer it."""
     return "zeroshot/v2-" + hashlib.sha256(run_id.encode()).hexdigest()[:20]
 
 
@@ -114,6 +116,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   run_id            TEXT,
   workspace         TEXT,
   branch            TEXT,
+  delivery_head     TEXT,                    -- meta.deliveryHead at submit;
+                                             -- v2-sha fallback when absent
   base_sha          TEXT,
   job_dir           TEXT,
   pr_url            TEXT,
@@ -219,6 +223,7 @@ class Job:
     run_id: str | None = None
     workspace: str | None = None
     branch: str | None = None
+    delivery_head: str | None = None
     base_sha: str | None = None
     job_dir: str | None = None
     pr_url: str | None = None
@@ -239,6 +244,7 @@ class Job:
             attempt=r["attempt"], submission_key=r["submission_key"],
             issue_node_id=r["issue_node_id"], content_digest=r["content_digest"],
             run_id=r["run_id"], workspace=r["workspace"], branch=r["branch"],
+            delivery_head=r["delivery_head"],
             base_sha=r["base_sha"], job_dir=r["job_dir"], pr_url=r["pr_url"],
             pr_number=r["pr_number"], status_comment_id=r["status_comment_id"],
             fail_reason=r["fail_reason"], deadline_at=r["deadline_at"],
@@ -262,7 +268,8 @@ class Database:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        for col in ("token_pushed_at", "stop_requested_at"):  # pre-existing DBs
+        for col in ("token_pushed_at", "stop_requested_at",
+                    "delivery_head"):  # pre-existing DBs
             cols = {r["name"] for r in
                     self.conn.execute("PRAGMA table_info(jobs)")}
             if col not in cols:
@@ -680,6 +687,7 @@ class Coordinator:
             job, State.RUNNING, run_id=run_id,
             workspace=meta.get("workspace", job.workspace),
             branch=meta.get("featureBranch", job.branch),
+            delivery_head=meta.get("deliveryHead", job.delivery_head),
             base_sha=meta.get("baseSha"),
             deadline_at=deadline)
         self.queue_comment(
@@ -822,16 +830,18 @@ class Coordinator:
             self.log(f"job {job.submission_key}: verified but no linked PR yet")
             return
         # Issue linkage is discovery, not ownership: earlier attempts' PRs
-        # also close the issue. Ownership is the executor's delivery head —
-        # `zeroshot/v2-<sha256(run_id)[:20]>` per pinned native v2 — derived
-        # from the run id, never the checkout/feature branch. Without a run
-        # id there is no nameable delivery, so absence proves nothing.
-        if not job.run_id:
+        # also close the issue. Ownership is the delivery head the receipt
+        # froze at submit: zeroshot >=16 pushes the checked-out branch
+        # (meta.deliveryHead), while <=15 receipts predate the field and fall
+        # back to the managed `zeroshot/v2-<sha256(run_id)[:20]>` formula.
+        # With neither there is no nameable delivery — absence proves nothing.
+        expected = job.delivery_head or (
+            delivery_head_branch(job.run_id) if job.run_id else "")
+        if not expected:
             self.log(
-                f"job {job.submission_key}: linked PRs exist but no run id "
-                "recorded — cannot verify delivery ownership")
+                f"job {job.submission_key}: linked PRs exist but no delivery "
+                "head recorded — cannot verify delivery ownership")
             return
-        expected = delivery_head_branch(job.run_id)
         node = next(
             (n for n in nodes if n.get("headRefName") == expected), None)
         if node is None:

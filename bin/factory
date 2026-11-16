@@ -101,9 +101,18 @@ gh_authed() {
   fi
 }
 
-# The executor's delivery-head contract (pinned zeroshot v11 native v2):
-# head branch = "zeroshot/v2-" + first 20 hex chars of sha256(run_id).
-# Derived from the run id, NOT the checkout/feature branch.
+# Executor major version ("zeroshot 16.0.0" -> 16); empty when the binary
+# cannot report one — callers must treat empty as "unknown, stay conservative".
+zs_major() {
+  zeroshot --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 \
+    | cut -d. -f1
+}
+
+# The executor's delivery-head contract is versioned. zeroshot <=15 local
+# delivery pushes the managed head "zeroshot/v2-" + first 20 hex chars of
+# sha256(run_id) — derived from the run id, NOT the checkout branch. zeroshot
+# >=16 local delivery commits on and pushes the CHECKED-OUT branch itself, so
+# the PR head is meta.featureBranch (recorded as meta.deliveryHead at submit).
 delivery_head_branch() {
   local hex
   if have sha256sum 2>/dev/null; then
@@ -112,6 +121,25 @@ delivery_head_branch() {
     hex="$(printf %s "$1" | shasum -a 256 | cut -d' ' -f1)"
   fi
   printf 'zeroshot/v2-%s\n' "${hex:0:20}"
+}
+
+record_delivery_head() {
+  # record_delivery_head JOB_DIR [RUN_ID] — freeze the exact PR head this
+  # attempt's delivery produces into meta.deliveryHead, so `done` and the
+  # coordinator's PR discovery never have to guess which contract applies.
+  #   zeroshot >=16: head is the checked-out branch — known at freeze time.
+  #   zeroshot <=15: head is zeroshot/v2-<sha(run_id)> — only once the run id
+  #   lands, so this is re-invoked after submit/replay binds one.
+  local j="$1" rid="${2:-}" head=""
+  [ -f "$j/meta.json" ] || return 0
+  if [ "$(zs_major)" -ge 16 ] 2>/dev/null; then
+    head="$(jq -r '.featureBranch // empty' "$j/meta.json" 2>/dev/null)"
+  elif [ -n "$rid" ]; then
+    head="$(delivery_head_branch "$rid")"
+  fi
+  [ -n "$head" ] || return 0
+  jq --arg h "$head" '.deliveryHead = $h' "$j/meta.json" >"$j/meta.json.tmp" \
+    && mv "$j/meta.json.tmp" "$j/meta.json" || rm -f "$j/meta.json.tmp"
 }
 
 factory_token() {
@@ -673,16 +701,28 @@ run() {
   esac
   local delivery_conns_json=false
   [ -z "${GH_HOST:-}" ] && delivery_conns_json=true
+  # Run sizes became target-owned opaque strings in zeroshot 12: local admits
+  # only the "host" catalog entry, so emitting a v11 enum value ("medium") is
+  # an admission error there. >=12 omits size and takes the target default;
+  # <=11 still requires the enum field, so it is emitted for older executors.
+  local omit_size=false
+  if [ "$(zs_major)" -ge 12 ] 2>/dev/null; then
+    omit_size=true
+    [ -n "${FACTORY_RUN_SIZE:-}" ] \
+      && warn "FACTORY_RUN_SIZE ignored on zeroshot >=12 — sizes are target-owned; local runs take the host default"
+  fi
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
     --arg effort "$PI_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
     --argjson checkpoints "$checkpoints_json" \
-    --argjson strip_github_conn "$delivery_conns_json" '
+    --argjson strip_github_conn "$delivery_conns_json" \
+    --argjson omit_size "$omit_size" '
       walk(if type == "string" then
         gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
         gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
         gsub("__SIZE__"; $size)
       else . end)
       | .workspaceCheckpoints = $checkpoints
+      | if $omit_size then del(.size) else . end
       | if $conns != {} then .nodes |= with_entries(
           if .value.kind == "agent" then .value.connections = $conns else . end)
         else . end
@@ -704,14 +744,18 @@ run() {
     --arg key "$sub_key" --arg created "$created_at" --arg deadlineMin "$DEADLINE_MINUTES" \
     --arg factoryRev "$factory_rev" --arg tools "$tools_pin" --arg home "$FACTORY_HOME" \
     --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
-    --arg size "$RUN_SIZE" \
+    --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" \
     '{repository:$repo, issue:{number:$issue, url:$issueUrl, title:$title},
       attempt:$attempt, baseSha:$baseSha, baseBranch:$baseBranch, featureBranch:$branch,
       workspace:$workspace, submissionKey:$key, createdAt:$created,
       stopDeadlineMinutesFromSubmit:($deadlineMin|tonumber),
       factoryInputRev:$factoryRev, toolVersions:$tools, factoryHome:$home,
-      runtime:{provider:$provider, model:$model, effort:$effort, size:$size}}' \
+      runtime:{provider:$provider, model:$model, effort:$effort,
+               size:(if $omit_size then null else $size end)}}' \
     >"$job/meta.json"
+  # Freeze the delivery PR head while everything needed is at hand (>=16:
+  # the checked-out branch; <=15 needs the run id — re-recorded post-submit).
+  record_delivery_head "$job"
 
   # Retain a GC root for the tool/resource closure while the job is active.
   if have nix-store; then
@@ -871,6 +915,7 @@ run() {
   printf '%s\n' "$submit_out" >"$job/submit.out"
   run_id="$(extract_run_id "$submit_out")"
   if [ -n "$run_id" ]; then
+    record_delivery_head "$job" "$run_id"
     receipt_state "$job" active "" "$run_id"
   else
     receipt_state "$job" submitting "no run id in submit output; reconcile via submission key"
@@ -976,6 +1021,7 @@ status() {
           run_id="$(extract_run_id "$replay_out")"
         fi
         if [ -n "$run_id" ]; then
+          record_delivery_head "$job" "$run_id"
           receipt_state "$job" active "run reconciled by replaying frozen submission" "$run_id"
           pass "reconciled run id: $run_id"
         else
@@ -1020,7 +1066,9 @@ status() {
     | map(select(type == "string")) | .[0] // ""' 2>/dev/null)"
   term="$(printf '%s' "$st" | jq -r '
     ([.. | objects | (.terminalResult? // .terminal_result?) | select(. != null)] | .[0])
-    | if type == "object" then (.status // .reason // "done") else . end // empty' 2>/dev/null)"
+    | if type == "object"
+      then ((.status // "done") + (if .reason then " (\(.reason))" else "" end))
+      else . end // empty' 2>/dev/null)"
   receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? | select(type == "string")' 2>/dev/null | sort -u || true)"
 
   if [ -n "$receipt_urls" ]; then
@@ -1197,16 +1245,25 @@ done_job() {
     if ! gh_authed api "repos/$repo" >/dev/null 2>&1; then
       fail "done: cannot reach $repo via $(cred_host) (expired App token or broken gh auth) — refresh credentials (contrib/mint-app-token.sh) and retry; refusing to sweep blind"
     fi
-    # Ownership is the executor's delivery head, derived from the run id —
-    # never the checkout/feature branch (native v2 pushes zeroshot/v2-<hash>).
-    # Without a run id we cannot name this attempt's delivery; any linked PR
-    # is then unverifiable and blocks the sweep. Any run carrying resume
-    # lineage (resumedFrom or successorRunId) fails the guard above before
-    # reaching here; resolving a resumed job's real delivery head means
-    # walking that lineage back to the original run id — not implemented,
-    # so resumed jobs stay manual.
+    # Ownership is the executor's delivery head recorded at submit:
+    # meta.deliveryHead. zeroshot >=16 local delivery pushes the checked-out
+    # branch itself; <=15 pushes the managed zeroshot/v2-<sha(run_id)> head.
+    # Receipts predating the field fall back per the executor that owns this
+    # workspace — a linked PR is unverifiable only when no head can be named
+    # at all, and blocks the sweep. Any run carrying resume lineage
+    # (resumedFrom or successorRunId) fails the guard above before reaching
+    # here; resolving a resumed job's real delivery head means walking that
+    # lineage back to the original run id — not implemented, so resumed jobs
+    # stay manual.
     local delivery_head=""
-    [ -n "$run_id" ] && delivery_head="$(delivery_head_branch "$run_id")"
+    delivery_head="$(jq -r '.deliveryHead // empty' "$job/meta.json" 2>/dev/null)"
+    if [ -z "$delivery_head" ]; then
+      if [ "$(zs_major)" -ge 16 ] 2>/dev/null; then
+        delivery_head="$(jq -r '.featureBranch // empty' "$job/meta.json" 2>/dev/null)"
+      elif [ -n "$run_id" ]; then
+        delivery_head="$(delivery_head_branch "$run_id")"
+      fi
+    fi
     if [ "$state" = "submitting" ] && [ -z "$run_id" ]; then
       fail "done: receipt is 'submitting' with no run id — a run may exist under an unknown id; reconcile with 'factory status $job_name' first"
     fi
@@ -1357,7 +1414,8 @@ Environment:
   FACTORY_STATE_DIR      job receipts + active marker (~/.local/state/factory)
   FACTORY_WORK_ROOT      job checkouts (~/factory-work)
   FACTORY_PI_{PROVIDER,MODEL,EFFORT}   model lane (openai, openai-codex/gpt-6-luna, high)
-  FACTORY_RUN_SIZE       runtime plan size (medium)
+  FACTORY_RUN_SIZE       runtime plan size (medium) — zeroshot <=11 only;
+                         ignored on >=12 (sizes are target-owned; local = host)
   FACTORY_DEADLINE_MINUTES             recorded stop deadline (45)
   FACTORY_CHECKPOINTS    on|off (on). off skips workspace snapshots for fast
                          experiments; the run cannot be resumed

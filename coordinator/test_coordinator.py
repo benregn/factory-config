@@ -93,8 +93,12 @@ EOF
     # Freeze the control-injected deadline (K=V prefix on `exec`), falling
     # back to the worker default when none was passed.
     dl="$(printf '%s' "$remote" | grep -oE 'FACTORY_DEADLINE_MINUTES=[0-9]+' | cut -d= -f2)"
-    printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"%s","baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":%s}\n' \
-      "$fb" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${dl:-45}" > "$j/meta.json"
+    # bin/factory records meta.deliveryHead per executor contract: >=16
+    # freezes the checked-out branch; <=15 freezes the managed v2 head.
+    dh=""
+    if [ "${STUB_ZS_MAJOR:-11}" -ge 16 ] 2>/dev/null; then dh=',"deliveryHead":"'"$fb"'"'; fi
+    printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"%s"%s,"baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":%s}\n' \
+      "$fb" "$dh" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${dl:-45}" > "$j/meta.json"
     case " ${STUB_FAIL:-} " in
       *" run-silent "*) echo "reply lost" >&2; exit 1 ;;
     esac
@@ -178,15 +182,16 @@ case "$1" in
   connection) exit 0 ;;
   force-stop) echo '{"stopping":true}'; exit 0 ;;
   status)
+    # Real RunStatusResult nesting: verdict under .status.*, lineage top-level.
     case "${ZS_STATUS:-live}" in
-      terminal) echo '{"phase":"finished","terminalResult":{"status":"finished"}}' ;;
-      resumed)  echo '{"phase":"finished","terminalResult":{"status":"finished"},"workspaceRecovery":{"resumedFrom":"orig-run-1"}}' ;;
-      succeeded) echo '{"phase":"finished","terminalResult":{"status":"finished"},"workspaceRecovery":{"successorRunId":"run-child-1"}}' ;;
+      terminal) echo '{"status":{"phase":"finished","terminalResult":{"status":"succeeded"}}}' ;;
+      resumed)  echo '{"status":{"phase":"finished","terminalResult":{"status":"succeeded"}},"workspaceRecovery":{"resumedFrom":"orig-run-1"}}' ;;
+      succeeded) echo '{"status":{"phase":"finished","terminalResult":{"status":"succeeded"}},"workspaceRecovery":{"successorRunId":"run-child-1"}}' ;;
       fail)     echo "status boom" >&2; exit 1 ;;
-      *)        echo '{"phase":"active","status":"running"}' ;;
+      *)        echo '{"status":{"phase":"running","activeExecutions":[]}}' ;;
     esac
     exit 0 ;;
-  --version) echo "zeroshot 11.1.0"; exit 0 ;;
+  --version) echo "zeroshot ${FAKE_ZS_VERSION:-11.1.0}"; exit 0 ;;
   run)
     case " $* " in
       *" --validate-only "*)
@@ -225,6 +230,19 @@ esac
 
 FAKE_VERSION = '#!/usr/bin/env bash\necho "$0 1.0.0"\n'
 
+FAKE_GH_DONE = r"""#!/usr/bin/env bash
+# gh for `factory done`: repo ping, issue's linked-PR list, PR state/head.
+# Honors --jq like real gh so the wrapper's filters actually run.
+jq_expr=""; prev=""; for a in "$@"; do [ "$prev" = "--jq" ] && jq_expr="$a"; prev="$a"; done
+emit() { if [ -n "$jq_expr" ]; then printf '%s' "$1" | jq -r "$jq_expr"; else printf '%s\n' "$1"; fi; }
+case "$1" in
+  api) emit '{}' ;;
+  issue) emit '{"closedByPullRequestsReferences":[{"number":42}]}' ;;
+  pr) emit '{"number":42,"state":"'"${GH_PR_STATE:-OPEN}"'","headRefName":"'"${GH_PR_HEAD:-factory/issue-7-a5}"'","mergedAt":null,"closedAt":null,"url":"https://github.com/o/r/pull/42"}' ;;
+  *) echo "fake-gh-done: unhandled $*" >&2; exit 1 ;;
+esac
+"""
+
 
 def write_exe(path: Path, body: str) -> str:
     path.write_text(body)
@@ -236,7 +254,7 @@ class CoordinatorTest(unittest.TestCase):
     def setUp(self) -> None:
         self._env = {}
         for k in ("REMOTE_ROOT", "SSH_LOG", "GH_LOG", "GH_FIXTURES",
-                  "MINT_LOG", "STUB_FAIL"):
+                  "MINT_LOG", "STUB_FAIL", "STUB_ZS_MAJOR"):
             self._env[k] = os.environ.get(k)
 
         self.tmp = tempfile.TemporaryDirectory()
@@ -507,6 +525,26 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.VERIFIED)
 
+    def test_pr_discovery_uses_recorded_delivery_head(self):
+        # zeroshot >=16 receipts freeze meta.deliveryHead (the checked-out
+        # branch); discovery must bind it — the <=15 v2-sha formula would
+        # claim the decoy PR instead.
+        os.environ["STUB_ZS_MAJOR"] = "16"
+        job = self.enqueue()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.delivery_head, "factory/issue-5-a1")
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[
+            {"number": 7, "url": "https://github.com/o/r/pull/7",
+             "state": "MERGED", "headRefName": HEAD_42},   # v2 head — decoy
+            {"number": 9, "url": "https://github.com/o/r/pull/9",
+             "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.AWAITING_REVIEW)
+        self.assertEqual(job.pr_number, 9)
+
     def test_pr_discovery_without_run_id_is_inconclusive(self):
         # Linked PRs exist but no run id was recorded anywhere: the delivery
         # head is underivable, so no candidate can be claimed — inconclusive,
@@ -758,6 +796,7 @@ class FactoryStatusReplayTest(unittest.TestCase):
         bins = root / "bin"
         bins.mkdir()
         self.zs = write_exe(bins / "zeroshot", FAKE_ZEROSHOT)
+        write_exe(bins / "gh", FAKE_GH_DONE)
         (self.state / "secrets").mkdir(parents=True)
         (self.state / "secrets/github-token").write_text("fake-token")
         self.env = {
@@ -850,10 +889,11 @@ class FactoryStatusReplayTest(unittest.TestCase):
             {"state": "active", "runId": run_id, "submissionKey": name}))
         return job
 
-    def _verb(self, verb: str, job_dir: Path, **extra_env: str):
+    def _verb(self, verb: str, job_dir: Path, *flags: str,
+              **extra_env: str):
         env = {**self.env, **extra_env}
         return subprocess.run(
-            ["bash", str(self.factory), verb, str(job_dir)],
+            ["bash", str(self.factory), verb, str(job_dir), *flags],
             capture_output=True, text=True, env=env)
 
     def test_terminal_persists_without_active_marker(self):
@@ -904,6 +944,55 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("successorRunId", p.stderr)
         self.assertTrue((job / "receipt.json").exists())  # nothing swept
+
+    def _done_job(self, name: str, run_id: str, branch: str) -> Path:
+        job = self._active_job(name, run_id)
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "terminal", "runId": run_id, "submissionKey": name}))
+        # No deliveryHead: exercises the executor-version fallback exactly as
+        # a receipt written before the field existed would.
+        (job / "meta.json").write_text(json.dumps(
+            {"repository": "o/r", "issue": {"number": 7, "url": "u"},
+             "featureBranch": branch}))
+        return job
+
+    def test_done_v16_binds_working_branch_head(self):
+        # zeroshot >=16 local delivery pushes the CHECKED-OUT branch, so the
+        # attempt's PR head is featureBranch. `done` must see the linked PR
+        # on that head as ours — proving the binding by hitting the OPEN-PR
+        # refusal (a non-match would read as "no delivered PR" and sweep).
+        job = self._done_job("o-r-issue-7-a5", "run-x", "factory/issue-7-a5")
+        p = self._verb("done", job, "--dry-run", "--no-archive",
+                       ZS_STATUS="terminal", FAKE_ZS_VERSION="16.0.0",
+                       GH_PR_HEAD="factory/issue-7-a5", GH_PR_STATE="OPEN")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("still open", p.stderr + p.stdout)
+        self.assertTrue((job / "receipt.json").exists())
+
+    def test_done_v11_does_not_bind_working_branch(self):
+        # Under <=15 the delivery head is zeroshot/v2-<sha(run_id)>: a PR on
+        # the working branch is not this run's delivery and must neither
+        # authorize nor block the sweep.
+        job = self._done_job("o-r-issue-7-a5", "run-x", "factory/issue-7-a5")
+        p = self._verb("done", job, "--dry-run", "--no-archive",
+                       ZS_STATUS="terminal", FAKE_ZS_VERSION="11.1.0",
+                       GH_PR_HEAD="factory/issue-7-a5", GH_PR_STATE="OPEN")
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("none is this run's", p.stderr + p.stdout)
+
+    def test_done_v16_prefers_recorded_delivery_head(self):
+        # When meta.deliveryHead IS present it wins outright — the v2-sha
+        # fallback must not override the frozen contract.
+        job = self._done_job("o-r-issue-7-a5", "run-x", "factory/other-branch")
+        meta = json.loads((job / "meta.json").read_text())
+        meta["deliveryHead"] = "factory/issue-7-a5"
+        (job / "meta.json").write_text(json.dumps(meta))
+        p = self._verb("done", job, "--dry-run", "--no-archive",
+                       ZS_STATUS="terminal", FAKE_ZS_VERSION="11.1.0",
+                       GH_PR_HEAD="factory/issue-7-a5", GH_PR_STATE="OPEN")
+        # Even under an 11.x binary the recorded head binds: OPEN -> refuse.
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("still open", p.stderr + p.stdout)
 
     def test_stop_confirmed_terminal_returns_zero(self):
         job = self._active_job("o-r-issue-9-a1", "run-9")
@@ -1043,6 +1132,44 @@ class FactoryRunEnvTest(unittest.TestCase):
         meta = json.loads(
             (self.state / "jobs/o-r-issue-5-a2/meta.json").read_text())
         self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 45)
+
+    def test_v16_omits_size_and_records_working_branch_head(self):
+        # zeroshot >=12: sizes are target-owned — emitting "medium" fails
+        # local admission ("host" is the catalog's only entry). zeroshot
+        # >=16: the pushed PR head is the checked-out branch, frozen into
+        # meta.deliveryHead at submit so ownership checks never guess.
+        env = {**self.env, "FAKE_ZS_VERSION": "16.0.0"}
+        p = self._run(1, env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        runtime = json.loads((job / "runtime.json").read_text())
+        self.assertNotIn("size", runtime)
+        meta = json.loads((job / "meta.json").read_text())
+        self.assertEqual(meta["deliveryHead"], meta["featureBranch"])
+        self.assertIsNone(meta["runtime"]["size"])
+
+    def test_v11_emits_size_and_records_managed_head(self):
+        # The <=11 contract stays intact for the current pin: the required
+        # enum size is emitted and the managed zeroshot/v2-<sha> head is
+        # derived once the run id lands.
+        p = self._run(1, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        runtime = json.loads((job / "runtime.json").read_text())
+        self.assertEqual(runtime["size"], "medium")
+        meta = json.loads((job / "meta.json").read_text())
+        self.assertEqual(meta["deliveryHead"],
+                         delivery_head_branch("run-o-r-issue-5-a1"))
+
+    def test_explicit_run_size_warns_on_v16(self):
+        env = {**self.env, "FAKE_ZS_VERSION": "16.0.0",
+               "FACTORY_RUN_SIZE": "small"}
+        p = self._run(1, env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("FACTORY_RUN_SIZE ignored", p.stderr + p.stdout)
+        runtime = json.loads(
+            (self.state / "jobs/o-r-issue-5-a1/runtime.json").read_text())
+        self.assertNotIn("size", runtime)
 
 
 if __name__ == "__main__":
