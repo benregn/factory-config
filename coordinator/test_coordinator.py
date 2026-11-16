@@ -17,7 +17,13 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import Config, Coordinator, State  # noqa: E402
+from coordinator import (Config, Coordinator, State,  # noqa: E402
+                         delivery_head_branch, parse_iso)
+
+# The fake worker always admits run id "run-42"; its delivery head is the
+# pinned native-v2 contract `zeroshot/v2-<sha256(run_id)[:20]>`.
+HEAD_42 = delivery_head_branch("run-42")
+HEAD_41 = delivery_head_branch("run-41")  # a previous attempt's run
 
 FAKE_SSH = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -84,8 +90,11 @@ EOF
     printf '{"state":"active","runId":"run-42","submissionKey":"%s"}\n' "$jn" > "$j/receipt.json"
     printf 'run\0--submission-key\0%s\0' "$jn" > "$j/zeroshot.argv0"
     fb="factory/$(printf '%s' "$jn" | sed 's/^[^-]*-[^-]*-//')"
-    printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"%s","baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":45}\n' \
-      "$fb" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$j/meta.json"
+    # Freeze the control-injected deadline (K=V prefix on `exec`), falling
+    # back to the worker default when none was passed.
+    dl="$(printf '%s' "$remote" | grep -oE 'FACTORY_DEADLINE_MINUTES=[0-9]+' | cut -d= -f2)"
+    printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"%s","baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":%s}\n' \
+      "$fb" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${dl:-45}" > "$j/meta.json"
     case " ${STUB_FAIL:-} " in
       *" run-silent "*) echo "reply lost" >&2; exit 1 ;;
     esac
@@ -175,13 +184,44 @@ case "$1" in
       *)        echo '{"phase":"active","status":"running"}' ;;
     esac
     exit 0 ;;
+  --version) echo "zeroshot 11.1.0"; exit 0 ;;
   run)
+    case " $* " in
+      *" --validate-only "*)
+        # Dump the admission env: the authority contract is proven by what
+        # the zeroshot process actually inherits.
+        env | sort > "${ZS_ENV_LOG:-/dev/null}"
+        exit 0 ;;
+    esac
     mkdir -p "$ZS_DB"
+    case "${ZS_RUN_MODE:-}" in
+      conflict)
+        # SubmissionConflict: the diagnostic QUOTES the conflicting run id —
+        # extracting it would bind this receipt to someone else's run.
+        echo 'submission key already identifies a different admitted run (11111111-2222-3333-4444-555555555555)' >&2
+        exit 1 ;;
+      failuuid)
+        echo 'transport exploded mid-submit runId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' >&2
+        exit 1 ;;
+    esac
     if [ -f "$ZS_DB/$key" ]; then cat "$ZS_DB/$key"
     else echo "{\"runId\":\"run-$key\"}" | tee "$ZS_DB/$key"; fi ;;
   *) echo "unhandled $*" >&2; exit 2 ;;
 esac
 """
+
+
+FAKE_GH_RUN = r"""#!/usr/bin/env bash
+# Minimal gh for `factory run`: repo API ping + issue fetch.
+case "$1" in
+  api) exit 0 ;;
+  issue)
+    echo '{"number":5,"title":"Fix thing","body":"do it","url":"https://github.com/o/r/issues/5","author":{"login":"t"},"labels":[],"state":"OPEN","createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z"}' ;;
+  *) echo "fake-gh: unhandled $*" >&2; exit 2 ;;
+esac
+"""
+
+FAKE_VERSION = '#!/usr/bin/env bash\necho "$0 1.0.0"\n'
 
 
 def write_exe(path: Path, body: str) -> str:
@@ -313,7 +353,7 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9,
                                "url": "https://github.com/o/r/pull/9",
-                               "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
+                               "state": "OPEN", "headRefName": HEAD_42}])
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.AWAITING_REVIEW)
@@ -333,7 +373,7 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED", "headRefName": "factory/issue-5-a1"}])
+                               "state": "MERGED", "headRefName": HEAD_42}])
         self.set_pr("MERGED")
         self.coord.tick()  # verified -> publishing; pr view MERGED -> done -> merged
         self.assertEqual(self.refresh(job).state, State.MERGED)
@@ -447,9 +487,9 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[
             {"number": 7, "url": "https://github.com/o/r/pull/7",
-             "state": "MERGED", "headRefName": "factory/issue-5-a0"},
+             "state": "MERGED", "headRefName": HEAD_41},
             {"number": 9, "url": "https://github.com/o/r/pull/9",
-             "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
+             "state": "OPEN", "headRefName": HEAD_42}])
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.AWAITING_REVIEW)
@@ -461,9 +501,42 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[
             {"number": 7, "url": "https://github.com/o/r/pull/7",
-             "state": "MERGED", "headRefName": "factory/issue-5-a0"}])
+             "state": "MERGED", "headRefName": HEAD_41}])
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.VERIFIED)
+
+    def test_pr_discovery_without_run_id_is_inconclusive(self):
+        # Linked PRs exist but no run id was recorded anywhere: the delivery
+        # head is underivable, so no candidate can be claimed — inconclusive,
+        # not a match and not an absence.
+        job = self.enqueue()
+        self.coord.tick()
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET run_id = NULL WHERE id = ?", (job.id,))
+        self.coord.db.conn.commit()
+        (self.remote_job(job) / "receipt.json").write_text(json.dumps(
+            {"state": "terminal", "note": "terminal: finished"}))
+        self.set_graphql(prs=[
+            {"number": 9, "url": "https://github.com/o/r/pull/9",
+             "state": "OPEN", "headRefName": HEAD_42}])
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.VERIFIED)
+
+    def test_control_deadline_propagates_to_meta(self):
+        # cfg.deadline_minutes rides `factory run`'s env and lands in the
+        # frozen meta — the worker's own 45m default must not silently win.
+        self.coord.cfg.deadline_minutes = 99
+        job = self.enqueue()
+        self.coord.tick()
+        job = self.refresh(job)
+        meta = json.loads(
+            (self.remote_job(job) / "meta.json").read_text())
+        self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 99)
+        created = parse_iso(meta["createdAt"])
+        deadline = parse_iso(job.deadline_at)
+        self.assertAlmostEqual(
+            (deadline - created).total_seconds(), 99 * 60, delta=5)
+        self.assertTrue(self.ssh_calls("FACTORY_DEADLINE_MINUTES=99"))
 
     def test_closed_pr_is_not_merged(self):
         job = self.enqueue()
@@ -471,7 +544,7 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
                                "state": "CLOSED",
-                               "headRefName": "factory/issue-5-a1"}])
+                               "headRefName": HEAD_42}])
         self.set_pr("CLOSED")
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.CLOSED)
@@ -573,7 +646,7 @@ class CoordinatorTest(unittest.TestCase):
         coord2 = Coordinator(self.coord.cfg, log=lambda *_: None)
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED", "headRefName": "factory/issue-5-a1"}])
+                               "state": "MERGED", "headRefName": HEAD_42}])
         self.set_pr("MERGED")
         coord2.tick()
         job2 = coord2.db.jobs_in(State.MERGED)[0]
@@ -585,7 +658,7 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
         self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
+                               "state": "OPEN", "headRefName": HEAD_42}])
         self.coord.tick()
         posts = [l for l in self.gh_log.read_text().splitlines()
                  if "POST" in l and "comments" in l]
@@ -733,6 +806,28 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertEqual(receipt["state"], "active")
         self.assertEqual(receipt["runId"], "ORIGINAL-777")
 
+    def test_replay_conflict_with_run_id_stays_submitting(self):
+        # The executor's SubmissionConflict diagnostic QUOTES the existing
+        # run id — a nonzero replay must never hand that id to the receipt,
+        # or status/stop would aim at someone else's run.
+        job = self._job("o-r-issue-5-a2", "submitting")
+        p = self._verb("status", job, ZS_RUN_MODE="conflict")
+        self.assertEqual(p.returncode, 2)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "submitting")
+        self.assertNotIn("11111111-2222-3333-4444-555555555555",
+                         json.dumps(receipt))
+
+    def test_replay_failure_with_uuid_does_not_bind(self):
+        # Any failed replay leaves the receipt untouched — no run id may be
+        # harvested out of error text.
+        job = self._job("o-r-issue-6-a2", "submitting")
+        p = self._verb("status", job, ZS_RUN_MODE="failuuid")
+        self.assertEqual(p.returncode, 2)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "submitting")
+        self.assertNotIn("runId", receipt)
+
     def test_prepared_receipt_aborts_safely(self):
         job = self._job("o-r-issue-3-a1", "prepared", argv=False)
         p = self._status(job)
@@ -794,6 +889,98 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "terminal")
+
+
+class FactoryRunEnvTest(unittest.TestCase):
+    """Real `bin/factory run` against stubbed gh/zeroshot/pi/devenv and a real
+    git checkout. Asserts the App-mode admission authority contract from the
+    pinned executor: ZEROSHOT_GITHUB_TOKEN_FILE reaches the zeroshot process
+    (the delivery adapter re-opens it per issuance, so pushed token rotations
+    land on a live run), while GH_TOKEN/GITHUB_TOKEN are scrubbed — a static
+    value in the frozen env would shadow the file and freeze credentials.
+    Also asserts the deliver node's `github` connection declaration is
+    stripped, since any declared connection resolves to a static value."""
+
+    def setUp(self) -> None:
+        if not all(shutil.which(t) for t in ("jq", "bash", "git")):
+            self.skipTest("jq/bash/git not on PATH")
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        root = Path(self.tmp.name)
+        self.state = root / "state"
+        self.zsdb = root / "zsdb"
+        self.zsdb.mkdir()
+        self.env_log = root / "zs.env"
+        bins = root / "bin"
+        bins.mkdir()
+        write_exe(bins / "zeroshot", FAKE_ZEROSHOT)
+        write_exe(bins / "gh", FAKE_GH_RUN)
+        write_exe(bins / "pi", FAKE_VERSION)
+        write_exe(bins / "devenv", FAKE_VERSION)
+        (self.state / "secrets").mkdir(parents=True)
+        (self.state / "secrets/github-token").write_text("fake-token")
+        self.factory_home = root / "factory-home"
+        (self.factory_home / "runtime").mkdir(parents=True)
+        repo = Path(__file__).parent.parent
+        shutil.copy(repo / "runtime" / "pi.json.in",
+                    self.factory_home / "runtime" / "pi.json.in")
+        # Real git checkout: upstream must resolve or `run` reconfigures it.
+        self.checkout = root / "checkout"
+        self.checkout.mkdir()
+        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+               "-C", str(self.checkout)]
+        subprocess.run(git + ["init", "-b", "main"], check=True,
+                       capture_output=True)
+        subprocess.run(git + ["commit", "--allow-empty", "-m", "x"],
+                       check=True, capture_output=True)
+        subprocess.run(git + ["remote", "add", "origin",
+                              "https://github.com/o/r"],
+                       check=True, capture_output=True)
+        subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"],
+                       check=True, capture_output=True)
+        subprocess.run(git + ["branch", "-u", "origin/main"],
+                       check=True, capture_output=True)
+        # GH_TOKEN/GITHUB_TOKEN are poisoned on purpose: they must NOT reach
+        # the zeroshot process in App mode.
+        self.env = {
+            "PATH": f"{bins}:{os.environ['PATH']}",
+            "HOME": os.environ["HOME"],
+            "FACTORY_STATE_DIR": str(self.state),
+            "FACTORY_HOME": str(self.factory_home),
+            "ZS_DB": str(self.zsdb),
+            "ZS_ENV_LOG": str(self.env_log),
+            "FACTORY_ALLOWED_REPO": "o/r",
+            "GH_TOKEN": "poisoned-ambient-token",
+            "GITHUB_TOKEN": "poisoned-ambient-token-2",
+        }
+        self.factory = repo / "bin" / "factory"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_run_binds_file_authority_and_scrubs_static_tokens(self):
+        p = subprocess.run(
+            ["bash", str(self.factory), "run",
+             "https://github.com/o/r/issues/5", "--attempt", "1"],
+            capture_output=True, text=True, env=self.env,
+            cwd=str(self.checkout))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        admitted_env = dict(
+            line.split("=", 1) for line in
+            self.env_log.read_text().splitlines() if "=" in line)
+        self.assertEqual(
+            admitted_env.get("ZEROSHOT_GITHUB_TOKEN_FILE"),
+            str(self.state / "secrets" / "github-token"))
+        self.assertNotIn("GH_TOKEN", admitted_env)
+        self.assertNotIn("GITHUB_TOKEN", admitted_env)
+        # The submit went detached and the run id landed on the receipt.
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        self.assertEqual(receipt["runId"], "run-o-r-issue-5-a1")
+        # The deliver node declares no github connection: a declared
+        # connection resolves to a static env value that shadows the file.
+        runtime = json.loads((job / "runtime.json").read_text())
+        self.assertNotIn("connections", runtime["nodes"]["deliver"])
 
 
 if __name__ == "__main__":

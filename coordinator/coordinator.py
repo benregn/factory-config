@@ -51,6 +51,13 @@ query($owner:String!, $name:String!, $number:Int!) {
 }"""
 
 
+def delivery_head_branch(run_id: str) -> str:
+    """Executor delivery-head contract (pinned zeroshot v11 native v2):
+    `zeroshot/v2-` + first 20 hex chars of sha256(run_id). Derived from the
+    run id — the delivery branch, NOT the checkout/feature branch."""
+    return "zeroshot/v2-" + hashlib.sha256(run_id.encode()).hexdigest()[:20]
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -345,9 +352,17 @@ class Runner:
         return p.stdout
 
     def factory(self, cwd: str, verb: str, *args: str,
-                timeout: int | None = None) -> str:
+                timeout: int | None = None,
+                env: dict[str, str] | None = None) -> str:
+        # `K=V exec cmd` makes the assignments part of the exec'd environment —
+        # this is how control-owned settings (deadline) reach `factory run`
+        # and get frozen into meta.json authoritatively.
+        prefix = ""
+        if env:
+            prefix = " ".join(
+                f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
         remote = (
-            f"cd {self._rp(cwd)} && exec devenv --profile factory shell"
+            f"cd {self._rp(cwd)} && {prefix}exec devenv --profile factory shell"
             f" factory {verb} " + " ".join(self._arg(a) for a in args)
         )
         return self.ssh(remote, timeout=timeout)
@@ -641,10 +656,15 @@ class Coordinator:
             receipt = self._read_receipt(job)
         else:
             try:
+                # Control owns the deadline: propagate it into `factory run`'s
+                # env so the worker freezes THIS value into meta.json rather
+                # than its own FACTORY_DEADLINE_MINUTES default.
                 self.runner.factory(
                     job.workspace or "", "run", job.issue_url,
                     "--attempt", str(job.attempt),
-                    timeout=self.cfg.ssh_timeout)
+                    timeout=self.cfg.ssh_timeout,
+                    env={"FACTORY_DEADLINE_MINUTES":
+                         str(self.cfg.deadline_minutes)})
             except (TransientError, FactoryError):
                 if not self._receipt_exists(job):
                     raise  # genuinely never started; PREPARING retries submit
@@ -802,14 +822,22 @@ class Coordinator:
             self.log(f"job {job.submission_key}: verified but no linked PR yet")
             return
         # Issue linkage is discovery, not ownership: earlier attempts' PRs
-        # also close the issue. Only a PR whose head is THIS attempt's
-        # feature branch is its delivery.
+        # also close the issue. Ownership is the executor's delivery head —
+        # `zeroshot/v2-<sha256(run_id)[:20]>` per pinned native v2 — derived
+        # from the run id, never the checkout/feature branch. Without a run
+        # id there is no nameable delivery, so absence proves nothing.
+        if not job.run_id:
+            self.log(
+                f"job {job.submission_key}: linked PRs exist but no run id "
+                "recorded — cannot verify delivery ownership")
+            return
+        expected = delivery_head_branch(job.run_id)
         node = next(
-            (n for n in nodes if n.get("headRefName") == job.branch), None)
+            (n for n in nodes if n.get("headRefName") == expected), None)
         if node is None:
             self.log(
                 f"job {job.submission_key}: linked PRs exist but none on "
-                f"{job.branch}; waiting for this attempt's delivery")
+                f"{expected}; waiting for this run's delivery")
             return
         self.db.transition(
             job, State.PUBLISHING, pr_url=node["url"], pr_number=node["number"])

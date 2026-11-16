@@ -93,8 +93,23 @@ gh_authed() {
   fi
 }
 
+# The executor's delivery-head contract (pinned zeroshot v11 native v2):
+# head branch = "zeroshot/v2-" + first 20 hex chars of sha256(run_id).
+# Derived from the run id, NOT the checkout/feature branch.
+delivery_head_branch() {
+  local hex
+  if have sha256sum 2>/dev/null; then
+    hex="$(printf %s "$1" | sha256sum | cut -d' ' -f1)"
+  else
+    hex="$(printf %s "$1" | shasum -a 256 | cut -d' ' -f1)"
+  fi
+  printf 'zeroshot/v2-%s\n' "${hex:0:20}"
+}
+
 factory_token() {
-  # Value synced into the zeroshot 'github' connection.
+  # Delivery-side credential value: proxy mode resolves it into the
+  # submit-time `github` connection; App mode only proves the token file is
+  # readable — the file itself is the live authority (ZEROSHOT_GITHUB_TOKEN_FILE).
   if [ -n "${GH_HOST:-}" ]; then
     # exe.dev injects real auth at the proxy; gh often holds only an empty
     # credential entry, so fall back to a placeholder — it exists only to
@@ -291,13 +306,18 @@ doctor() {
   fi
 
   if have zeroshot; then
-    local conns
-    conns="$(zeroshot connection list 2>/dev/null || true)"
-    if printf '%s' "$conns" | jq -e '.connections[]? | select(.key == "github")' >/dev/null 2>&1; then
-      pass "zeroshot connection 'github' registered (GH_TOKEN delivery)"
+    if [ -n "${GH_HOST:-}" ]; then
+      local conns
+      conns="$(zeroshot connection list 2>/dev/null || true)"
+      if printf '%s' "$conns" | jq -e '.connections[]? | select(.key == "github")' >/dev/null 2>&1; then
+        pass "zeroshot connection 'github' registered (GH_TOKEN delivery)"
+      else
+        warn "zeroshot connection 'github' not set; factory run syncs it from gh credential for $GH_HOST before submit"
+      fi
+    elif [ -r "$TOKEN_FILE" ]; then
+      pass "delivery authority: ZEROSHOT_GITHUB_TOKEN_FILE -> $TOKEN_FILE (re-read at delivery time)"
     else
-      local src="${GH_HOST:+gh credential for $GH_HOST}"
-      warn "zeroshot connection 'github' not set; factory run syncs it from ${src:-$TOKEN_FILE} before submit"
+      warn "no delivery authority: App mode needs $TOKEN_FILE (contrib/mint-app-token.sh)"
     fi
   fi
 
@@ -643,9 +663,12 @@ run() {
     off) checkpoints_json=false ;;
     *) fail "run: FACTORY_CHECKPOINTS must be on|off (got $CHECKPOINTS)" ;;
   esac
+  local delivery_conns_json=false
+  [ -z "${GH_HOST:-}" ] && delivery_conns_json=true
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
     --arg effort "$PI_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
-    --argjson checkpoints "$checkpoints_json" '
+    --argjson checkpoints "$checkpoints_json" \
+    --argjson strip_github_conn "$delivery_conns_json" '
       walk(if type == "string" then
         gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
         gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
@@ -655,6 +678,7 @@ run() {
       | if $conns != {} then .nodes |= with_entries(
           if .value.kind == "agent" then .value.connections = $conns else . end)
         else . end
+      | if $strip_github_conn then del(.nodes.deliver.connections) else . end
     ' "$RUNTIME_TEMPLATE" >"$job/runtime.json" \
     || { receipt_state "$job" failed "runtime render failed"; rm -f "$ACTIVE_MARKER"; fail "run: could not render runtime.json"; }
 
@@ -751,18 +775,30 @@ run() {
       ;;
   esac
 
-  # Sync the delivery credential (single source per mode: gh's host credential
-  # when GH_HOST is set, else the secrets file).
+  # Delivery authority per mode. GH_HOST/proxy mode keeps the registered
+  # `github` connection (resolved at submit into the run env — stable for the
+  # session). App mode instead declares NO static token: the run is bound to
+  # ZEROSHOT_GITHUB_TOKEN_FILE, zeroshot's trusted token-file authority, which
+  # the delivery adapter re-opens at delivery time (with rotation retry). A
+  # static connection/GH_TOKEN would SHADOW the file — so App mode deletes
+  # any previously registered `github` connection and drops the deliver node's
+  # connection declaration.
   local delivery_token
   delivery_token="$(factory_token)" \
     || { receipt_state "$job" failed "no delivery token"; rm -f "$ACTIVE_MARKER"; fail "run: no delivery token available"; }
-  if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$delivery_token" '$t')" \
-    | zeroshot connection set github --json-stdin >/dev/null 2>&1; then
-    receipt_state "$job" failed "zeroshot connection set failed"
-    rm -f "$ACTIVE_MARKER"
-    fail "run: could not register github connection"
+  if [ -n "${GH_HOST:-}" ]; then
+    if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$delivery_token" '$t')" \
+      | zeroshot connection set github --json-stdin >/dev/null 2>&1; then
+      receipt_state "$job" failed "zeroshot connection set failed"
+      rm -f "$ACTIVE_MARKER"
+      fail "run: could not register github connection"
+    fi
+    note "zeroshot connection 'github' synced"
+  else
+    zeroshot connection delete github >/dev/null 2>&1 \
+      && note "github connection removed — App mode uses ZEROSHOT_GITHUB_TOKEN_FILE" \
+      || true
   fi
-  note "zeroshot connection 'github' synced"
 
   # 6. Validate, then submit detached with the stable submission key.
   # Zeroshot discovers the delivery forge identity via `gh auth token
@@ -791,7 +827,14 @@ run() {
     fi
     GH_ENTERPRISE_TOKEN="$(factory_token)"; export GH_ENTERPRISE_TOKEN
   else
-    GH_TOKEN="$(cat "$TOKEN_FILE")"; export GH_TOKEN
+    # File-fed authority: the delivery adapter re-reads this file per token
+    # issuance, so mid-run pushes to it are picked up without stopping the
+    # run. Must be an absolute path outside the workspace; never export a
+    # static GH_TOKEN here — it would shadow the file in the frozen env.
+    [ "${TOKEN_FILE#/}" != "$TOKEN_FILE" ] \
+      || { receipt_state "$job" failed "token file path must be absolute: $TOKEN_FILE"; rm -f "$ACTIVE_MARKER"; fail "run: relative token file path"; }
+    ZEROSHOT_GITHUB_TOKEN_FILE="$TOKEN_FILE"; export ZEROSHOT_GITHUB_TOKEN_FILE
+    unset GH_TOKEN GITHUB_TOKEN
   fi
   printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0" 2>/dev/null || true
 
@@ -907,12 +950,23 @@ status() {
         local replay_out replay_rc=0
         if [ -n "${GH_HOST:-}" ]; then
           GH_ENTERPRISE_TOKEN="$(factory_token || true)"; export GH_ENTERPRISE_TOKEN
-        elif [ -r "$TOKEN_FILE" ]; then
-          GH_TOKEN="$(cat "$TOKEN_FILE")"; export GH_TOKEN
+        else
+          # Mirror submit: scrub any ambient static token first (it would
+          # shadow the file), then bind the renewable file authority.
+          unset GH_TOKEN GITHUB_TOKEN
+          if [ -r "$TOKEN_FILE" ]; then
+            ZEROSHOT_GITHUB_TOKEN_FILE="$TOKEN_FILE"; export ZEROSHOT_GITHUB_TOKEN_FILE
+          fi
         fi
         replay_out="$(zeroshot "${zs_args[@]}" --detach 2>&1)" || replay_rc=$?
         printf '%s\n' "$replay_out" >"$job/replay.out"
-        run_id="$(extract_run_id "$replay_out")"
+        # Authority comes only from a CLEAN replay: a nonzero exit may carry a
+        # conflicting run id in its error text (e.g. "submission key already
+        # identifies a different admitted run (<id>)") — binding that would
+        # point stop/status at someone else's run.
+        if [ "$replay_rc" -eq 0 ]; then
+          run_id="$(extract_run_id "$replay_out")"
+        fi
         if [ -n "$run_id" ]; then
           receipt_state "$job" active "run reconciled by replaying frozen submission" "$run_id"
           pass "reconciled run id: $run_id"
@@ -939,19 +993,12 @@ status() {
     esac
   fi
 
-  # Keep the delivery token fresh: the zeroshot connection is a submit-time
-  # snapshot, while GH_HOST credentials rotate on exe.dev's side and App
-  # installation tokens expire after one hour. Re-sync on every status check
-  # so a late 'deliver' node never binds an expired token — in App mode the
-  # coordinator re-mints the secrets file roughly every 40 minutes.
-  local fresh
-  fresh="$(factory_token 2>/dev/null || true)"
-  if [ -n "$fresh" ]; then
-    printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$fresh" '$t')" \
-      | zeroshot connection set github --json-stdin >/dev/null 2>&1 \
-      && note "delivery token refreshed" \
-      || warn "could not re-sync github connection; delivery may use a stale token"
-  fi
+  # Delivery authority is a submit-time binding: proxy mode resolved gh's
+  # credential into the run env; App mode bound ZEROSHOT_GITHUB_TOKEN_FILE,
+  # which the delivery adapter re-opens per issuance — the coordinator's
+  # re-mint pushes land without any action here. `zeroshot connection set`
+  # after submission does NOT reach a running controller, so there is no
+  # refresh step at this boundary.
 
   local st phase term receipt_urls
   st="$(zeroshot status "$run_id" 2>&1)" || {
@@ -1128,8 +1175,15 @@ done_job() {
     if ! gh_authed api "repos/$repo" >/dev/null 2>&1; then
       fail "done: cannot reach $repo via $(cred_host) (expired App token or broken gh auth) — refresh credentials (contrib/mint-app-token.sh) and retry; refusing to sweep blind"
     fi
-    local feature_branch
-    feature_branch="$(jq -r '.featureBranch // empty' "$job/meta.json")"
+    # Ownership is the executor's delivery head, derived from the run id —
+    # never the checkout/feature branch (native v2 pushes zeroshot/v2-<hash>).
+    # Without a run id we cannot name this attempt's delivery; any linked PR
+    # is then unverifiable and blocks the sweep.
+    local delivery_head=""
+    [ -n "$run_id" ] && delivery_head="$(delivery_head_branch "$run_id")"
+    if [ "$state" = "submitting" ] && [ -z "$run_id" ]; then
+      fail "done: receipt is 'submitting' with no run id — a run may exist under an unknown id; reconcile with 'factory status $job_name' first"
+    fi
     if [ -z "$pr_num" ] && [ -n "$issue_num" ]; then
       local candidates cand cand_head
       if ! candidates="$(gh_authed issue view "$issue_num" --repo "$repo" \
@@ -1137,18 +1191,24 @@ done_job() {
           --jq '[.closedByPullRequestsReferences[].number] | join(" ")' 2>/dev/null)"; then
         fail "done: could not query issue #$issue_num for linked PRs — refusing to sweep blind"
       fi
+      if [ -n "$candidates" ] && [ -z "$delivery_head" ]; then
+        fail "done: issue #$issue_num has linked PRs but no run id is recorded — cannot verify delivery ownership; refusing to sweep"
+      fi
       # Issue linkage is discovery, not ownership: a previous attempt may have
-      # closed the same issue. Only a PR whose head is THIS attempt's feature
-      # branch counts as its delivery — anything else must not authorize a sweep.
+      # closed the same issue. Only a PR whose head is THIS run's delivery
+      # branch counts — anything else must not authorize a sweep. A failed
+      # head read is a failed observation, not a non-match.
       for cand in $candidates; do
-        cand_head="$(gh_authed pr view "$cand" --repo "$repo" \
-          --json headRefName --jq '.headRefName // empty' 2>/dev/null || true)"
-        if [ -n "$feature_branch" ] && [ "$cand_head" = "$feature_branch" ]; then
+        if ! cand_head="$(gh_authed pr view "$cand" --repo "$repo" \
+            --json headRefName --jq '.headRefName // empty' 2>/dev/null)"; then
+          fail "done: could not read head of linked PR #$cand — refusing to sweep blind"
+        fi
+        if [ -n "$delivery_head" ] && [ "$cand_head" = "$delivery_head" ]; then
           pr_num="$cand"; break
         fi
       done
       [ -n "$pr_num" ] \
-        || note "issue-linked PRs (if any) belong to other branches — none is this attempt's delivery"
+        || note "issue-linked PRs (if any) belong to other deliveries — none is this run's"
     fi
     if [ -n "$pr_num" ]; then
       if ! pr_json="$(gh_authed pr view "$pr_num" --repo "$repo" \
@@ -1158,8 +1218,8 @@ done_job() {
       pr_state="$(jq -r '.state // empty' <<<"$pr_json")"
       pr_head="$(jq -r '.headRefName // empty' <<<"$pr_json")"
       [ -n "$pr_state" ] || fail "done: PR #$pr_num returned no state — refusing to sweep blind"
-      if [ -n "$feature_branch" ] && [ "$pr_head" != "$feature_branch" ]; then
-        fail "done: PR #$pr_num head '$pr_head' is not this attempt's branch '$feature_branch' — refusing to sweep on another attempt's PR"
+      if [ -n "$delivery_head" ] && [ "$pr_head" != "$delivery_head" ]; then
+        fail "done: PR #$pr_num head '$pr_head' is not this run's delivery head '$delivery_head' — refusing to sweep on another delivery's PR"
       fi
     fi
     case "$pr_state" in

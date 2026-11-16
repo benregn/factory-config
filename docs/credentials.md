@@ -6,8 +6,8 @@ mechanisms exist, fed from one token file:
 | Mechanism | Used by | Where the secret lives |
 | --- | --- | --- |
 | `factory-git-credential` helper | `git fetch/push` over HTTPS in the job checkout, including inside the detached Zeroshot controller | `~/.local/state/factory/secrets/github-token` (0600) |
-| `zeroshot connection github` | the `deliver` node's `github.GH_TOKEN` binding (PR/MR API) | Zeroshot's local connection store |
-| `GH_TOKEN` env inside `factory run` | the issue fetch (`gh issue view`) | read from the same file at run time |
+| `ZEROSHOT_GITHUB_TOKEN_FILE` | the `deliver` node's PR/MR API + git authority (App mode) — zeroshot's trusted token file, re-read per issuance, so a re-minted file refreshes a live run | `~/.local/state/factory/secrets/github-token` (0600) |
+| `GH_TOKEN` env inside `factory run` | the issue fetch (`gh issue view`) | read from the same file at run time (per-command only — never exported into the zeroshot env, where it would shadow the file) |
 
 Nothing writes the token into Nix, command arguments, git remotes, runtime JSON,
 issue text, or job files other than the 0600 secrets file.
@@ -145,9 +145,11 @@ there is no `mint-app-token.sh` step, no token file, and usually no
 extractable token at all (`gh auth token` may print nothing while `gh api`
 works fine). `factory-git-credential` exits silently on the internal host so
 git proceeds unauthenticated and the proxy answers; the `github.GH_TOKEN`
-delivery connection is synced with whatever `gh auth token` yields, or the
-placeholder `exe-ambient` — it exists only to satisfy the binding while the
-proxy does the real auth. `factory status` re-syncs it on each check.
+delivery connection is synced at submit with whatever `gh auth token` yields,
+or the placeholder `exe-ambient` — it exists only to satisfy the binding
+while the proxy does the real auth. (Post-submit `zeroshot connection set`
+does NOT reach a running controller — the binding is a submit-time snapshot,
+which is why App mode uses the re-read token file instead.)
 
 PR delivery additionally requires a **forge identity** Zeroshot discovers via
 `gh auth token --hostname <remote host>`; `factory run` also passes

@@ -69,6 +69,10 @@ cat ~/.local/state/factory/active 2>/dev/null
 
 # 1. Credentials (~1h token lifetime in App mode — mint right before run)
 #    App mode: install -m 0600 /dev/stdin ~/.local/state/factory/secrets/github-token
+#      The file IS the delivery authority: `factory run` binds
+#      ZEROSHOT_GITHUB_TOKEN_FILE at submit (never a static GH_TOKEN), and
+#      zeroshot re-reads the file per token issuance — so re-writing it
+#      mid-run refreshes a live run's delivery credential.
 #    Proxy mode: nothing — GH_HOST ambient auth (bootstrap persisted it)
 
 # 2. Stage the job checkout — clone at the locked revision, feature branch,
@@ -146,8 +150,10 @@ swept, its orphaned `devenv-state/<checkout>` is safe to `rm -rf` (check with
 `factory done <job>` verifies the run is terminal and the delivered PR is
 authoritatively `MERGED` or `CLOSED` — it **fails closed**: expired App token,
 any `gh` error, an unreadable PR state, or a linked PR whose head is not this
-attempt's feature branch (a previous attempt's delivery must never authorize
-this sweep) all abort with nothing deleted; an open PR is never swept
+run's delivery branch `zeroshot/v2-<sha256(run_id)[:20]>` (another delivery
+must never authorize this sweep — ownership is the executor's delivery head,
+never the checkout branch) all abort with nothing deleted; an open PR is
+never swept
 (`--force` only bypasses the non-terminal-run and dirty-checkout gates, and
 the dirtiness check counts untracked files too). On success it archives
 receipt + meta + `zeroshot

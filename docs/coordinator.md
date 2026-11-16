@@ -119,7 +119,7 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_READY_LABEL`       | `factory:ready`                                                   |
 | `FACTORY_CONTROL_POLL_SECONDS`      | `60`                                                              |
 | `FACTORY_CONTROL_TICK_SECONDS`      | `30`                                                              |
-| `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs |
+| `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs. Propagated into `factory run` (frozen into `meta.json`) — control is authoritative, the worker default never wins |
 | `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
 | `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
 | `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
@@ -187,9 +187,9 @@ new `--attempt N`, which stages a fresh branch and PR.
 | Lost submit reply (ssh died during `run`) | Receipt reads `submitting`; `factory status` replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. Never a second `run` invocation. |
 | Deadline exceeded (RUNNING)               | `factory stop` → `stopping` + one escalation comment, lease held. Reconcile owns it: terminal receipt → `failed` (deadline context kept); still live → `factory stop` re-issued every `STOP_RETRY_SECONDS`. A stop request is never treated as a stop confirmation. |
 | Worker unreachable                        | `TransientError` → job stays put, retried next tick. ssh exit 255 (transport failure) counts as unreachable — the remote verb may have run. |
-| Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`; git transport picks it up per request and the next `factory status` re-syncs the deliver node's connection. Runs may exceed one hour. |
+| Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`. App-mode submits bind `ZEROSHOT_GITHUB_TOKEN_FILE` (no static `GH_TOKEN`, no `github` connection): the delivery adapter re-opens the file per issuance, so pushes land on a live run. Runs may exceed one hour. |
 | Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged` or `closed`. |
-| Linked PR from another attempt            | PR discovery binds only a PR whose head is this attempt's feature branch; `factory done` verifies the same before sweeping. |
+| Linked PR from another attempt            | PR ownership is the executor's delivery head `zeroshot/v2-<sha256(run_id)[:20]>` — derived from the run id, never the checkout branch. Discovery binds only that head; `factory done` verifies the same before sweeping, and refuses when no run id exists to verify against. |
 | meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 
