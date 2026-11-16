@@ -355,6 +355,28 @@ class CoordinatorTest(unittest.TestCase):
             "SELECT comment_body FROM outbox").fetchall()]
         self.assertTrue(any("deadline" in b for b in bodies))
 
+    def test_token_refresh_pushes_when_stale(self):
+        job = self.enqueue()
+        self.coord.tick()
+        self.assertEqual(len(self.mint_log.read_text().splitlines()), 1)
+        job = self.refresh(job)
+        self.assertIsNotNone(job.token_pushed_at)
+        # Simulate a run outliving the 40-minute refresh interval.
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z' WHERE id = ?",
+            (job.id,))
+        self.coord.db.conn.commit()
+        self.coord.tick()
+        self.assertEqual(len(self.mint_log.read_text().splitlines()), 2)
+        self.assertEqual(len(self.ssh_calls("/dev/stdin")), 2)
+
+    def test_token_no_refresh_when_fresh(self):
+        job = self.enqueue()
+        self.coord.tick()  # push #1 stamps token_pushed_at = now
+        self.coord.tick()  # RUNNING but token is fresh: no re-mint, no re-push
+        self.assertEqual(len(self.mint_log.read_text().splitlines()), 1)
+        self.assertEqual(len(self.ssh_calls("/dev/stdin")), 1)
+
     def test_failed_receipt_marks_failed(self):
         job = self.enqueue()
         self.coord.tick()

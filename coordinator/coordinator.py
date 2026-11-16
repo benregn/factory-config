@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   status_comment_id INTEGER,
   fail_reason       TEXT,
   deadline_at       TEXT,
+  token_pushed_at   TEXT,                    -- last worker secrets-file push
   retry_count       INTEGER NOT NULL DEFAULT 0,
   successor_of      INTEGER,
   created_at        TEXT NOT NULL,
@@ -149,11 +150,15 @@ class Config:
     installation_id: str = ""
     app_key: str = ""
     gh_token: str = ""                # preseeded control token (proxy/dev mode)
-    deadline_minutes: int = 45
+    deadline_minutes: int = 240            # pure runaway guard — mid-run
+                                           # token refresh removes the 1h
+                                           # installation-token ceiling
     lease_minutes: int = 360
     tick_seconds: int = 30
     poll_seconds: int = 60
     ready_label: str = "factory:ready"
+    token_refresh_seconds: int = 2400      # re-mint+push while RUNNING; App
+                                           # tokens live 1h, 20min of slack
     ssh_timeout: int = 300
     api_timeout: int = 60
 
@@ -176,11 +181,13 @@ class Config:
             installation_id=env.get("FACTORY_APP_INSTALLATION_ID", ""),
             app_key=env.get("FACTORY_APP_KEY", ""),
             gh_token=env.get("FACTORY_CONTROL_GH_TOKEN", ""),
-            deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "45")),
+            deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "240")),
             lease_minutes=int(env.get("FACTORY_CONTROL_LEASE_MINUTES", "360")),
             tick_seconds=int(env.get("FACTORY_CONTROL_TICK_SECONDS", "30")),
             poll_seconds=int(env.get("FACTORY_CONTROL_POLL_SECONDS", "60")),
             ready_label=env.get("FACTORY_CONTROL_READY_LABEL", "factory:ready"),
+            token_refresh_seconds=int(
+                env.get("FACTORY_CONTROL_TOKEN_REFRESH_SECONDS", "2400")),
         )
 
 
@@ -205,6 +212,7 @@ class Job:
     status_comment_id: int | None = None
     fail_reason: str | None = None
     deadline_at: str | None = None
+    token_pushed_at: str | None = None
     created_at: str = ""
     updated_at: str = ""
 
@@ -219,6 +227,7 @@ class Job:
             base_sha=r["base_sha"], job_dir=r["job_dir"], pr_url=r["pr_url"],
             pr_number=r["pr_number"], status_comment_id=r["status_comment_id"],
             fail_reason=r["fail_reason"], deadline_at=r["deadline_at"],
+            token_pushed_at=r["token_pushed_at"],
             created_at=r["created_at"], updated_at=r["updated_at"],
         )
 
@@ -237,6 +246,12 @@ class Database:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        for col in ("token_pushed_at",):  # pre-existing DBs
+            cols = {r["name"] for r in
+                    self.conn.execute("PRAGMA table_info(jobs)")}
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
+                self.conn.commit()
 
     def get(self, job_id: int) -> Job:
         return Job.from_row(self.conn.execute(
@@ -524,6 +539,7 @@ class Coordinator:
         self.release_expired_leases()
         self.claim_queued()
         self.advance()
+        self.refresh_worker_tokens()
         self.reconcile()
         self.enforce_deadlines()
         self.review_prs()
@@ -588,6 +604,7 @@ class Coordinator:
             if self.cfg.app_id:  # App mode: control mints and pushes the token
                 token = self.runner.mint()
                 self.runner.install_token(token)
+                self.db.update(job, token_pushed_at=iso(utcnow()))
                 self.log(f"job {job.submission_key}: token pushed")
             self.runner.factory(
                 self.cfg.driver_dir, "stage", job.issue_url,
@@ -655,6 +672,28 @@ class Coordinator:
             return json.loads(self.runner.cat(f"{job.job_dir}/receipt.json"))
         except (FactoryError, TransientError, json.JSONDecodeError) as e:
             raise TransientError(f"receipt unreadable: {e}") from e
+
+    # --------------------------------------------------- token refresh --
+    def refresh_worker_tokens(self) -> None:
+        """App installation tokens live one hour; a RUNNING job may outlive
+        one. Re-mint on control (the App key never leaves) and push the file
+        to the worker — git transport picks it up on the next credential
+        request, and the following `factory status` re-syncs the deliver
+        node's connection binding. Proxy mode needs nothing: the worker's
+        gh credential rotates on exe.dev's side."""
+        if not self.cfg.app_id:
+            return
+        for job in self.db.jobs_in(State.RUNNING):
+            pushed = parse_iso(job.token_pushed_at) if job.token_pushed_at else None
+            if pushed and utcnow() - pushed < timedelta(
+                    seconds=self.cfg.token_refresh_seconds):
+                continue
+            try:
+                self.runner.install_token(self.runner.mint())
+            except TransientError:
+                continue  # worker unreachable — retry next tick
+            self.db.update(job, token_pushed_at=iso(utcnow()))
+            self.log(f"job {job.submission_key}: worker token refreshed")
 
     # ----------------------------------------------------------- reconcile --
     def reconcile(self) -> None:
@@ -774,8 +813,12 @@ class Coordinator:
             return
         if state not in ("MERGED", "CLOSED"):
             raise TransientError(f"unrecognized pr state {state!r}")
-        # Self-gating: `done` re-verifies everything before sweeping.
+        # Self-gating: `done` re-verifies everything before sweeping — but it
+        # calls gh on the worker, and a PR may have sat for days, so refresh
+        # the pushed token first (App mode only; failure defers to next tick).
         try:
+            if self.cfg.app_id:
+                self.runner.install_token(self.runner.mint())
             self.runner.factory(
                 self.cfg.driver_dir, "done", job.job_dir or "",
                 timeout=self.cfg.ssh_timeout)

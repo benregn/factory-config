@@ -119,7 +119,8 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_READY_LABEL`       | `factory:ready`                                                   |
 | `FACTORY_CONTROL_POLL_SECONDS`      | `60`                                                              |
 | `FACTORY_CONTROL_TICK_SECONDS`      | `30`                                                              |
-| `FACTORY_CONTROL_DEADLINE_MINUTES`  | `45` — RUNNING jobs past this are `factory stop`ped + escalated   |
+| `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs |
+| `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
 | `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
 | `FACTORY_CONTROL_{GH,SSH,MINT}_BIN` | `gh` / `ssh` / `contrib/mint-app-token.sh`                        |
@@ -183,7 +184,7 @@ new `--attempt N`, which stages a fresh branch and PR.
 | Lost submit reply (ssh died during `run`) | Job's receipt appears as `submitting` → reconciles by submission key; never a second run.                                   |
 | Deadline exceeded (RUNNING)               | `factory stop`, one escalation comment, `failed`.                                                                           |
 | Worker unreachable                        | `TransientError` → job stays put, retried next tick.                                                                        |
-| Token expiry mid-run                      | Mint+push per submission; control-side `gh` calls mint lazily in-process.                                                   |
+| Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`; git transport picks it up per request and the next `factory status` re-syncs the deliver node's connection. Runs may exceed one hour. |
 | Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged`.                                                         |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 
