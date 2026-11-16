@@ -128,7 +128,7 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
 | `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
-| `FACTORY_CONTROL_{GH,SSH,MINT}_BIN` | `gh` / `ssh` / `contrib/mint-app-token.sh`                        |
+| `FACTORY_CONTROL_{GH,SSH,DEVENV,MINT}_BIN` | `gh` / `ssh` / `~/.nix-profile/bin/devenv` / `contrib/mint-app-token.sh` |
 
 After editing the env file: `systemctl --user restart factory-coordinator`.
 

@@ -159,6 +159,10 @@ class Config:
     allowed_repo: str = ""
     gh_bin: str = "gh"
     ssh_bin: str = "ssh"
+    devenv_bin: str = "~/.nix-profile/bin/devenv"   # worker-side devenv; non-
+                                                    # interactive ssh skips
+                                                    # ~/.profile, so PATH
+                                                    # alone can't find it
     mint_bin: str = "contrib/mint-app-token.sh"
     app_id: str = ""
     installation_id: str = ""
@@ -218,6 +222,8 @@ class Config:
             allowed_repo=env.get("FACTORY_ALLOWED_REPO", ""),
             gh_bin=env.get("FACTORY_CONTROL_GH_BIN", "gh"),
             ssh_bin=env.get("FACTORY_CONTROL_SSH_BIN", "ssh"),
+            devenv_bin=env.get("FACTORY_CONTROL_DEVENV_BIN",
+                               "~/.nix-profile/bin/devenv"),
             mint_bin=env.get("FACTORY_CONTROL_MINT_BIN", "contrib/mint-app-token.sh"),
             app_id=env.get("FACTORY_APP_ID", ""),
             installation_id=env.get("FACTORY_APP_INSTALLATION_ID", ""),
@@ -397,7 +403,8 @@ class Runner:
             prefix = " ".join(
                 f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
         remote = (
-            f"cd {self._rp(cwd)} && {prefix}exec devenv --profile factory shell"
+            f"cd {self._rp(cwd)} && {prefix}exec "
+            f"{self._rp(self.cfg.devenv_bin)} --profile factory shell"
             f" factory {verb} " + " ".join(self._arg(a) for a in args)
         )
         return self.ssh(remote, timeout=timeout)
