@@ -250,6 +250,42 @@ def write_exe(path: Path, body: str) -> str:
     return str(path)
 
 
+class ConfigEnvFileTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env_file = Path(self.tmp.name) / "env"
+        self._saved = {k: os.environ.get(k) for k in
+                       ("FACTORY_CONTROL_ENV", "FACTORY_APP_ID",
+                        "FACTORY_CONTROL_TICK_SECONDS")}
+        os.environ["FACTORY_CONTROL_ENV"] = str(self.env_file)
+
+    def tearDown(self) -> None:
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def test_env_file_fills_gaps_and_real_env_wins(self):
+        self.env_file.write_text(
+            "# comment\nFACTORY_APP_ID=123\n"
+            "export FACTORY_CONTROL_TICK_SECONDS='9'\n\n")
+        os.environ.pop("FACTORY_APP_ID", None)
+        os.environ.pop("FACTORY_CONTROL_TICK_SECONDS", None)
+        cfg = Config.from_env()
+        self.assertEqual(cfg.app_id, "123")
+        self.assertEqual(cfg.tick_seconds, 9)
+        os.environ["FACTORY_APP_ID"] = "override"
+        cfg = Config.from_env()
+        self.assertEqual(cfg.app_id, "override")
+
+    def test_missing_env_file_is_not_an_error(self):
+        os.environ.pop("FACTORY_APP_ID", None)
+        cfg = Config.from_env()
+        self.assertEqual(cfg.app_id, "")
+
+
 class CoordinatorTest(unittest.TestCase):
     def setUp(self) -> None:
         self._env = {}

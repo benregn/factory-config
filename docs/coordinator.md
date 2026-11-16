@@ -156,7 +156,10 @@ devenv --profile control shell -- \
 ## Operator commands
 
 Run from `~/factory-control/factory-config` inside `devenv --profile
-control shell --` (or without the wrapper if the tools are on PATH):
+control shell --` (or without the wrapper if the tools are on PATH).
+CLI verbs load `~/.config/factory-control/env` for unset variables, so
+manual commands see the same configuration as the service (real env
+wins; `FACTORY_CONTROL_ENV` overrides the file path):
 
 | Command                | Does                                                                                |
 | ---------------------- | ----------------------------------------------------------------------------------- |

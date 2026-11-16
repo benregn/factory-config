@@ -178,8 +178,34 @@ class Config:
     ssh_timeout: int = 300
     api_timeout: int = 60
 
+    @staticmethod
+    def _load_env_file() -> None:
+        """Fill env gaps from the control env file so interactive CLI verbs
+        see the same configuration the systemd unit gets via EnvironmentFile.
+        Real environment values always win."""
+        path = Path(os.environ.get(
+            "FACTORY_CONTROL_ENV",
+            str(Path.home() / ".config/factory-control/env")))
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            return
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
+            key, _, val = line.partition("=")
+            key = key.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            if key:
+                os.environ.setdefault(key, val)
+
     @classmethod
     def from_env(cls) -> Config:
+        cls._load_env_file()
         env = os.environ
         return cls(
             db_path=Path(env.get(
