@@ -12,25 +12,66 @@ factory-config checkout, App key, env file, worker ssh key, linger,
 systemd unit, `profiles.control` prebuild), and the worker VM is
 bootstrapped per `docs/operations.md`.
 
+## Bootstrap guide
+
+**You supply**
+
+| Item | Flag |
+| --- | --- |
+| Small Linux VM (~1 vCPU, ~10 GB disk), ssh access | — |
+| Allowlisted repo `OWNER/REPO` | `--repo` (required) |
+| Worker VM ssh target | `--worker` (required) |
+| GitHub App id + installation id (from `docs/credentials.md`) | `--app-id`, `--installation-id` |
+| App private key PEM | `--app-key` |
+| Clone auth for the private repo: exe.dev github integration on the VM, **or** an installation token file | auto-detected, else `--token-file` |
+| Optional: pinned rev, `--install-nix` if Nix absent, `--start` | `--rev`, `--install-nix`, `--start` |
+
+**You run**
+
+```sh
+scp bootstrap-control.sh app.private-key.pem <control-vm>:~/
+ssh <control-vm>
+./bootstrap-control.sh --repo OWNER/REPO --worker factory-runner \
+  --app-id N --installation-id M --app-key app.private-key.pem \
+  [--token-file tok | --install-nix | --rev SHA | --start]
+```
+
+`--app-key` is copied into `~/.config/factory-control/` and the env file
+points there — you can remove the home-dir original afterward.
+
+**Then**
+
+1. If warned, add the printed `~/.ssh/factory-control.pub` to the
+   worker's `authorized_keys`, re-run the script (idempotent).
+2. Review `~/.config/factory-control/env`.
+3. `systemctl --user start factory-coordinator.service` (skip if
+   `--start`), watch `journalctl --user -fu factory-coordinator.service`.
+4. Smoke: `coordinator.py list` inside the control profile — see Smoke
+   checks below.
+
+The script is rerunnable: re-running after fixing a flagged problem
+resumes where it left off, and never duplicates env entries or ssh
+config blocks.
+
 ## Topology
 
-| | control VM (`factory-control`) | worker VM (`factory-runner`) |
-| --- | --- | --- |
-| Runs | `coordinator.py loop` (systemd user service) | `factory` verbs, only when ssh'd |
-| Holds | coordinator DB, App **private key**, env file | minted hourly App tokens, job checkouts |
-| Never holds | job checkouts, run state | the App private key |
+|             | control VM (`factory-control`)                | worker VM (`factory-runner`)            |
+| ----------- | --------------------------------------------- | --------------------------------------- |
+| Runs        | `coordinator.py loop` (systemd user service)  | `factory` verbs, only when ssh'd        |
+| Holds       | coordinator DB, App **private key**, env file | minted hourly App tokens, job checkouts |
+| Never holds | job checkouts, run state                      | the App private key                     |
 
 ## Where things live
 
-| Path | Contents |
-| --- | --- |
-| `~/factory-control/factory-config/` | Control's clone of this repo, pinned rev. |
-| `~/.config/factory-control/env` | Coordinator configuration (`systemd EnvironmentFile`). |
-| `~/.config/factory-control/app.private-key.pem` | GitHub App private key, 0600. |
-| `~/.local/state/factory-control/coordinator.db` | Jobs, repo leases, comment outbox (SQLite WAL). |
-| `~/.local/state/factory-control/secrets/` | 0700 dir; holds the re-clone token if token auth was used. |
-| `~/.ssh/factory-control{,.pub}` | Dedicated worker keypair; `Host` block in `~/.ssh/config`. |
-| `~/.config/systemd/user/factory-coordinator.service` | The unit. |
+| Path                                                 | Contents                                                   |
+| ---------------------------------------------------- | ---------------------------------------------------------- |
+| `~/factory-control/factory-config/`                  | Control's clone of this repo, pinned rev.                  |
+| `~/.config/factory-control/env`                      | Coordinator configuration (`systemd EnvironmentFile`).     |
+| `~/.config/factory-control/app.private-key.pem`      | GitHub App private key, 0600.                              |
+| `~/.local/state/factory-control/coordinator.db`      | Jobs, repo leases, comment outbox (SQLite WAL).            |
+| `~/.local/state/factory-control/secrets/`            | 0700 dir; holds the re-clone token if token auth was used. |
+| `~/.ssh/factory-control{,.pub}`                      | Dedicated worker keypair; `Host` block in `~/.ssh/config`. |
+| `~/.config/systemd/user/factory-coordinator.service` | The unit.                                                  |
 
 On the **worker** side (reached only over ssh): `~/factory-work/_driver`
 is the long-lived staging checkout — never a job workspace, never swept.
@@ -60,28 +101,28 @@ Start order matters on first boot: review the env file **before**
 
 Plain `KEY=value`, merge-preserved across bootstrap re-runs. Required:
 
-| Key | Meaning |
-| --- | --- |
-| `FACTORY_ALLOWED_REPO` | `OWNER/REPO` — the only repository the poller and `enqueue` accept. |
-| `FACTORY_CONTROL_WORKER` | ssh alias of the worker VM (see `~/.ssh/config`). |
-| `FACTORY_APP_ID` / `FACTORY_APP_INSTALLATION_ID` | GitHub App identifiers for minting. |
-| `FACTORY_APP_KEY` | Path to the App private key (control-side only). |
+| Key                                              | Meaning                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------- |
+| `FACTORY_ALLOWED_REPO`                           | `OWNER/REPO` — the only repository the poller and `enqueue` accept. |
+| `FACTORY_CONTROL_WORKER`                         | ssh alias of the worker VM (see `~/.ssh/config`).                   |
+| `FACTORY_APP_ID` / `FACTORY_APP_INSTALLATION_ID` | GitHub App identifiers for minting.                                 |
+| `FACTORY_APP_KEY`                                | Path to the App private key (control-side only).                    |
 
 Optional overrides (defaults in parentheses):
 
-| Key | Default |
-| --- | --- |
-| `FACTORY_CONTROL_DRIVER` | `~/factory-work/_driver` (worker-side staging checkout) |
-| `FACTORY_CONTROL_WORK_ROOT` | `~/factory-work` |
-| `FACTORY_CONTROL_WORKER_STATE` | `~/.local/state/factory` |
-| `FACTORY_CONTROL_DB` | `$FACTORY_CONTROL_STATE/coordinator.db` |
-| `FACTORY_CONTROL_READY_LABEL` | `factory:ready` |
-| `FACTORY_CONTROL_POLL_SECONDS` | `60` |
-| `FACTORY_CONTROL_TICK_SECONDS` | `30` |
-| `FACTORY_CONTROL_DEADLINE_MINUTES` | `45` — RUNNING jobs past this are `factory stop`ped + escalated |
-| `FACTORY_CONTROL_LEASE_MINUTES` | `360` — one active job per repo; leases expire |
-| `FACTORY_CONTROL_GH_TOKEN` | preseeded control-side token (proxy/dev mode; else minted lazily) |
-| `FACTORY_CONTROL_{GH,SSH,MINT}_BIN` | `gh` / `ssh` / `contrib/mint-app-token.sh` |
+| Key                                 | Default                                                           |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| `FACTORY_CONTROL_DRIVER`            | `~/factory-work/_driver` (worker-side staging checkout)           |
+| `FACTORY_CONTROL_WORK_ROOT`         | `~/factory-work`                                                  |
+| `FACTORY_CONTROL_WORKER_STATE`      | `~/.local/state/factory`                                          |
+| `FACTORY_CONTROL_DB`                | `$FACTORY_CONTROL_STATE/coordinator.db`                           |
+| `FACTORY_CONTROL_READY_LABEL`       | `factory:ready`                                                   |
+| `FACTORY_CONTROL_POLL_SECONDS`      | `60`                                                              |
+| `FACTORY_CONTROL_TICK_SECONDS`      | `30`                                                              |
+| `FACTORY_CONTROL_DEADLINE_MINUTES`  | `45` — RUNNING jobs past this are `factory stop`ped + escalated   |
+| `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
+| `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
+| `FACTORY_CONTROL_{GH,SSH,MINT}_BIN` | `gh` / `ssh` / `contrib/mint-app-token.sh`                        |
 
 After editing the env file: `systemctl --user restart factory-coordinator`.
 
@@ -111,14 +152,14 @@ devenv --profile control shell -- \
 Run from `~/factory-control/factory-config` inside `devenv --profile
 control shell --` (or without the wrapper if the tools are on PATH):
 
-| Command | Does |
-| --- | --- |
-| `coordinator.py list` | Job table: state, attempt, key, PR. |
-| `coordinator.py tick` | One full reconciliation pass (poll→claim→advance→reconcile→deadlines→review→flush). |
-| `coordinator.py poll` | One intake poll, ignoring the interval. |
-| `coordinator.py flush` | Post pending outbox comments now. |
-| `coordinator.py loop` | Tick forever — what the unit runs. |
-| `coordinator.py init` | Create DB/schema (bootstrap's smoke does this implicitly). |
+| Command                | Does                                                                                |
+| ---------------------- | ----------------------------------------------------------------------------------- |
+| `coordinator.py list`  | Job table: state, attempt, key, PR.                                                 |
+| `coordinator.py tick`  | One full reconciliation pass (poll→claim→advance→reconcile→deadlines→review→flush). |
+| `coordinator.py poll`  | One intake poll, ignoring the interval.                                             |
+| `coordinator.py flush` | Post pending outbox comments now.                                                   |
+| `coordinator.py loop`  | Tick forever — what the unit runs.                                                  |
+| `coordinator.py init`  | Create DB/schema (bootstrap's smoke does this implicitly).                          |
 
 Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 'select * from jobs;'` — the `sqlite3` CLI is in the control profile.
@@ -136,15 +177,15 @@ new `--attempt N`, which stages a fresh branch and PR.
 
 ## Failure & recovery semantics
 
-| Situation | Behavior |
-| --- | --- |
-| Service restart / `kill -9` | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
-| Lost submit reply (ssh died during `run`) | Job's receipt appears as `submitting` → reconciles by submission key; never a second run. |
-| Deadline exceeded (RUNNING) | `factory stop`, one escalation comment, `failed`. |
-| Worker unreachable | `TransientError` → job stays put, retried next tick. |
-| Token expiry mid-run | Mint+push per submission; control-side `gh` calls mint lazily in-process. |
-| Merged/closed PR | `factory done` (self-gating — open PRs are never swept) → `merged`. |
-| Ineligible labeled issue | one `needs-decision` comment; never retried. |
+| Situation                                 | Behavior                                                                                                                    |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Service restart / `kill -9`               | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
+| Lost submit reply (ssh died during `run`) | Job's receipt appears as `submitting` → reconciles by submission key; never a second run.                                   |
+| Deadline exceeded (RUNNING)               | `factory stop`, one escalation comment, `failed`.                                                                           |
+| Worker unreachable                        | `TransientError` → job stays put, retried next tick.                                                                        |
+| Token expiry mid-run                      | Mint+push per submission; control-side `gh` calls mint lazily in-process.                                                   |
+| Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged`.                                                         |
+| Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 
 Every worker effect is one ssh argv carrying a quoted remote command;
 tokens travel only on ssh stdin. No secret reaches the DB, logs,
