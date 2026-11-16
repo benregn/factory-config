@@ -152,6 +152,8 @@ class Config:
     deadline_minutes: int = 45
     lease_minutes: int = 360
     tick_seconds: int = 30
+    poll_seconds: int = 60
+    ready_label: str = "factory:ready"
     ssh_timeout: int = 300
     api_timeout: int = 60
 
@@ -177,6 +179,8 @@ class Config:
             deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "45")),
             lease_minutes=int(env.get("FACTORY_CONTROL_LEASE_MINUTES", "360")),
             tick_seconds=int(env.get("FACTORY_CONTROL_TICK_SECONDS", "30")),
+            poll_seconds=int(env.get("FACTORY_CONTROL_POLL_SECONDS", "60")),
+            ready_label=env.get("FACTORY_CONTROL_READY_LABEL", "factory:ready"),
         )
 
 
@@ -392,6 +396,7 @@ class Coordinator:
         self.db = Database(cfg.db_path)
         self.runner = Runner(cfg)
         self.log = log
+        self._last_poll = 0.0
 
     # ------------------------------------------------------------- intake --
     def enqueue(self, issue_url: str, attempt: int | None = None) -> Job:
@@ -399,38 +404,123 @@ class Coordinator:
         repo = f"{owner}/{repo_name}"
         if self.cfg.allowed_repo and repo != self.cfg.allowed_repo:
             raise ValueError(f"repo {repo} not allowlisted ({self.cfg.allowed_repo})")
-        raw = self.runner.gh(
-            "issue", "view", issue_url, "--json", "id,title,body")
-        info = json.loads(raw)
-        digest = hashlib.sha256(
-            f"{info.get('title', '')}\n{info.get('body') or ''}".encode()
-        ).hexdigest()
+        info = json.loads(self.runner.gh(
+            "issue", "view", issue_url, "--json", "id,title,body"))
+        job = self._create_job(
+            owner=owner, repo_name=repo_name, number=number, url=issue_url,
+            node_id=info.get("id"), title=info.get("title", ""),
+            body=info.get("body") or "", attempt=attempt)
+        self.queue_comment(
+            job.id,
+            f"factory: queued — attempt {job.attempt} · key `{job.submission_key}`")
+        return job
+
+    def _create_job(self, *, owner: str, repo_name: str, number: int,
+                    url: str, node_id: str | None, title: str, body: str,
+                    attempt: int | None = None,
+                    state: State = State.QUEUED) -> Job:
+        repo = f"{owner}/{repo_name}"
+        digest = hashlib.sha256(f"{title}\n{body}".encode()).hexdigest()
         if attempt is None:
             row = self.db.conn.execute(
-                "SELECT COALESCE(MAX(attempt), 0) + 1 AS a FROM jobs WHERE repo = ? AND issue_number = ?",
+                "SELECT COALESCE(MAX(attempt), 0) + 1 AS a"
+                " FROM jobs WHERE repo = ? AND issue_number = ?",
                 (repo, number)).fetchone()
             attempt = row["a"]
         job_name = f"{owner}-{repo_name}-issue-{number}-a{attempt}"
-        workspace = f"{self.cfg.work_root}/{repo_name}-issue-{number}-a{attempt}"
-        job_dir = f"{self.cfg.worker_state}/jobs/{job_name}"
-        branch = f"factory/issue-{number}-a{attempt}"
         now = iso(utcnow())
         cur = self.db.conn.execute(
             """INSERT INTO jobs (issue_node_id, repo, issue_number, issue_url,
                content_digest, attempt, submission_key, state, workspace,
                branch, job_dir, created_at, updated_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (info.get("id"), repo, number, issue_url, digest, attempt,
-             job_name, str(State.QUEUED), workspace, branch, job_dir, now, now),
+            (node_id, repo, number, url, digest, attempt, job_name,
+             str(state), f"{self.cfg.work_root}/{repo_name}-issue-{number}-a{attempt}",
+             f"factory/issue-{number}-a{attempt}",
+             f"{self.cfg.worker_state}/jobs/{job_name}", now, now),
         )
         self.db.conn.commit()
-        self.queue_comment(
-            cur.lastrowid,
-            f"factory: queued — attempt {attempt} · key `{job_name}`")
-        return self.db.jobs_in(State.QUEUED)[-1]
+        return self.db.get(cur.lastrowid)
+
+    def _job_for_issue(self, repo: str, number: int) -> Job | None:
+        row = self.db.conn.execute(
+            "SELECT * FROM jobs WHERE repo = ? AND issue_number = ?"
+            " ORDER BY attempt DESC LIMIT 1", (repo, number)).fetchone()
+        return Job.from_row(row) if row else None
+
+    def poll_intake(self, force: bool = False) -> None:
+        """Scan the ready label on the allowlisted repo. The label only ever
+        creates an issue's FIRST job — retries are `enqueue --attempt N` — but
+        a needs-decision row re-evaluates when the issue content changes."""
+        if not self.cfg.allowed_repo:
+            return
+        if not force and time.time() - self._last_poll < self.cfg.poll_seconds:
+            return
+        self._last_poll = time.time()
+        try:
+            issues = json.loads(self.runner.gh(
+                "issue", "list", "--repo", self.cfg.allowed_repo,
+                "--label", self.cfg.ready_label, "--state", "open",
+                "--json", "number,id,title,body,url", "--limit", "100"))
+        except (TransientError, json.JSONDecodeError) as e:
+            self.log(f"intake poll deferred ({e})")
+            return
+        owner, repo_name = self.cfg.allowed_repo.split("/", 1)
+        for iss in issues:
+            try:
+                self._intake_one(iss, owner, repo_name)
+            except (FactoryError, TransientError, KeyError) as e:
+                self.log(f"intake #{iss.get('number', '?')}: deferred ({e})")
+
+    def _intake_one(self, iss: dict, owner: str, repo_name: str) -> None:
+        number, body = iss["number"], iss.get("body") or ""
+        digest = hashlib.sha256(
+            f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
+        existing = self._job_for_issue(self.cfg.allowed_repo, number)
+
+        if existing is None:
+            if body.strip():
+                job = self._create_job(
+                    owner=owner, repo_name=repo_name, number=number,
+                    url=iss["url"], node_id=iss.get("id"),
+                    title=iss.get("title", ""), body=body)
+                self.queue_comment(
+                    job.id,
+                    f"factory: queued — attempt {job.attempt}"
+                    f" · key `{job.submission_key}`")
+                self.log(f"intake: queued {job.submission_key}")
+            else:
+                job = self._create_job(
+                    owner=owner, repo_name=repo_name, number=number,
+                    url=iss["url"], node_id=iss.get("id"),
+                    title=iss.get("title", ""), body=body,
+                    state=State.NEEDS_DECISION)
+                self.queue_comment(
+                    job.id,
+                    "factory: needs-decision — the issue body is empty. "
+                    "Add a task description; the label stays but nothing "
+                    "runs until the issue describes the work.")
+                self.log(f"intake: needs-decision #{number} (empty body)")
+            return
+
+        if existing.state != State.NEEDS_DECISION or digest == existing.content_digest:
+            return  # handled, or declined already for this exact content
+        # A needs-decision issue whose content changed gets ONE re-evaluation:
+        # now eligible -> queued (the single comment PATCHes in place); still
+        # empty -> stay declined without new comment traffic.
+        if body.strip():
+            self.db.transition(
+                existing, State.QUEUED, content_digest=digest,
+                issue_url=iss["url"])
+            self.queue_comment(
+                existing.id,
+                "factory: queued — issue updated after needs-decision"
+                f" · key `{existing.submission_key}`")
+            self.log(f"intake: #{number} recovered to queued after edit")
 
     # --------------------------------------------------------------- tick --
     def tick(self) -> None:
+        self.poll_intake()
         self.release_expired_leases()
         self.claim_queued()
         self.advance()
@@ -770,6 +860,7 @@ def main(argv: list[str] | None = None) -> int:
     enq.add_argument("issue_url")
     enq.add_argument("--attempt", type=int, default=None)
     sub.add_parser("tick", help="one reconciliation+advance pass")
+    sub.add_parser("poll", help="one forced intake poll (ignores interval)")
     sub.add_parser("loop", help="tick forever")
     sub.add_parser("list", help="print job table")
     sub.add_parser("flush", help="post pending outbox comments")
@@ -788,6 +879,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"queued {job.submission_key} ({job.issue_url})")
         elif args.cmd == "tick":
             coord.tick()
+        elif args.cmd == "poll":
+            coord.poll_intake(force=True)
         elif args.cmd == "loop":
             coord.loop()
         elif args.cmd == "list":

@@ -116,8 +116,15 @@ esac
 FAKE_GH = r"""#!/usr/bin/env bash
 set -uo pipefail
 echo "GH: $*" >> "$GH_LOG"
+case " ${STUB_FAIL:-} " in
+  *" issue-list "*) echo "list boom" >&2; exit 1 ;;
+esac
 case "$1" in
-  issue) cat "$GH_FIXTURES/issue.json" ;;
+  issue)
+    case "$2" in
+      list) cat "$GH_FIXTURES/issue_list.json" ;;
+      *)    cat "$GH_FIXTURES/issue.json" ;;
+    esac ;;
   pr)    cat "$GH_FIXTURES/pr.json" ;;
   api)
     case "$*" in
@@ -189,6 +196,7 @@ class CoordinatorTest(unittest.TestCase):
         self.set_issue()
         self.set_graphql()
         self.set_pr("OPEN")
+        self.set_issue_list()
 
     def tearDown(self) -> None:
         for k, v in self._env.items():
@@ -207,6 +215,9 @@ class CoordinatorTest(unittest.TestCase):
 
     def set_pr(self, state: str) -> None:
         (self.fixtures / "pr.json").write_text(json.dumps({"state": state}))
+
+    def set_issue_list(self, issues=()) -> None:
+        (self.fixtures / "issue_list.json").write_text(json.dumps(list(issues)))
 
     def ssh_calls(self, needle: str = "") -> list[str]:
         if not self.ssh_log.exists():
@@ -387,6 +398,75 @@ class CoordinatorTest(unittest.TestCase):
         self.assertGreaterEqual(len(patches), 1)  # later updates PATCH it
         job = self.coord.db.jobs_in(State.AWAITING_REVIEW)[0]
         self.assertEqual(job.status_comment_id, 555)
+
+    # ------------------------------------------------------------ poller --
+    def issue(self, number, title="t", body="b"):
+        return {"number": number, "id": f"I_{number}", "title": title,
+                "body": body, "url": f"https://github.com/o/r/issues/{number}"}
+
+    def test_poll_enqueues_labeled_issue(self):
+        self.set_issue_list([self.issue(7)])
+        self.coord.tick()
+        job = self.coord.db.jobs_in(State.RUNNING, State.CLAIMED,
+                                    State.PREPARING, State.QUEUED)[0]
+        self.assertEqual(job.issue_number, 7)
+        self.assertEqual(job.submission_key, "o-r-issue-7-a1")
+        self.assertTrue(self.ssh_calls("factory run"))  # same tick drove it
+
+    def test_poll_is_idempotent(self):
+        self.set_issue_list([self.issue(7)])
+        self.coord.tick()
+        self.coord.poll_intake(force=True)
+        rows = self.coord.db.conn.execute(
+            "SELECT COUNT(*) c FROM jobs WHERE issue_number = 7").fetchone()
+        self.assertEqual(rows["c"], 1)
+
+    def test_poll_empty_body_needs_decision_once(self):
+        self.set_issue_list([self.issue(8, body="  ")])
+        self.coord.tick()
+        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        self.assertEqual(job.issue_number, 8)
+        self.assertFalse(self.ssh_calls("factory run"))
+        # one needs-decision comment posted; repeat polls add nothing
+        self.coord.poll_intake(force=True)
+        self.coord.flush_outbox()
+        posts = [l for l in self.gh_log.read_text().splitlines()
+                 if "POST" in l and "comments" in l]
+        self.assertEqual(len(posts), 1)
+
+    def test_poll_needs_decision_recovers_on_fix(self):
+        self.set_issue_list([self.issue(8, body="")])
+        self.coord.tick()
+        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        self.set_issue_list([self.issue(8, body="now do the thing")])
+        self.coord.poll_intake(force=True)
+        self.assertEqual(self.refresh(job).state, State.QUEUED)
+
+    def test_poll_skips_tracked_issue(self):
+        job = self.enqueue()  # manual job for issue 5
+        self.set_issue_list([self.issue(5)])
+        self.coord.poll_intake(force=True)
+        rows = self.coord.db.conn.execute(
+            "SELECT COUNT(*) c FROM jobs WHERE issue_number = 5").fetchone()
+        self.assertEqual(rows["c"], 1)
+
+    def test_poll_interval_gates_repeat_calls(self):
+        self.set_issue_list([self.issue(9)])
+        self.coord.tick()
+        first = len([l for l in self.gh_log.read_text().splitlines()
+                     if "issue list" in l])
+        self.coord.tick()  # inside poll_seconds -> no second list call
+        second = len([l for l in self.gh_log.read_text().splitlines()
+                      if "issue list" in l])
+        self.assertEqual(first, 1)
+        self.assertEqual(second, 1)
+
+    def test_poll_gh_failure_defers_without_crash(self):
+        os.environ["STUB_FAIL"] = "issue-list"
+        self.coord.tick()  # must not raise; other phases still run
+        self.assertEqual(
+            self.coord.db.conn.execute("SELECT COUNT(*) c FROM jobs")
+            .fetchone()["c"], 0)
 
 
 if __name__ == "__main__":
