@@ -196,13 +196,27 @@ elif [ -n "$GITHUB_HOST" ]; then
   git -C "$CHECKOUT" checkout --quiet "$PIN_REV"
   ok "factory-config cloned via $GITHUB_HOST at $PIN_REV"
 elif [ -n "$TOKEN_FILE" ] && [ -r "$TOKEN_FILE" ]; then
-  TOKEN="$(cat "$TOKEN_FILE")"
-  install -m 0600 /dev/stdin "$STATE_DIR/secrets/github-token" <<<"$TOKEN"
-  git -c http.extraHeader="Authorization: Bearer $TOKEN" \
+  install -m 0600 "$TOKEN_FILE" "$STATE_DIR/secrets/github-token"
+  # File-fed credential helper (persisted in repo config): the token value
+  # never enters git argv or ps output — the helper cats the 0600 secrets
+  # file only when git asks for credentials. Re-clones and later
+  # `git fetch` reuse the same file.
+  CRED_HELPER="$CONFIG_DIR/clone-credential-helper"
+  cat > "$CRED_HELPER" <<EOS
+#!/bin/sh
+[ "\${1:-}" = "get" ] || exit 0
+echo username=x-access-token
+echo "password=\$(cat "$STATE_DIR/secrets/github-token" 2>/dev/null)"
+EOS
+  chmod 700 "$CRED_HELPER"
+  git -c credential.helper='' \
+    -c "credential.https://github.com.helper=$CRED_HELPER" \
     clone "https://github.com/$REPO_SLUG.git" "$CHECKOUT" \
     || fail "clone with --token-file failed (expired token?)"
+  git -C "$CHECKOUT" config credential.helper ''
+  git -C "$CHECKOUT" config "credential.https://github.com.helper" "$CRED_HELPER"
   git -C "$CHECKOUT" checkout --quiet "$PIN_REV"
-  ok "factory-config cloned at $PIN_REV (token also stored for re-clones)"
+  ok "factory-config cloned at $PIN_REV (helper persisted for re-clones)"
 else
   cat >&2 <<EOF
 FAIL cannot clone $REPO_SLUG (private repo, no auth available).

@@ -422,14 +422,17 @@ stage() {
       || fail "stage: $TOKEN_FILE missing; mint the App token first (docs/credentials.md)"
     mkdir -p "$FACTORY_WORK_ROOT"
     note "cloning $full_repo -> $checkout"
-    if [ -n "${GH_HOST:-}" ]; then
-      git clone "https://$host/$full_repo.git" "$checkout" \
-        || fail "stage: clone failed via $host (test ambient access: git ls-remote https://$host/$full_repo.git)"
-    else
-      git -c http.extraHeader="Authorization: Bearer $(cat "$TOKEN_FILE")" \
-        clone "https://$host/$full_repo.git" "$checkout" \
-        || fail "stage: clone failed — token expired or repo not installed on the App? (docs/credentials.md)"
-    fi
+    # Same credential chain the finished checkout keeps: the audited helper
+    # reads the token file itself, so no token value ever enters git argv
+    # (visible in ps) — unlike an http.extraHeader Bearer value. The helper
+    # covers both modes: github.com -> App token file, $GH_HOST -> gh/proxy.
+    local cred_helper
+    cred_helper="$(command -v factory-git-credential 2>/dev/null || true)"
+    cred_helper="${cred_helper:-factory-git-credential}"
+    git -c credential.helper='' \
+      -c "credential.https://$host.helper=!$cred_helper" \
+      clone "https://$host/$full_repo.git" "$checkout" \
+      || fail "stage: clone failed — proxy: test 'git ls-remote https://$host/$full_repo.git'; App: token expired or repo not installed? (docs/credentials.md)"
     local base
     base="$(git -C "$checkout" rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
     base="${base:-main}"

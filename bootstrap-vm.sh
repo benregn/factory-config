@@ -321,14 +321,14 @@ next steps (operator):
                         is attached (GH_HOST persisted to ~/.config/factory/config)
      b) GitHub App:     install -m 0600 /dev/stdin \\
                           ~/.local/state/factory/secrets/github-token
-  2. clone the project at the TESTED factory revision (the helper is only on
-     PATH inside a factory shell):
-       GH_HOST mode:  gh repo clone OWNER/REPO ~/factory-work/REPO-issue-N-a1
-       App token:     git -c http.extraHeader="Authorization: Bearer \\
-                        $(cat ~/.local/state/factory/secrets/github-token)" \\
-                        clone https://github.com/OWNER/REPO ~/factory-work/REPO-issue-N-a1
-  3. prebuild the environment once before spending model tokens:
-       cd ~/factory-work/<checkout>
-       devenv --profile factory shell factory doctor
-  4. prepare + start services as documented in README.md
+  2. clone ONE driver checkout at the TESTED factory revision (a file-fed
+     credential helper keeps the token out of git argv):
+       GH_HOST mode:  gh repo clone OWNER/REPO ~/factory-work/_driver
+       App token:     git -c credential.helper='!f(){ echo username=x-access-token;
+                        echo "password=\$(cat ~/.local/state/factory/secrets/github-token)"; };f' \\
+                        clone https://github.com/OWNER/REPO ~/factory-work/_driver
+  3. stage each job from the driver (clone + branch + doctor + services +
+     prepare — see docs/operations.md):
+       cd ~/factory-work/_driver
+       devenv --profile factory shell factory stage <issue-url> --attempt 1
 EOF
