@@ -286,6 +286,19 @@ if [ ! -f "$SSH_KEY" ]; then
 else
   ok "worker key $SSH_KEY already exists"
 fi
+# Control drives nix-built ssh (control profile) to the worker; the distro
+# image's GSSAPI* options in /etc/ssh/ssh_config are unparseable by it —
+# a poisoned local config surfaces downstream as opaque remote failures.
+SYS_SSH_CFG=/etc/ssh/ssh_config
+if [ -f "$SYS_SSH_CFG" ] && grep -qE '^[[:space:]]*GSSAPI' "$SYS_SSH_CFG"; then
+  if sudo -n sed -i 's/^\([[:space:]]*\)\(GSSAPI[A-Za-z]*\)/#\1\2/' "$SYS_SSH_CFG" 2>/dev/null; then
+    ok "commented GSSAPI options in $SYS_SSH_CFG (nix ssh cannot parse them)"
+  else
+    say "WARN $SYS_SSH_CFG has GSSAPI options nix ssh cannot parse; fix with:"
+    say "     sudo sed -i 's/^\\( *\\)\\(GSSAPI\\)/#\\1\\2/' $SYS_SSH_CFG"
+  fi
+fi
+
 SSH_CONFIG="$HOME/.ssh/config"; touch "$SSH_CONFIG"; chmod 600 "$SSH_CONFIG"
 if [ -n "$WORKER" ]; then
   if ! grep -qsE "^Host[[:space:]]+$WORKER([[:space:]]|$)" "$SSH_CONFIG"; then

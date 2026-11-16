@@ -381,7 +381,9 @@ class Runner:
             # every retried verb here is idempotent, so that is the safe side.)
             raise TransientError(f"ssh transport exited 255: {p.stderr.strip()[:300]}")
         if p.returncode != 0:
-            raise FactoryError(f"remote exited {p.returncode}: {p.stderr.strip()[:400]}")
+            # Nonzero ssh can be the local client (config, auth, connection)
+            # OR the remote verb — the return code alone cannot tell which.
+            raise FactoryError(f"ssh exited {p.returncode}: {p.stderr.strip()[:400]}")
         return p.stdout
 
     def factory(self, cwd: str, verb: str, *args: str,
