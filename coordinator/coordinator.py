@@ -416,9 +416,14 @@ class Runner:
         return self.ssh(" ".join(["cat", *(self._rp(p) for p in paths)]))
 
     def install_token(self, token: str) -> None:
+        dest = f"{self.cfg.worker_state}/secrets/github-token"
+        # exe.dev's ssh gateway denies re-opening /dev/stdin (EACCES), so
+        # `install /dev/stdin` can't work there — read fd 0 into a mktemp
+        # file (mode 0600) and rename it into place instead.
         self.ssh(
-            " ".join(["install", "-m", "0600", "/dev/stdin",
-                      self._rp(f"{self.cfg.worker_state}/secrets/github-token")]),
+            f"t=$(mktemp {self._rp(dest + '.XXXXXX')})"
+            f" && cat > \"$t\""
+            f" && mv -f \"$t\" {self._rp(dest)}",
             stdin=token + "\n",
         )
 

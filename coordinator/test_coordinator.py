@@ -54,8 +54,8 @@ case " ${STUB_FAIL:-} " in
 esac
 
 case "$remote" in
-  install\ *)
-    target="$(rmap "${remote##*/dev/stdin }")"
+  *mktemp\ *github-token*)
+    target="$(rmap "${remote##* }")"
     mkdir -p "$(dirname "$target")"; cat > "$target" ;;
 
   test\ -f\ *)
@@ -396,7 +396,7 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(job.base_sha, "deadbeef")
         self.assertTrue(self.ssh_calls("factory stage"))
         self.assertTrue(self.ssh_calls("factory run"))
-        self.assertTrue(self.ssh_calls("/dev/stdin"))  # token pushed
+        self.assertTrue(self.ssh_calls("github-token"))  # token pushed
         token_file = (self.remote /
                       "home/.local/state/factory/secrets/github-token")
         self.assertEqual(token_file.read_text().strip(), "fake-install-token")
@@ -653,14 +653,14 @@ class CoordinatorTest(unittest.TestCase):
         self.coord.db.conn.commit()
         self.coord.tick()
         self.assertEqual(len(self.mint_log.read_text().splitlines()), 2)
-        self.assertEqual(len(self.ssh_calls("/dev/stdin")), 2)
+        self.assertEqual(len(self.ssh_calls("github-token")), 2)
 
     def test_token_no_refresh_when_fresh(self):
         job = self.enqueue()
         self.coord.tick()  # push #1 stamps token_pushed_at = now
         self.coord.tick()  # RUNNING but token is fresh: no re-mint, no re-push
         self.assertEqual(len(self.mint_log.read_text().splitlines()), 1)
-        self.assertEqual(len(self.ssh_calls("/dev/stdin")), 1)
+        self.assertEqual(len(self.ssh_calls("github-token")), 1)
 
     def test_mint_request_body_role_scoped_permissions(self):
         """The emitted installation-token request must carry the permissions

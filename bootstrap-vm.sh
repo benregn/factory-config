@@ -370,7 +370,7 @@ next steps (operator):
   1. credentials — pick ONE mode (docs/credentials.md):
      a) exe.dev proxy:  done automatically above when the github integration
                         is attached (GH_HOST persisted to ~/.config/factory/config)
-     b) GitHub App:     install -m 0600 /dev/stdin \\
+     b) GitHub App:     umask 077 && cat > \\
                           ~/.local/state/factory/secrets/github-token
   2. clone ONE driver checkout at the TESTED factory revision (a file-fed
      credential helper keeps the token out of git argv):

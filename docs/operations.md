@@ -68,7 +68,8 @@ ls ~/.local/state/factory/jobs/        # everything in here should be swept or u
 cat ~/.local/state/factory/active 2>/dev/null
 
 # 1. Credentials (~1h token lifetime in App mode — mint right before run)
-#    App mode: install -m 0600 /dev/stdin ~/.local/state/factory/secrets/github-token
+#    App mode: umask 077 && cat > ~/.local/state/factory/secrets/github-token
+#      (paste token, ^D; /dev/stdin tricks fail — exe.dev's ssh gateway denies re-opening it)
 #      The file IS the delivery authority: `factory run` binds
 #      ZEROSHOT_GITHUB_TOKEN_FILE at submit (never a static GH_TOKEN), and
 #      zeroshot re-reads the file per token issuance — so re-writing it
