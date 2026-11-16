@@ -164,7 +164,7 @@ On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
 | Situation | Response |
 | --- | --- |
 | Lost shell/SSH | Reconnect, `factory status $JOB`; never resubmit. |
-| Lost submission reply | Job stays `submitting`; reconcile by submission key (`factory status`, `zeroshot list`) before anything else. |
+| Lost submission reply | Job stays `submitting`; `factory status` replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. |
 | Failed setup/auth | Fix env/credential; `factory status` reconciles pre-submit jobs safely; choose resume or a new attempt deliberately. |
 | Expired App token | Mint a fresh one into the secrets file; resume deliberately or new attempt. |
 | VM reboot/crash | Inspect zeroshot state + job receipt; services restart separately (`devenv --profile factory up -d`). |

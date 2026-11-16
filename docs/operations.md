@@ -102,7 +102,8 @@ devenv --profile factory down
 Two rules that prevent every historical mistake:
 
 - **Never resubmit on ambiguity.** A `submitting` receipt means the submit may
-  have landed; reconcile via `factory status`/`zeroshot list` first.
+  have landed; `factory status` replays the frozen submission, which zeroshot
+  dedups by submission key — at most one run exists per key.
 - **Match the attempt to the issue.** New issue → new `--attempt N` on a fresh
   branch. Same issue again → fresh branch *and* attempt, so the run's
   delivery can't collide with a closed PR's history.
@@ -171,8 +172,9 @@ for postmortem/memory rather than pruning it manually.
 ## Recovery
 
 The full table lives in README §Recovery — the one rule behind every row:
-preserve receipts and checkouts, reconcile what exists (`factory status`,
-`zeroshot list`, submission key), then deliberately choose resume or a new
+preserve receipts and checkouts, reconcile what exists (`factory status`
+replays the frozen submission for `submitting`/`validated` receipts and the
+executor dedups by key), then deliberately choose resume or a new
 attempt. Common cases: lost SSH → reconnect and `factory status` (never
 resubmit); expired token → re-mint, then `factory status` or resume
 (re-resolves credentials); delivery failure → find out whether a PR exists

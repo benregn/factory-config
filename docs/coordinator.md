@@ -181,7 +181,7 @@ new `--attempt N`, which stages a fresh branch and PR.
 | Situation                                 | Behavior                                                                                                                    |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Service restart / `kill -9`               | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
-| Lost submit reply (ssh died during `run`) | Job's receipt appears as `submitting` → reconciles by submission key; never a second run.                                   |
+| Lost submit reply (ssh died during `run`) | Receipt reads `submitting`; `factory status` replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. Never a second `run` invocation. |
 | Deadline exceeded (RUNNING)               | `factory stop`, one escalation comment, `failed`.                                                                           |
 | Worker unreachable                        | `TransientError` → job stays put, retried next tick.                                                                        |
 | Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`; git transport picks it up per request and the next `factory status` re-syncs the deliver node's connection. Runs may exceed one hour. |

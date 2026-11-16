@@ -82,6 +82,7 @@ EOF
     esac
     mkdir -p "$j"
     printf '{"state":"active","runId":"run-42","submissionKey":"%s"}\n' "$jn" > "$j/receipt.json"
+    printf 'run\0--submission-key\0%s\0' "$jn" > "$j/zeroshot.argv0"
     printf '{"repository":"o/r","workspace":"~/factory-work/r-x","featureBranch":"factory/b","baseSha":"deadbeef","createdAt":"%s","stopDeadlineMinutesFromSubmit":45}\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$j/meta.json"
     case " ${STUB_FAIL:-} " in
@@ -91,6 +92,13 @@ EOF
 
   *factory\ status*)
     j="$(rmap "${remote##* }")"
+    # Model bin/factory's reconcile: a 'submitting' receipt replays the frozen
+    # zeroshot.argv0 and the executor dedups by submission key -> active+runId.
+    if [ -f "$j/zeroshot.argv0" ] \
+        && grep -q '"state": *"submitting"' "$j/receipt.json" 2>/dev/null; then
+      key="$(grep -o '"submissionKey": *"[^"]*"' "$j/receipt.json" | cut -d'"' -f4)"
+      printf '{"state":"active","runId":"run-42","submissionKey":"%s"}\n' "$key" > "$j/receipt.json"
+    fi
     if [ -f "$j/.terminal" ]; then
       term="$(cat "$j/.terminal")"
       rid="$(grep -o '"runId": *"[^"]*"' "$j/receipt.json" | cut -d'"' -f4)"
@@ -145,6 +153,22 @@ echo "fake-install-token"
 """
 
 ISSUE_URL = "https://github.com/o/r/issues/5"
+
+FAKE_ZEROSHOT = r"""#!/usr/bin/env bash
+# Emulates the real dedup contract: `run --submission-key K` returns the
+# ORIGINAL reply for a repeated key (stored under $ZS_DB), a fresh one else.
+key=""
+prev=""; for a in "$@"; do [ "$prev" = "--submission-key" ] && key="$a"; prev="$a"; done
+case "$1" in
+  connection) exit 0 ;;
+  status) echo '{"phase":"active","status":"running"}'; exit 0 ;;
+  run)
+    mkdir -p "$ZS_DB"
+    if [ -f "$ZS_DB/$key" ]; then cat "$ZS_DB/$key"
+    else echo "{\"runId\":\"run-$key\"}" | tee "$ZS_DB/$key"; fi ;;
+  *) echo "unhandled $*" >&2; exit 2 ;;
+esac
+"""
 
 
 def write_exe(path: Path, body: str) -> str:
@@ -338,7 +362,11 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / "receipt.json").write_text(
             '{"state":"submitting","submissionKey":"k"}')
         self.coord.tick()
+        # `factory status` replayed the frozen argv0; the executor dedup made
+        # the receipt active — exactly one run, exactly one `run` invocation.
         self.assertEqual(self.refresh(job).state, State.RUNNING)
+        self.assertEqual(self.remote_receipt(job)["state"], "active")
+        self.assertEqual(self.remote_receipt(job)["runId"], "run-42")
         self.assertEqual(len(self.ssh_calls("factory run")), 1)
 
     def test_deadline_stop_marks_failed(self):
@@ -530,6 +558,88 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(
             self.coord.db.conn.execute("SELECT COUNT(*) c FROM jobs")
             .fetchone()["c"], 0)
+
+
+class FactoryStatusReplayTest(unittest.TestCase):
+    """bin/factory status against a real script + dedup-emulating stub
+    zeroshot: the supported lost-submit recovery replays the frozen
+    zeroshot.argv0 — an admitted run returns its ORIGINAL run id, an
+    unadmitted one starts now, and exactly one run exists per key."""
+
+    def setUp(self) -> None:
+        if not all(shutil.which(t) for t in ("jq", "bash")):
+            self.skipTest("jq/bash not on PATH")
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.state = root / "state"
+        self.zsdb = root / "zsdb"
+        self.zsdb.mkdir()
+        bins = root / "bin"
+        bins.mkdir()
+        self.zs = write_exe(bins / "zeroshot", FAKE_ZEROSHOT)
+        (self.state / "secrets").mkdir(parents=True)
+        (self.state / "secrets/github-token").write_text("fake-token")
+        self.env = {
+            "PATH": f"{bins}:{os.environ['PATH']}",
+            "HOME": os.environ["HOME"],
+            "FACTORY_STATE_DIR": str(self.state),
+            "FACTORY_HOME": str(root / "home"),
+            "ZS_DB": str(self.zsdb),
+        }
+        self.factory = Path(__file__).parent.parent / "bin" / "factory"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _job(self, name: str, state: str, *, argv: bool = True) -> Path:
+        j = self.state / "jobs" / name
+        j.mkdir(parents=True)
+        (j / "receipt.json").write_text(
+            json.dumps({"state": state, "submissionKey": name}))
+        (j / "meta.json").write_text(json.dumps(
+            {"issue": {"url": "u"}, "baseSha": "abc", "featureBranch": "b"}))
+        if argv:
+            (j / "zeroshot.argv0").write_bytes(
+                b"run\0--title\0x\0--submission-key\0" + name.encode() + b"\0")
+        return j
+
+    def _status(self, job_dir: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.factory), "status", str(job_dir)],
+            capture_output=True, text=True, env=self.env)
+
+    def test_replay_starts_run_when_submit_never_landed(self):
+        job = self._job("o-r-issue-5-a1", "submitting")
+        p = self._status(job)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        self.assertEqual(receipt["runId"], "run-o-r-issue-5-a1")
+
+    def test_replay_recovers_original_run_id_via_dedup(self):
+        job = self._job("o-r-issue-9-a2", "submitting")
+        # The original submit DID land; the reply was lost. The replay hits
+        # zeroshot's key dedup and must return the ORIGINAL id — no new run.
+        (self.zsdb / "o-r-issue-9-a2").write_text('{"runId":"ORIGINAL-777"}')
+        p = self._status(job)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        self.assertEqual(receipt["runId"], "ORIGINAL-777")
+
+    def test_prepared_receipt_aborts_safely(self):
+        job = self._job("o-r-issue-3-a1", "prepared", argv=False)
+        p = self._status(job)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "aborted")
+
+    def test_submitting_without_argv0_stays_put(self):
+        job = self._job("o-r-issue-4-a1", "submitting", argv=False)
+        p = self._status(job)
+        self.assertEqual(p.returncode, 2)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "submitting")
 
 
 if __name__ == "__main__":

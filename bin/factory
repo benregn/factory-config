@@ -599,7 +599,10 @@ run() {
   # 3. Create the job directory atomically, then freeze the issue.
   local job_name="$owner-$repo-issue-$number-a$attempt"
   local job="$FACTORY_STATE_DIR/jobs/$job_name"
-  local sub_key="$owner-$repo-issue-$number-attempt-$attempt"
+  # One identity contract: the zeroshot submission key IS the job name IS the
+  # job dir name — the coordinator stores the same string; nothing else may
+  # mint a parallel format.
+  local sub_key="$job_name"
   mkdir -p "$FACTORY_STATE_DIR/jobs" "$FACTORY_SECRETS"
   chmod 700 "$FACTORY_SECRETS" 2>/dev/null || true
   mkdir "$job" 2>/dev/null || fail "run: job $job already exists; pick a new --attempt or inspect the old one"
@@ -811,12 +814,12 @@ run() {
     fail "run: submit returned an error; job kept as 'submitting': $job"
   }
   printf '%s\n' "$submit_out" >"$job/submit.out"
-  run_id="$(extract_run_id "$submit_out" "$sub_key")"
+  run_id="$(extract_run_id "$submit_out")"
   if [ -n "$run_id" ]; then
     receipt_state "$job" active "" "$run_id"
   else
     receipt_state "$job" submitting "no run id in submit output; reconcile via submission key"
-    warn "no run id parsed; job left as 'submitting' — reconcile with 'devenv --profile factory shell zeroshot list' before any retry"
+    warn "no run id parsed; job left as 'submitting' — 'factory status $job' replays the frozen submission (idempotent by key)"
   fi
 
   cat <<EOF
@@ -843,19 +846,16 @@ receipt_state() {
 }
 
 extract_run_id() {
-  # extract_run_id OUTPUT SUBMISSION_KEY
-  local out="$1" key="$2" id=""
+  # extract_run_id OUTPUT — parse the run id out of submit/replay output.
+  # `zeroshot list` exposes no submission-key projection, so there is no
+  # list-based lookup to fall back on; recovery replays zeroshot.argv0.
+  local out="$1" id=""
   id="$(printf '%s' "$out" | jq -r '.runId // .id // empty' 2>/dev/null || true)"
   if [ -z "$id" ]; then
     id="$(printf '%s' "$out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1 || true)"
   fi
   if [ -z "$id" ]; then
     id="$(printf '%s' "$out" | grep -oE 'run[_-][A-Za-z0-9]+' | head -1 || true)"
-  fi
-  if [ -z "$id" ]; then
-    id="$(zeroshot list 2>/dev/null | jq -r --arg k "$key" '
-      [.runs[]? | select(.submissionKey == $k or .submission_key == $k)][0]
-      | .runId // .id // empty' 2>/dev/null || true)"
   fi
   printf '%s' "$id"
 }
@@ -887,26 +887,52 @@ status() {
   note "base:  $(jq -r '.baseSha' "$job/meta.json" 2>/dev/null | cut -c1-10)  branch: $(jq -r '.featureBranch' "$job/meta.json" 2>/dev/null)"
 
   if [ -z "$run_id" ]; then
-    warn "no run id recorded; reconciling by submission key..."
-    run_id="$(zeroshot list 2>/dev/null | jq -r --arg k "$key" '
-      [.runs[]? | select(.submissionKey == $k or .submission_key == $k)][0]
-      | .runId // .id // empty' 2>/dev/null || true)"
-    if [ -n "$run_id" ]; then
-      receipt_state "$job" active "run id reconciled by submission key" "$run_id"
-      pass "reconciled run id: $run_id"
-    elif [ "$state" = "prepared" ] || [ "$state" = "validated" ] || [ "$state" = "failed" ]; then
-      # Nothing was ever submitted under this key, so no run can exist: the
-      # operator ran `factory status`, which is the explicit reconciliation.
-      if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
-        rm -f "$ACTIVE_MARKER"
-      fi
-      receipt_state "$job" aborted "no run found for submission key; cleared by operator inspection"
-      pass "no zeroshot run for key $key; job aborted safely, marker cleared"
-      return 0
-    else
-      warn "no zeroshot run found for key $key; submission outcome unknown — inspect before retrying"
-      return 2
-    fi
+    case "$state" in
+      submitting | validated)
+        # Supported recovery for a lost/uncertain submit reply: replay the
+        # EXACT frozen invocation. Zeroshot dedups by --submission-key — an
+        # existing submission returns its run id, none starts the run we
+        # thought was lost, and a *different* submission under the key fails
+        # closed. `zeroshot list` exposes no submission-key projection, so
+        # replaying zeroshot.argv0 is the only truthful reconcile.
+        [ -f "$job/zeroshot.argv0" ] \
+          || { warn "no frozen submission at $job/zeroshot.argv0 — cannot reconcile; inspect before retrying"; return 2; }
+        note "receipt '$state' with no run id — replaying frozen submission (idempotent by key)..."
+        local -a zs_args=()
+        while IFS= read -r -d '' a; do zs_args+=("$a"); done <"$job/zeroshot.argv0"
+        local replay_out replay_rc=0
+        if [ -n "${GH_HOST:-}" ]; then
+          GH_ENTERPRISE_TOKEN="$(factory_token || true)"; export GH_ENTERPRISE_TOKEN
+        elif [ -r "$TOKEN_FILE" ]; then
+          GH_TOKEN="$(cat "$TOKEN_FILE")"; export GH_TOKEN
+        fi
+        replay_out="$(zeroshot "${zs_args[@]}" --detach 2>&1)" || replay_rc=$?
+        printf '%s\n' "$replay_out" >"$job/replay.out"
+        run_id="$(extract_run_id "$replay_out")"
+        if [ -n "$run_id" ]; then
+          receipt_state "$job" active "run reconciled by replaying frozen submission" "$run_id"
+          pass "reconciled run id: $run_id"
+        else
+          receipt_state "$job" submitting "submit replay left no run id (rc=$replay_rc); inspect replay.out"
+          warn "submit replay yielded no run id (rc=$replay_rc) — see $job/replay.out; job stays 'submitting'"
+          return 2
+        fi
+        ;;
+      prepared | failed)
+        # Provably pre-submit (validate or earlier): nothing was admitted
+        # under this key. `factory status` is the explicit reconcile — abort.
+        if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
+          rm -f "$ACTIVE_MARKER"
+        fi
+        receipt_state "$job" aborted "no submission was made; cleared by operator inspection"
+        pass "job aborted safely, marker cleared"
+        return 0
+        ;;
+      *)
+        warn "no run id on a '$state' receipt — inspect before retrying"
+        return 2
+        ;;
+    esac
   fi
 
   # Keep the delivery token fresh: the zeroshot connection is a submit-time

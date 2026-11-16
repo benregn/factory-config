@@ -706,8 +706,10 @@ class Coordinator:
                 self.log(f"job {job.submission_key}: reconcile deferred ({e})")
 
     def _reconcile_one(self, job: Job) -> None:
-        # `status` reconciles receipt<->run on the worker (submission-key lookup,
-        # active-marker clearing). It never resubmits, so calling it is always safe.
+        # `status` reconciles receipt<->run on the worker: a submitting/
+        # validated receipt replays the frozen zeroshot.argv0 — the executor
+        # dedups by submission key, so at most one run ever exists under the
+        # key and calling it is always safe.
         if job.job_dir:
             try:
                 self.runner.factory(
