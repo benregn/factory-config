@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Worker-side contract tests for libexec/factory_job.py.
+
+The machine contract `factory observe` emits is factory.job/v1 — the same
+reconcile `factory status` performs, rendered for machines. These tests run
+the module as a subprocess against a stub `zeroshot`/`gh` and the shared
+fixtures/status/*.json payloads — the same files the coordinator's stub
+worker serves (FAKE_ZEROSHOT honors ZS_STATUS_FILE), so both sides of the
+contract are exercised against one status corpus.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).parent.parent
+IMPL = REPO / "libexec" / "factory_job.py"
+FIXTURES = Path(__file__).parent / "fixtures" / "status"
+
+sys.path.insert(0, str(REPO / "coordinator"))
+from test_coordinator import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
+
+
+def write_exe(path: Path, body: str) -> str:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return str(path)
+
+
+def fixture(name: str) -> Path:
+    return FIXTURES / name
+
+
+class FactoryJobContractTest(unittest.TestCase):
+    """`factory observe` / `status --json` emit factory.job/v1 on stdout."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.state = root / "state"
+        self.work = root / "work"
+        self.zsdb = root / "zsdb"
+        for d in (self.state, self.work, self.zsdb):
+            d.mkdir(parents=True)
+        bins = root / "bin"
+        bins.mkdir()
+        write_exe(bins / "zeroshot", FAKE_ZEROSHOT)
+        write_exe(bins / "gh", FAKE_GH_DONE)
+        (self.state / "secrets").mkdir()
+        (self.state / "secrets" / "github-token").write_text("fake-token")
+        self.env = {
+            "PATH": f"{bins}:{os.environ['PATH']}",
+            "HOME": str(root / "nohome"),
+            "FACTORY_STATE_DIR": str(self.state),
+            "FACTORY_WORK_ROOT": str(self.work),
+            "ZS_DB": str(self.zsdb),
+            "FAKE_ZS_VERSION": "11.1.0",
+            "FACTORY_STOP_POLL_TRIES": "3",
+            "FACTORY_STOP_POLL_SECONDS": "0.05",
+        }
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    # ------------------------------------------------------------ helpers --
+    def _job(self, name: str = "o-r-issue-5-a1", state: str = "active",
+             run_id: str = "run-7", meta: dict | None = None,
+             argv: bool = True) -> Path:
+        job = self.state / "jobs" / name
+        job.mkdir(parents=True)
+        receipt = {"state": state, "submissionKey": name}
+        if run_id:
+            receipt["runId"] = run_id
+        (job / "receipt.json").write_text(json.dumps(receipt))
+        (job / "meta.json").write_text(json.dumps(meta or {
+            "repository": "o/r",
+            "issue": {"number": 5,
+                      "url": "https://github.com/o/r/issues/5",
+                      "title": "t"},
+            "attempt": 1,
+            "featureBranch": "factory/issue-5-a1",
+            "baseBranch": "main",
+            "baseSha": "deadbeef",
+            "workspace": str(self.work / "r-issue-5-a1"),
+            "submissionKey": name,
+            "createdAt": "2024-06-01T12:00:00Z",
+            "stopDeadlineMinutesFromSubmit": 45}))
+        if argv:
+            (job / "zeroshot.argv0").write_bytes(
+                b"run\0--submission-key\0" + name.encode() + b"\0")
+        return job
+
+    def _verb(self, verb: str, *args: str,
+              **extra_env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(IMPL), verb, *args],
+            capture_output=True, text=True,
+            env={**self.env, **extra_env})
+
+    def _observe(self, job: Path, **env) -> dict:
+        p = self._verb("observe", str(job), **env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)  # stdout is pure contract
+
+    # ---------------------------------------------------------------- tests --
+    def test_observe_stdout_is_pure_contract(self):
+        job = self._job()
+        obs = self._observe(job, ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertEqual(obs["contract"], "factory.job/v1")
+        self.assertEqual(obs["jobId"], "o-r-issue-5-a1")
+        self.assertEqual(obs["submissionKey"], "o-r-issue-5-a1")
+        self.assertEqual(obs["phase"], "active")
+        self.assertEqual(obs["runId"], "run-7")
+        # Human-render lines must never reach stdout — PASS/note went to
+        # stderr so the contract is the only stdout payload.
+        self.assertTrue(obs["observedAt"].endswith("Z"))
+        self.assertNotIn("PASS", (FIXTURES and obs) and obs.get("note") or "")
+
+    def test_observe_active_run_contract_fields(self):
+        job = self._job()
+        obs = self._observe(job, ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertEqual(obs["workspace"], str(self.work / "r-issue-5-a1"))
+        self.assertEqual(obs["repository"], "o/r")
+        self.assertEqual(obs["featureBranch"], "factory/issue-5-a1")
+        self.assertEqual(obs["baseSha"], "deadbeef")
+        # createdAt + stopDeadlineMinutesFromSubmit, ISO Z.
+        self.assertEqual(obs["deadline"], "2024-06-01T12:45:00Z")
+        # zs 11: managed v2 delivery head derived from the bound run id.
+        self.assertTrue(obs["deliveryHead"].startswith("zeroshot/v2-"))
+        self.assertEqual(obs["run"]["phase"], "running")
+        self.assertIsNone(obs["terminal"])
+        self.assertIsNone(obs["error"])
+        self.assertEqual(obs["uncertainty"], [])
+
+    def test_observe_terminal_succeeded_is_ok_and_pr_reported(self):
+        job = self._job()
+        obs = self._observe(
+            job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(obs["phase"], "terminal")
+        self.assertEqual(obs["terminal"]["status"], "succeeded")
+        self.assertTrue(obs["terminal"]["ok"])
+        self.assertEqual(obs["pr"]["number"], 42)
+        self.assertEqual(obs["pr"]["source"], "status")
+        self.assertFalse(obs["pr"]["verified"])
+        self.assertEqual(obs["run"]["phase"], "finished")
+        # The positive terminal observation landed on the receipt.
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "terminal")
+
+    def test_observe_terminal_stopped_is_not_ok(self):
+        job = self._job()
+        obs = self._observe(
+            job, ZS_STATUS_FILE=str(fixture("terminal-stopped.json")))
+        self.assertEqual(obs["phase"], "terminal")
+        self.assertEqual(obs["terminal"]["status"], "stopped")
+        self.assertFalse(obs["terminal"]["ok"])
+        self.assertIn("force-stop", obs["terminal"]["note"])
+
+    def test_observe_resume_lineage_is_uncertain(self):
+        for i, (name, key) in enumerate(
+                (("resumed-from.json", "orig-run-1"),
+                 ("has-successor.json", "run-child-1"))):
+            job = self._job(name=f"o-r-issue-9-a{i}", run_id="run-9")
+            obs = self._observe(job, ZS_STATUS_FILE=str(fixture(name)))
+            kinds = [u["kind"] for u in obs["uncertainty"]]
+            self.assertIn("resume-lineage", kinds)
+            self.assertIn(key, json.dumps(obs["uncertainty"]))
+            self.assertTrue(obs["terminal"]["ok"])
+
+    def test_observe_submitting_replays_frozen_submission(self):
+        job = self._job(state="submitting", run_id="")
+        obs = self._observe(job)
+        # The replay ran the EXACT frozen argv0; the stub admitted a fresh
+        # run under the key -> active with the bound run id.
+        self.assertEqual(obs["phase"], "active")
+        self.assertEqual(obs["runId"], "run-o-r-issue-5-a1")
+        self.assertNotIn("submit-outcome-unknown",
+                         [u["kind"] for u in obs["uncertainty"]])
+
+    def test_observe_submitting_without_argv0_stays_uncertain(self):
+        job = self._job(state="submitting", run_id="", argv=False)
+        obs = self._observe(job)
+        self.assertEqual(obs["phase"], "submitting")
+        self.assertIsNone(obs["runId"])
+        kinds = [u["kind"] for u in obs["uncertainty"]]
+        self.assertIn("submit-outcome-unknown", kinds)
+
+    def test_observe_meta_unreadable_is_uncertain_not_invented(self):
+        job = self._job()
+        (job / "meta.json").unlink()
+        obs = self._observe(job)
+        kinds = [u["kind"] for u in obs["uncertainty"]]
+        self.assertIn("meta-unreadable", kinds)
+        # No invented fallbacks: frozen fields are null, not guessed.
+        self.assertIsNone(obs["workspace"])
+        self.assertIsNone(obs["deadline"])
+
+    def test_observe_v16_delivery_head_is_feature_branch(self):
+        job = self._job()
+        obs = self._observe(job, FAKE_ZS_VERSION="16.0.0")
+        self.assertEqual(obs["deliveryHead"], "factory/issue-5-a1")
+
+    def test_observe_recorded_delivery_head_wins(self):
+        job = self._job(meta={
+            "repository": "o/r", "featureBranch": "factory/other",
+            "deliveryHead": "factory/issue-5-a1",
+            "createdAt": "2024-06-01T12:00:00Z",
+            "stopDeadlineMinutesFromSubmit": 45})
+        obs = self._observe(job, FAKE_ZS_VERSION="11.1.0")
+        self.assertEqual(obs["deliveryHead"], "factory/issue-5-a1")
+
+    def test_observe_missing_job_exits_nonzero(self):
+        p = self._verb("observe", str(self.state / "jobs" / "nope"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertRaises(json.JSONDecodeError, json.loads, p.stdout)
+
+    def test_status_human_render_is_not_json(self):
+        job = self._job()
+        p = self._verb("status", str(job),
+                       ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRaises(json.JSONDecodeError, json.loads, p.stdout)
+        self.assertIn("o-r-issue-5-a1", p.stdout)
+
+    def test_status_json_is_observe_alias(self):
+        job = self._job()
+        p = self._verb("status", str(job), "--json",
+                       ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        obs = json.loads(p.stdout)
+        self.assertEqual(obs["contract"], "factory.job/v1")
+        self.assertEqual(obs["runId"], "run-7")
+
+    def test_done_receipt_appears_as_verified_pr(self):
+        job = self._job(state="terminal")
+        (job / "done").mkdir()
+        (job / "done" / "pr.json").write_text(json.dumps(
+            {"number": 42, "url": "https://github.com/o/r/pull/42",
+             "state": "MERGED", "headRefName": "zeroshot/v2-abc"}))
+        obs = self._observe(job)
+        self.assertEqual(obs["pr"]["source"], "done")
+        self.assertTrue(obs["pr"]["verified"])
+        self.assertEqual(obs["pr"]["state"], "MERGED")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

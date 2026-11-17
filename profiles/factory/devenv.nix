@@ -21,6 +21,10 @@ in
       pkgs.git
       factory.ghShim # `gh` that answers meta/graphql for repo-scoped proxies
       pkgs.jq
+      # Job-record implementation module is stdlib Python (like the
+      # coordinator); pinned explicitly rather than via `python3` so the
+      # interpreter contract survives nixpkgs default bumps.
+      pkgs.python314
       pkgs.bash
       pkgs.coreutils
       pkgs.curl

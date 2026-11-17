@@ -9,16 +9,17 @@ reconciles job rows to worker truth after restarts.
 Scope (devenv-factory-mvp 04): one worker, one job per repository, no agent
 judgment. needs-decision is a comment for the person, not LLM triage.
 
-Worker contracts this file relies on (bin/factory):
+Worker contracts this file relies on (bin/factory + libexec/factory_job.py):
   job name       OWNER-REPO-issue-N-aM       == submission key
   checkout       $FACTORY_WORK_ROOT/REPO-issue-N-aM
   receipt dir    $FACTORY_STATE_DIR/jobs/<job name>/
-  receipt states submitting | validated | active | terminal | failed | aborted
-  meta.json      repository, issue.{number,url,title}, attempt, baseSha,
-                 featureBranch, workspace, submissionKey, createdAt,
-                 stopDeadlineMinutesFromSubmit, ...
+  `factory observe JOB_DIR` emits the versioned machine contract
+  factory.job/v1 after performing the same receipt<->run reconcile `status`
+  does (frozen-argv0 replay included): phase, the actual submissionKey,
+  runId, workspace, deliveryHead, deadline, terminal{status,ok}, pr,
+  error, uncertainty[] — see libexec/factory_job.py's docstring.
   `stage` prints a "PASS staged" block; `run` a "PASS submitted" block;
-  `status` reconciles receipt<->run and never resubmits; `done` is self-gating.
+  `stop` is nonzero until terminal is confirmed; `done` is self-gating.
 """
 from __future__ import annotations
 
@@ -94,10 +95,8 @@ TERMINAL_STATES = frozenset(
     {State.MERGED, State.CLOSED, State.FAILED, State.CANCELLED, State.NEEDS_DECISION}
 )
 
-# Receipt note is "terminal: <terminalResult.status>" — same success/failure
-# split bin/factory's run_terminal_st applies, minus the always-true 'termin'.
-_TERM_OK = re.compile(r"(?i)finish|complet|succeed")
-_TERM_BAD = re.compile(r"(?i)fail|stop|cancel|abort|error")
+# The versioned worker observation contract `factory observe` emits.
+JOB_CONTRACT = "factory.job/v1"
 
 SCHEMA = """\
 PRAGMA journal_mode = WAL;
@@ -698,10 +697,10 @@ class Coordinator:
         # zeroshot, so the rule is: invoke `run` only while the receipt is
         # provably absent. After any submit error, re-probe instead of
         # resubmitting — a receipt that exists (even 'submitting') means the
-        # run verb already ran and reconcile owns it from RUNNING.
-        if self._receipt_exists(job):
-            receipt = self._read_receipt(job)
-        else:
+        # run verb already ran and reconcile owns it from RUNNING. `observe`
+        # performs the same reconcile `status` does — a 'submitting' receipt
+        # replays the frozen argv0 here rather than one reconcile pass later.
+        if not self._receipt_exists(job):
             try:
                 # Control owns the deadline: propagate it into `factory run`'s
                 # env so the worker freezes THIS value into meta.json rather
@@ -715,20 +714,23 @@ class Coordinator:
             except (TransientError, FactoryError):
                 if not self._receipt_exists(job):
                     raise  # genuinely never started; PREPARING retries submit
-            receipt = self._read_receipt(job)
-        run_id = receipt.get("runId") or None
-        meta = self._read_meta(job)
-        deadline = iso(
-            (parse_iso(meta.get("createdAt")) or utcnow())
-            + timedelta(minutes=int(meta.get("stopDeadlineMinutesFromSubmit",
-                                            self.cfg.deadline_minutes))))
+        obs = self._observe(job)
+        if any(u.get("kind") == "meta-unreadable"
+               for u in obs.get("uncertainty") or []):
+            # A receipt exists but meta.json is unreadable: defer the RUNNING
+            # transition rather than invent workspace/deadline fallbacks.
+            raise TransientError("meta unreadable on worker")
+        run_id = obs.get("runId") or None
+        deadline = (obs.get("deadline")
+                    or iso(utcnow()
+                           + timedelta(minutes=self.cfg.deadline_minutes)))
         self._lease(job)
         self.db.transition(
             job, State.RUNNING, run_id=run_id,
-            workspace=meta.get("workspace", job.workspace),
-            branch=meta.get("featureBranch", job.branch),
-            delivery_head=meta.get("deliveryHead", job.delivery_head),
-            base_sha=meta.get("baseSha"),
+            workspace=obs.get("workspace") or job.workspace,
+            branch=obs.get("featureBranch") or job.branch,
+            delivery_head=obs.get("deliveryHead") or job.delivery_head,
+            base_sha=obs.get("baseSha"),
             deadline_at=deadline)
         self.queue_comment(
             job.id,
@@ -747,18 +749,45 @@ class Coordinator:
             return False
         raise TransientError(f"receipt probe: {p.stderr.strip()[:200]}")
 
-    def _read_meta(self, job: Job) -> dict[str, Any]:
-        """Required frozen record — unreadable means defer, never guess."""
+    def _observe(self, job: Job) -> dict[str, Any]:
+        """The worker's reconciled job contract — the only job-truth channel.
+        `factory observe` performs the same receipt<->run reconcile `status`
+        does (a 'submitting' receipt replays the frozen zeroshot.argv0 — the
+        executor dedups by submission key, so at most one run ever exists
+        under the key and observing is always safe), then emits
+        factory.job/v1. A nonzero exit means no job could be observed at
+        all — transport/usage failure, not ambiguity — so it defers the same
+        way an unreadable record did."""
+        if not job.job_dir:
+            raise TransientError("no job dir recorded")
         try:
-            return json.loads(self.runner.cat(f"{job.job_dir}/meta.json"))
-        except (FactoryError, TransientError, json.JSONDecodeError) as e:
-            raise TransientError(f"meta unreadable: {e}") from e
+            out = self.runner.factory(
+                self.cfg.driver_dir, "observe", job.job_dir,
+                timeout=self.cfg.api_timeout + 60)
+        except FactoryError as e:
+            raise TransientError(f"observe failed: {e}") from e
+        try:
+            obs = json.loads(out)
+        except json.JSONDecodeError as e:
+            raise TransientError(f"observe unparsable: {e}") from e
+        if obs.get("contract") != JOB_CONTRACT:
+            raise TransientError(
+                f"observe: unexpected contract {obs.get('contract')!r}")
+        return obs
 
-    def _read_receipt(self, job: Job) -> dict[str, Any]:
-        try:
-            return json.loads(self.runner.cat(f"{job.job_dir}/receipt.json"))
-        except (FactoryError, TransientError, json.JSONDecodeError) as e:
-            raise TransientError(f"receipt unreadable: {e}") from e
+    def _persist_obs(self, job: Job, obs: dict[str, Any]) -> None:
+        """Worker truth lands on the row — fields the contract resolved
+        (delivery head, deadline) win over anything derived control-side."""
+        fields: dict[str, Any] = {}
+        for col, key in (("run_id", "runId"), ("delivery_head", "deliveryHead"),
+                         ("workspace", "workspace"),
+                         ("branch", "featureBranch"), ("base_sha", "baseSha"),
+                         ("deadline_at", "deadline")):
+            v = obs.get(key)
+            if v and v != getattr(job, col):
+                fields[col] = v
+        if fields:
+            self.db.update(job, **fields)
 
     # --------------------------------------------------- token refresh --
     def refresh_worker_tokens(self) -> None:
@@ -792,34 +821,35 @@ class Coordinator:
                 self.log(f"job {job.submission_key}: reconcile deferred ({e})")
 
     def _reconcile_one(self, job: Job) -> None:
-        # `status` reconciles receipt<->run on the worker: a submitting/
-        # validated receipt replays the frozen zeroshot.argv0 — the executor
-        # dedups by submission key, so at most one run ever exists under the
-        # key and calling it is always safe.
-        if job.job_dir:
-            try:
-                self.runner.factory(
-                    self.cfg.driver_dir, "status", job.job_dir,
-                    timeout=self.cfg.api_timeout + 60)
-            except FactoryError as e:
-                self.log(f"job {job.submission_key}: status note: {e}")
-        receipt = self._read_receipt(job)
-        state, note = receipt.get("state", ""), receipt.get("note", "") or ""
-        run_id = receipt.get("runId") or job.run_id
-        if run_id and run_id != job.run_id:
-            self.db.update(job, run_id=run_id)
+        # `observe` reconciles receipt<->run on the worker and answers the
+        # factory.job/v1 contract — phase, the bound runId, the normalized
+        # terminal verdict, and structured uncertainty are worker-computed;
+        # control never re-derives them from raw executor output.
+        obs = self._observe(job)
+        self._persist_obs(job, obs)
+        phase = obs.get("phase") or ""
+        note = obs.get("note") or ""
+        terminal = obs.get("terminal")
+        inconclusive = [u for u in (obs.get("uncertainty") or [])
+                        if u.get("kind") != "submit-outcome-unknown"]
+        if inconclusive:
+            self.log(f"job {job.submission_key}: "
+                     + "; ".join(f"{u.get('kind')}: {u.get('message')}"
+                                 for u in inconclusive))
 
-        if state == "submitting":
+        if phase == "submitting":
             # Submission outcome unknown: reconcile by key only. Never
             # resubmit — but keep the lease: this job still owns the repo.
             self._lease(job)
             self.log(f"job {job.submission_key}: receipt 'submitting' — waiting on key reconciliation")
             return
-        if state == "aborted":
+        if phase == "aborted":
             self.db.transition(job, State.CANCELLED, fail_reason=note or "aborted by operator")
             self._release_lease(job)
             return
-        if state == "failed" or (state == "terminal" and _TERM_BAD.search(note)):
+        if phase == "failed" or (
+                phase == "terminal" and terminal is not None
+                and not terminal.get("ok", True)):
             reason = note or "run failed"
             if job.state == State.STOPPING and job.fail_reason:
                 reason = f"{job.fail_reason} → {reason}"
@@ -827,7 +857,7 @@ class Coordinator:
             self.queue_comment(job.id, f"factory: run failed — {note or 'see job receipt'}")
             self._release_lease(job)
             return
-        if state == "terminal":
+        if phase == "terminal":
             # Graph terminal-success. A successful graph is not a PR — even a
             # stopped job may have finished before the stop landed; its PR is
             # a real delivery.

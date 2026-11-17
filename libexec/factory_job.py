@@ -1,0 +1,1073 @@
+#!/usr/bin/env python3
+"""factory_job.py — worker-side job record: contract, reconcile, sweep.
+
+`bin/factory` owns environment entry and bootstrap (config load, doctor,
+stage, run submission). This module owns the durable job record — receipt
+writes, the lost-submit replay, run-status interpretation, the delivery-head
+contract, and the post-review sweep — plus the machine contract both sides
+share. stdlib only, same discipline as coordinator/coordinator.py.
+
+    factory observe JOB_DIR          -> factory.job/v1 JSON on stdout
+    factory status [JOB_DIR] [--json]  same reconcile, human render (default)
+    factory stop  [JOB_DIR]
+    factory done  JOB_DIR [--force] [--no-archive] [--keep-checkout] [--dry-run]
+    factory receipt-init JOB KEY     (verb plumbing for bin/factory run)
+    factory receipt-state JOB STATE [NOTE] [RUN_ID]
+    factory record-delivery-head JOB [RUN_ID]
+    factory delivery-head RUN_ID
+    factory extract-run-id TEXT
+
+factory.job/v1 — the versioned machine contract
+-----------------------------------------------
+`observe` performs the same receipt<->run reconcile `status` does (frozen
+zeroshot.argv0 replay included), then emits:
+
+  contract        "factory.job/v1"
+  jobId           job directory name
+  submissionKey   the actual key the executor dedups on (receipt truth —
+                  never re-derived)
+  jobDir          receipt directory on this machine
+  workspace       checkout path frozen in meta.json
+  repository      owner/repo
+  issue           {number, url, title}
+  attempt         attempt ordinal
+  featureBranch   checked-out working branch
+  baseBranch / baseSha
+  createdAt / stopDeadlineMinutesFromSubmit
+  deadline        createdAt + stopDeadlineMinutesFromSubmit (ISO Z), or null
+  deliveryHead    resolved PR head for THIS attempt's delivery:
+                  meta.deliveryHead first, else the executor-contract
+                  fallback (zeroshot >=16: featureBranch; <=15:
+                  zeroshot/v2-<sha256(runId)[:20]>)
+  phase           receipt state: prepared | validated | submitting |
+                  active | terminal | failed | aborted
+  runId           bound run id, or null
+  note            last receipt note
+  terminal        normalized terminal result, or null:
+                  {status, note, ok} — ok=false when the verdict text matches
+                  fail|stop|cancel|abort|error
+  run             last `zeroshot status` observation this call, or null:
+                  {phase, terminal{status,reason}, urls[],
+                   lineage{resumedFrom, successorRunId}}
+  pr              exact PR receipt for THIS attempt, or null:
+                  {url, number, state, headRefName, verified, source}
+                  source "done"   — head-verified record kept by the sweep
+                  source "status" — delivery URL observed in run status
+                  (verified=false until a head check binds it)
+  error           {kind, message} or null      ("job-failed")
+  uncertainty     list of {kind, message}      ("submit-outcome-unknown",
+                  "observation-failed", "meta-unreadable",
+                  "receipt-inconsistent", "resume-lineage")
+  observedAt      observation timestamp (ISO Z)
+
+`observe` exits 0 whenever a contract was emitted — uncertainty travels
+in-band. It exits nonzero only when no job can be observed at all (bad dir,
+missing receipt), keeping transport/usage failures distinct from a job
+whose truth is merely unclear. `status --json` is an alias.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, NoReturn
+
+CONTRACT = "factory.job/v1"
+MODULE_VERSION = "factory-job 1 (factory.job/v1)"
+
+STATE_DIR = Path(os.environ.get(
+    "FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory")))
+WORK_ROOT = Path(os.environ.get(
+    "FACTORY_WORK_ROOT", str(Path.home() / "factory-work")))
+TOKEN_FILE = STATE_DIR / "secrets" / "github-token"
+ACTIVE_MARKER = STATE_DIR / "active"
+JOBS_ROOT = STATE_DIR / "jobs"
+GH_HOST = os.environ.get("GH_HOST", "")
+
+# Receipt note is "terminal: <terminalResult.status>" — the success/failure
+# split shared with the coordinator: a verdict matching _TERM_BAD is not a
+# successful delivery even though the run is finished.
+_TERM_BAD = re.compile(r"(?i)fail|stop|cancel|abort|error")
+_TERM_LIVE_OR_DONE = re.compile(
+    r"(?i)finish|complet|fail|stop|cancel|termin|abort|succeed")
+_PR_URL_RE = re.compile(r"/pull/(\d+)$")
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+class Out:
+    """PASS/note go to stdout for operators, stderr in machine mode so the
+    contract owns stdout alone. WARN/FAIL always stderr."""
+
+    def __init__(self, machine: bool = False) -> None:
+        self.machine = machine
+
+    def _w(self):
+        return sys.stderr if self.machine else sys.stdout
+
+    def note(self, msg: str) -> None:
+        print(f"     {msg}", file=self._w())
+
+    def pass_(self, msg: str) -> None:
+        print(f"PASS {msg}", file=self._w())
+
+    def warn(self, msg: str) -> None:
+        print(f"WARN {msg}", file=sys.stderr)
+
+    def fail(self, msg: str) -> NoReturn:
+        print(f"FAIL {msg}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def _run(argv: list[str], *, env: dict[str, str] | None = None,
+         merged: bool = False, stdin: str | None = None,
+         cwd: str | None = None) -> subprocess.CompletedProcess:
+    """Bash $(cmd 2>&1) semantics when merged; missing binary -> rc 127."""
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    try:
+        return subprocess.run(
+            argv, input=stdin, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merged else subprocess.PIPE,
+            text=True, cwd=cwd, env=e)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(
+            argv, 127, "", f"{argv[0]}: command not found")
+    except subprocess.TimeoutExpired as te:
+        tout = te.stdout or ""
+        if isinstance(tout, bytes):
+            tout = tout.decode(errors="replace")
+        return subprocess.CompletedProcess(argv, 124, tout, f"timeout: {te}")
+
+
+def _json_file(p: Path) -> Any:
+    try:
+        return json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _json_maybe(s: str) -> Any:
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        return None
+
+
+def _atomic_json(p: Path, data: Any) -> None:
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(data) + "\n")
+    tmp.replace(p)
+
+
+def cred_host() -> str:
+    return GH_HOST or "github.com"
+
+
+def gh_authed(*args: str) -> subprocess.CompletedProcess:
+    """gh for read/API use — ambient host creds under GH_HOST, else the App
+    token file via GH_TOKEN (mirrors bin/factory's gh_authed)."""
+    if GH_HOST:
+        return _run(["gh", *args])
+    if not os.access(TOKEN_FILE, os.R_OK):
+        return subprocess.CompletedProcess(
+            ["gh", *args], 1, "", f"token file {TOKEN_FILE} unreadable")
+    return _run(["gh", *args],
+                env={"GH_TOKEN": TOKEN_FILE.read_text().strip()})
+
+
+def factory_token() -> str:
+    """Delivery-side credential value: proxy mode resolves gh's credential
+    (placeholder when unextractable — the proxy does the real auth); App
+    mode reads the live token file."""
+    if GH_HOST:
+        tok = _run(["gh", "auth", "token", "--hostname", GH_HOST]).stdout.strip()
+        return tok or "exe-ambient"
+    if os.access(TOKEN_FILE, os.R_OK):
+        return TOKEN_FILE.read_text().strip()
+    return ""
+
+
+def submission_env() -> dict[str, str]:
+    """Env for replaying a frozen submission — mirrors bin/factory run's
+    delivery-authority binding. GH_HOST mode: GH_ENTERPRISE_TOKEN carries the
+    resolved gh credential. App mode: scrub static tokens (they would shadow
+    the file) and bind ZEROSHOT_GITHUB_TOKEN_FILE, which the delivery adapter
+    re-opens per issuance."""
+    env = dict(os.environ)
+    if GH_HOST:
+        env["GH_ENTERPRISE_TOKEN"] = factory_token()
+    else:
+        env.pop("GH_TOKEN", None)
+        env.pop("GITHUB_TOKEN", None)
+        if os.access(TOKEN_FILE, os.R_OK):
+            env["ZEROSHOT_GITHUB_TOKEN_FILE"] = str(TOKEN_FILE)
+    return env
+
+
+def zs_major() -> int | None:
+    """Executor major version; None when the binary cannot report one —
+    callers must treat that as "unknown, stay conservative"."""
+    m = re.search(r"(\d+)\.\d+\.\d+",
+                  _run(["zeroshot", "--version"]).stdout)
+    return int(m.group(1)) if m else None
+
+
+def delivery_head_branch(run_id: str) -> str:
+    """Managed delivery head for zeroshot <=15 local runs:
+    `zeroshot/v2-` + first 20 hex chars of sha256(run_id). Derived from the
+    run id — the delivery branch, NOT the checkout/feature branch. zeroshot
+    >=16 pushes the checked-out branch instead; those receipts carry
+    meta.deliveryHead (frozen at submit) and callers must prefer it."""
+    return "zeroshot/v2-" + hashlib.sha256(run_id.encode()).hexdigest()[:20]
+
+
+def record_delivery_head(job: Path, run_id: str = "") -> None:
+    """Freeze the exact PR head this attempt's delivery produces into
+    meta.deliveryHead, so `done` and the coordinator's PR discovery never
+    have to guess which contract applies.
+      zeroshot >=16: head is the checked-out branch — known at freeze time.
+      zeroshot <=15: head is zeroshot/v2-<sha(run_id)> — only once the run id
+      lands, so this is re-invoked after submit/replay binds one."""
+    meta_p = job / "meta.json"
+    if not meta_p.exists():
+        return
+    meta = _json_file(meta_p) or {}
+    head = ""
+    major = zs_major()
+    if major is not None and major >= 16:
+        head = meta.get("featureBranch") or ""
+    elif run_id:
+        head = delivery_head_branch(run_id)
+    if not head:
+        return
+    meta["deliveryHead"] = head
+    _atomic_json(meta_p, meta)
+
+
+def receipt_state(job: Path, state: str, note: str = "",
+                  run_id: str = "") -> None:
+    r = job / "receipt.json"
+    data = _json_file(r) or {}
+    data["state"] = state
+    data["updatedAt"] = utcnow()
+    if note:
+        data["note"] = note
+    if run_id:
+        data["runId"] = run_id
+    _atomic_json(r, data)
+
+
+def extract_run_id(out: str) -> str:
+    """Parse the run id out of submit/replay output. `zeroshot list` exposes
+    no submission-key projection, so there is no list-based lookup to fall
+    back on; recovery replays zeroshot.argv0."""
+    v = _json_maybe(out)
+    if isinstance(v, dict):
+        rid = v.get("runId") or v.get("id")
+        if isinstance(rid, str) and rid:
+            return rid
+    m = re.search(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
+    if m:
+        return m.group(0)
+    m = re.search(r"run[_-][A-Za-z0-9]+", out)
+    return m.group(0) if m else ""
+
+
+# ------------------------------------------------- run status decoding ----
+# zeroshot nests the verdict under .status.* (e.g. .status.phase=finished,
+# .status.terminalResult.status=failed); search recursively and tolerate the
+# flatter shapes other builds emit — these mirror the jq queries bin/factory
+# ran on `zeroshot status` output.
+
+def _walk(node: Any):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk(v)
+
+
+def _phase_candidates(st: Any) -> list[str]:
+    if not isinstance(st, dict):
+        return []
+    inner = st.get("status") if isinstance(st.get("status"), dict) else {}
+    vals = [st.get("phase"), st.get("status"), st.get("state"),
+            inner.get("phase"), inner.get("status"), inner.get("state")]
+    return [v for v in vals if isinstance(v, str)]
+
+
+def extract_phase(st: Any) -> str:
+    c = _phase_candidates(st)
+    return c[0] if c else ""
+
+
+def terminal_result(st: Any) -> Any:
+    for o in _walk(st):
+        if isinstance(o, dict):
+            tr = o.get("terminalResult", o.get("terminal_result"))
+            if tr is not None:
+                return tr
+    return None
+
+
+def term_text(tr: Any) -> str:
+    """"succeeded" | "failed (reason)" — same text the receipt note carried."""
+    if isinstance(tr, dict):
+        s = tr.get("status") or "done"
+        r = tr.get("reason")
+        return f"{s} ({r})" if r else str(s)
+    return str(tr)
+
+
+def run_terminal(st: Any) -> bool:
+    """True when the status reads as terminal."""
+    if not isinstance(st, (dict, list)):
+        return False
+    if terminal_result(st) is not None:
+        return True
+    return bool(_TERM_LIVE_OR_DONE.search(" ".join(_phase_candidates(st))))
+
+
+def collect_urls(st: Any) -> list[str]:
+    return sorted({o["url"] for o in _walk(st)
+                   if isinstance(o, dict) and isinstance(o.get("url"), str)})
+
+
+def get_lineage(st: Any) -> dict[str, Any]:
+    wr = st.get("workspaceRecovery") if isinstance(st, dict) else None
+    if not isinstance(wr, dict):
+        return {"resumedFrom": None, "successorRunId": None}
+    return {"resumedFrom": wr.get("resumedFrom"),
+            "successorRunId": wr.get("successorRunId")}
+
+
+# ------------------------------------------------------------- reconcile --
+
+class Ctx:
+    """Everything one status/observe pass learned — the human render and the
+    contract build both consume it."""
+
+    def __init__(self, job: Path) -> None:
+        self.job = job
+        self.meta: dict[str, Any] | None = None
+        self.meta_ok = False
+        self.run_status: Any = None
+        self.run_status_raw = ""
+        self.status_failed = ""
+        self.replay_rc: int | None = None
+        self.uncertainty: list[dict[str, str]] = []
+        self.rc = 0
+
+
+def _marker_is(job: Path) -> bool:
+    try:
+        return ACTIVE_MARKER.read_text().strip() == str(job)
+    except OSError:
+        return False
+
+
+def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
+    """The status-verb pipeline: bind a run id (replaying the frozen
+    submission when the submit outcome is unknown), observe run status, and
+    land a positive terminal observation on the receipt. ctx.rc carries the
+    human `status` exit code (2 = inconclusive); `observe` ignores it and
+    reports the same truth in-band."""
+    ctx = Ctx(job)
+    receipt = _json_file(job / "receipt.json")
+    if not isinstance(receipt, dict):
+        out.fail(f"{verb}: {job} is not a factory job directory")
+    state = receipt.get("state")
+    run_id = receipt.get("runId") or ""
+    key = receipt.get("submissionKey")
+    out.pass_(f"job {job}")
+    out.note(f"state: {state}   submission key: {key}")
+    meta = _json_file(job / "meta.json")
+    ctx.meta = meta if isinstance(meta, dict) else None
+    ctx.meta_ok = ctx.meta is not None
+    issue_url = ((ctx.meta or {}).get("issue") or {}).get("url") or "?"
+    base_sha = str((ctx.meta or {}).get("baseSha") or "?")[:10]
+    branch = (ctx.meta or {}).get("featureBranch") or "?"
+    out.note(f"issue: {issue_url}")
+    out.note(f"base:  {base_sha}  branch: {branch}")
+
+    if not run_id:
+        if state in ("submitting", "validated"):
+            # Supported recovery for a lost/uncertain submit reply: replay
+            # the EXACT frozen invocation. Zeroshot dedups by submission key
+            # — an existing submission returns its run id, none starts the
+            # run we thought was lost, and a *different* submission under the
+            # key fails closed. `zeroshot list` exposes no submission-key
+            # projection, so replaying zeroshot.argv0 is the only truthful
+            # reconcile.
+            argv0 = job / "zeroshot.argv0"
+            if not argv0.exists():
+                out.warn(f"no frozen submission at {argv0} — cannot "
+                         "reconcile; inspect before retrying")
+                ctx.rc = 2
+                ctx.uncertainty.append({
+                    "kind": "submit-outcome-unknown",
+                    "message": "no frozen submission (zeroshot.argv0) to replay"})
+                return ctx
+            out.note(f"receipt '{state}' with no run id — replaying frozen "
+                     "submission (idempotent by key)...")
+            zs_args = [a.decode() for a in argv0.read_bytes().split(b"\0") if a]
+            p = _run(["zeroshot", *zs_args, "--detach"],
+                     env=submission_env(), merged=True)
+            (job / "replay.out").write_text(p.stdout)
+            ctx.replay_rc = p.returncode
+            # Authority comes only from a CLEAN replay: a nonzero exit may
+            # carry a conflicting run id in its error text (e.g. "submission
+            # key already identifies a different admitted run (<id>)") —
+            # binding that would point stop/status at someone else's run.
+            rid = extract_run_id(p.stdout) if p.returncode == 0 else ""
+            if rid:
+                record_delivery_head(job, rid)
+                receipt_state(job, "active",
+                              "run reconciled by replaying frozen submission",
+                              rid)
+                out.pass_(f"reconciled run id: {rid}")
+                state, run_id = "active", rid
+            else:
+                receipt_state(
+                    job, "submitting",
+                    f"submit replay left no run id (rc={p.returncode}); "
+                    "inspect replay.out")
+                out.warn(f"submit replay yielded no run id "
+                         f"(rc={p.returncode}) — see {job}/replay.out; "
+                         "job stays 'submitting'")
+                ctx.rc = 2
+                ctx.uncertainty.append({
+                    "kind": "submit-outcome-unknown",
+                    "message": f"submit replay left no run id (rc={p.returncode})"})
+                return ctx
+        elif state in ("prepared", "failed"):
+            # Provably pre-submit (validate or earlier): nothing was admitted
+            # under this key. `factory status` is the explicit reconcile —
+            # abort.
+            if _marker_is(job):
+                ACTIVE_MARKER.unlink()
+            receipt_state(
+                job, "aborted",
+                "no submission was made; cleared by operator inspection")
+            out.pass_("job aborted safely, marker cleared")
+            return ctx
+        else:
+            out.warn(f"no run id on a '{state}' receipt — inspect before retrying")
+            ctx.rc = 2
+            ctx.uncertainty.append({
+                "kind": "receipt-inconsistent",
+                "message": f"'{state}' receipt has no run id"})
+            return ctx
+
+    # Delivery authority is a submit-time binding: proxy mode resolved gh's
+    # credential into the run env; App mode bound ZEROSHOT_GITHUB_TOKEN_FILE,
+    # which the delivery adapter re-opens per issuance — control's re-mint
+    # pushes land without any action here. `zeroshot connection set` after
+    # submission does NOT reach a running controller, so there is no refresh
+    # step at this boundary.
+    p = _run(["zeroshot", "status", run_id], merged=True)
+    if p.returncode != 0:
+        out.warn(f"zeroshot status failed for {run_id} — observation "
+                 "inconclusive; receipt untouched (retry later)")
+        ctx.rc = 2
+        ctx.status_failed = p.stdout.strip()[:400]
+        ctx.uncertainty.append({
+            "kind": "observation-failed",
+            "message": f"zeroshot status exited {p.returncode}: "
+                       f"{p.stdout.strip()[:200]}"})
+        return ctx
+    ctx.run_status_raw = p.stdout
+    ctx.run_status = _json_maybe(p.stdout)
+    if ctx.run_status is not None:
+        for line in json.dumps(ctx.run_status, indent=2).splitlines()[:60]:
+            out.note(line)
+    else:
+        for line in p.stdout.splitlines()[:40]:
+            out.note(line)
+
+    phase = extract_phase(ctx.run_status)
+    tr = terminal_result(ctx.run_status)
+    term = term_text(tr) if tr is not None else ""
+    urls = collect_urls(ctx.run_status)
+    if urls:
+        out.note("delivery links:")
+        for u in urls:
+            out.note(u)
+
+    if run_terminal(ctx.run_status):
+        # A positively observed terminal result belongs on the receipt
+        # regardless of marker state — the marker only gates clearing ITSELF.
+        receipt_state(job, "terminal", f"terminal: {term or phase}", run_id)
+        if _marker_is(job):
+            ACTIVE_MARKER.unlink()
+            out.pass_(f"terminal state confirmed ({term or phase}); "
+                      "active marker cleared")
+        else:
+            out.pass_(f"terminal state confirmed ({term or phase})")
+        out.note("keep the checkout, job receipt and logs until the PR is "
+                 "reviewed and merged")
+        out.note("then sweep it with: devenv --profile factory shell "
+                 f"factory done {job}")
+    else:
+        out.note(f"run is live ({phase or 'unknown'}); disconnecting the "
+                 "observer does not stop it")
+    return ctx
+
+
+# ------------------------------------------------------------ contract ----
+
+def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
+    """Assemble factory.job/v1 from the post-reconcile receipt, meta, and
+    this pass's run-status observation."""
+    receipt = _json_file(job / "receipt.json")
+    receipt = receipt if isinstance(receipt, dict) else {}
+    meta = ctx.meta if ctx.meta_ok else {}
+    run_id = receipt.get("runId") or None
+    state = receipt.get("state")
+    note = receipt.get("note") or ""
+
+    uncertainty = list(ctx.uncertainty)
+    if not ctx.meta_ok:
+        uncertainty.append({
+            "kind": "meta-unreadable",
+            "message": "meta.json is missing or unreadable; frozen fields "
+                       "(workspace, deadline, delivery head) cannot be served"})
+    delivery_head = meta.get("deliveryHead") or ""
+    if not delivery_head:
+        major = zs_major()
+        if major is not None and major >= 16:
+            delivery_head = meta.get("featureBranch") or ""
+        elif run_id:
+            delivery_head = delivery_head_branch(run_id)
+    delivery_head = delivery_head or None
+
+    created = parse_iso(meta.get("createdAt"))
+    minutes = meta.get("stopDeadlineMinutesFromSubmit")
+    deadline = None
+    try:
+        if created is not None and minutes is not None:
+            deadline = (created + timedelta(minutes=float(minutes))).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        deadline = None
+
+    run = None
+    if ctx.run_status is not None:
+        tr = terminal_result(ctx.run_status)
+        run = {
+            "phase": extract_phase(ctx.run_status) or None,
+            "terminal": ({
+                "status": (tr.get("status") or "done")
+                          if isinstance(tr, dict) else str(tr),
+                "reason": tr.get("reason") if isinstance(tr, dict) else None,
+            } if tr is not None else None),
+            "urls": collect_urls(ctx.run_status),
+            "lineage": get_lineage(ctx.run_status),
+        }
+        lin = run["lineage"]
+        if lin.get("resumedFrom") or lin.get("successorRunId"):
+            uncertainty.append({
+                "kind": "resume-lineage",
+                "message": f"resumedFrom={lin.get('resumedFrom')} "
+                           f"successorRunId={lin.get('successorRunId')}"})
+
+    terminal = None
+    if run and run["terminal"]:
+        word = run["terminal"]["status"]
+        tnote = note or f"terminal: {term_text(terminal_result(ctx.run_status))}"
+        terminal = {"status": word, "note": tnote,
+                    "ok": not _TERM_BAD.search(f"{word} {tnote}")}
+    elif state == "terminal":
+        word = note.removeprefix("terminal: ").strip() or None
+        terminal = {"status": word, "note": note,
+                    "ok": not _TERM_BAD.search(note)}
+    if state == "submitting" and not any(
+            u["kind"] == "submit-outcome-unknown" for u in uncertainty):
+        uncertainty.append({
+            "kind": "submit-outcome-unknown",
+            "message": "receipt is 'submitting'; the submission outcome is "
+                       "unconfirmed"})
+
+    pr = None
+    done_pr = _json_file(job / "done" / "pr.json")
+    if isinstance(done_pr, dict) and done_pr.get("number"):
+        pr = {"url": done_pr.get("url"), "number": done_pr.get("number"),
+              "state": done_pr.get("state"),
+              "headRefName": done_pr.get("headRefName"),
+              "verified": True, "source": "done"}
+    elif run:
+        pr_url = next((u for u in run["urls"] if _PR_URL_RE.search(u)), None)
+        if pr_url:
+            pr = {"url": pr_url,
+                  "number": int(_PR_URL_RE.search(pr_url).group(1)),
+                  "state": None, "headRefName": None,
+                  "verified": False, "source": "status"}
+
+    error = None
+    if state == "failed":
+        error = {"kind": "job-failed", "message": note}
+
+    return {
+        "contract": CONTRACT,
+        "jobId": job.name,
+        "submissionKey": receipt.get("submissionKey"),
+        "jobDir": str(job),
+        "workspace": meta.get("workspace"),
+        "repository": meta.get("repository"),
+        "issue": meta.get("issue"),
+        "attempt": meta.get("attempt"),
+        "featureBranch": meta.get("featureBranch"),
+        "baseBranch": meta.get("baseBranch"),
+        "baseSha": meta.get("baseSha"),
+        "createdAt": meta.get("createdAt"),
+        "stopDeadlineMinutesFromSubmit": minutes,
+        "deadline": deadline,
+        "deliveryHead": delivery_head,
+        "phase": state,
+        "runId": run_id,
+        "note": note or None,
+        "terminal": terminal,
+        "run": run,
+        "pr": pr,
+        "error": error,
+        "uncertainty": uncertainty,
+        "observedAt": utcnow(),
+    }
+
+
+# ----------------------------------------------------------------- verbs --
+
+def _resolve_job(arg: str | None, out: Out, verb: str,
+                 list_jobs: bool) -> Path | None:
+    if not arg:
+        if ACTIVE_MARKER.exists():
+            arg = ACTIVE_MARKER.read_text().strip()
+        elif list_jobs:
+            print("no active job; known jobs:")
+            if JOBS_ROOT.is_dir():
+                for j in sorted(JOBS_ROOT.iterdir()):
+                    if not j.is_dir():
+                        continue
+                    st = (_json_file(j / "receipt.json") or {}).get("state", "?")
+                    print(f"  {j}  {st}")
+            return None
+        else:
+            out.fail(f"{verb}: no JOB_DIR and no active job marker")
+    return Path(os.path.expanduser(arg.rstrip("/")))
+
+
+def cmd_status(args: list[str], out: Out) -> int:
+    json_mode = "--json" in args
+    if json_mode:
+        out.machine = True   # alias of `observe`: contract owns stdout
+    arg = None
+    for a in args:
+        if a == "--json":
+            continue
+        elif a.startswith("-"):
+            out.fail(f"status: unknown flag {a}")
+        elif arg is None:
+            arg = a
+        else:
+            out.fail(f"status: extra argument {a}")
+    job = _resolve_job(arg, out, "status", list_jobs=True)
+    if job is None:
+        return 0
+    ctx = reconcile(job, out)
+    if json_mode:
+        print(json.dumps(build_observation(job, ctx), indent=2))
+        return 0
+    return ctx.rc
+
+
+def cmd_observe(args: list[str], out: Out) -> int:
+    arg = None
+    for a in args:
+        if a.startswith("-"):
+            out.fail(f"observe: unknown flag {a}")
+        elif arg is None:
+            arg = a
+        else:
+            out.fail(f"observe: extra argument {a}")
+    job = _resolve_job(arg, out, "observe", list_jobs=False)
+    if job is None:
+        return 1
+    ctx = reconcile(job, out)
+    print(json.dumps(build_observation(job, ctx), indent=2))
+    return 0
+
+
+def cmd_stop(args: list[str], out: Out) -> int:
+    arg = args[0] if args else None
+    job = _resolve_job(arg, out, "stop", list_jobs=False)
+    if job is None:
+        return 1
+    if not (job / "receipt.json").exists():
+        out.fail(f"stop: {job} is not a factory job directory")
+
+    receipt = _json_file(job / "receipt.json") or {}
+    run_id = receipt.get("runId") or ""
+    if not run_id:
+        out.note("no run id recorded; nothing to force-stop — reconciling instead")
+        return reconcile(job, out).rc
+
+    out.note(f"force-stopping run {run_id} ...")
+    p = _run(["zeroshot", "force-stop", run_id], merged=True)
+    if p.returncode == 0:
+        parsed = _json_maybe(p.stdout)
+        if parsed is not None:
+            for line in json.dumps(parsed, indent=2).splitlines()[:20]:
+                out.note(line)
+        else:
+            for line in p.stdout.splitlines()[:20]:
+                out.note(line)
+    else:
+        out.warn(f"force-stop returned an error (run may already be "
+                 f"terminal): {p.stdout.strip()}")
+    # force-stop is asynchronous — poll until the controller reports terminal.
+    tries = int(os.environ.get("FACTORY_STOP_POLL_TRIES", "7"))
+    nap = float(os.environ.get("FACTORY_STOP_POLL_SECONDS", "3"))
+    for _ in range(tries):
+        time.sleep(nap)
+        if run_terminal(_json_maybe(
+                _run(["zeroshot", "status", run_id]).stdout)):
+            break
+    # A stop request is not a stop confirmation: refresh the receipt, then
+    # only exit 0 when the run is positively terminal. Callers that treat a 0
+    # as "stopped" would otherwise release ownership of a still-spending run.
+    reconcile(job, out)
+    rstate = (_json_file(job / "receipt.json") or {}).get("state")
+    if rstate == "terminal" or run_terminal(_json_maybe(
+            _run(["zeroshot", "status", run_id]).stdout)):
+        return 0
+    out.warn(f"stop unconfirmed: run {run_id} is not known-terminal — "
+             "ownership stays with the caller; reconcile via "
+             f"'factory status {job}'")
+    return 2
+
+
+def cmd_done(args: list[str], out: Out) -> int:
+    force = 0
+    archive = 1
+    keep_checkout = dry_run = False
+    arg = None
+    for a in args:
+        if a == "--force":
+            force = 1
+        elif a == "--no-archive":
+            archive = 0
+        elif a == "--keep-checkout":
+            keep_checkout = True
+        elif a == "--dry-run":
+            dry_run = True
+        elif a in ("-h", "--help"):
+            print("factory done JOB_DIR [--force] [--no-archive] "
+                  "[--keep-checkout] [--dry-run]", file=sys.stderr)
+            return 0
+        elif a.startswith("-"):
+            out.fail(f"done: unknown flag {a}")
+        elif arg is None:
+            arg = a
+        else:
+            out.fail(f"done: unexpected argument {a}")
+    if not arg:
+        if ACTIVE_MARKER.exists():
+            arg = ACTIVE_MARKER.read_text().strip()
+        else:
+            print("done: pass a job dir; known jobs:", file=sys.stderr)
+            if JOBS_ROOT.is_dir():
+                for j in sorted(JOBS_ROOT.iterdir()):
+                    if not j.is_dir():
+                        continue
+                    st = (_json_file(j / "receipt.json") or {}).get("state", "?")
+                    print(f"  {j}  {st}", file=sys.stderr)
+            return 1
+    job = Path(os.path.expanduser(arg.rstrip("/")))
+    if not (job / "receipt.json").exists():
+        out.fail(f"done: {job} is not a factory job directory")
+    if not str(job).startswith(str(JOBS_ROOT) + os.sep):
+        out.fail(f"done: refusing to sweep outside {JOBS_ROOT}")
+
+    receipt = _json_file(job / "receipt.json")
+    receipt = receipt if isinstance(receipt, dict) else {}
+    meta = _json_file(job / "meta.json")
+    meta = meta if isinstance(meta, dict) else {}
+    state = receipt.get("state", "?")
+    run_id = receipt.get("runId") or ""
+    repo = meta.get("repository") or ""
+    issue_num = (meta.get("issue") or {}).get("number")
+    workspace = meta.get("workspace") or ""
+    out.note(f"job {job} (state={state})")
+
+    # Gate 1: the run must be terminal. Receipts marked failed/aborted never
+    # submitted a live run; anything else needs a confirmed terminal status.
+    terminal = state in ("terminal", "failed", "aborted")
+    st = None
+    if not terminal and run_id:
+        st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
+        terminal = run_terminal(st)
+    if not terminal:
+        if not force:
+            out.fail(f"done: run not confirmed terminal (state={state}); "
+                     f"reconcile with 'factory status {job}' first")
+        out.warn(f"forcing sweep of non-terminal job (state={state})")
+
+    # Gate 2: a delivered PR must be merged or closed — verified, never
+    # assumed. Fail-closed: expired credentials, API errors, or an unreadable
+    # PR state all abort the sweep. Only a job that never reached zeroshot
+    # (no run id) is provably PR-free; 'submitting' stays ambiguous and is
+    # checked anyway.
+    pr_url = pr_num = pr_state = pr_head = ""
+    pr_json: dict[str, Any] | None = None
+    if not run_id and state != "submitting":
+        out.note("job never submitted (no run id) — no delivered PR possible")
+    else:
+        if st is None and run_id:
+            st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
+        if st is not None:
+            # Resume lineage (workspaceRecovery.resumedFrom /
+            # successorRunId) makes this receipt unsafe to sweep either way:
+            # resumedFrom means the delivery head derives from the
+            # predecessor, not this run id; successorRunId means a child run
+            # still shares this workspace. The factory does not walk lineage
+            # — resumed jobs stay manual.
+            lin = get_lineage(st)
+            if lin.get("resumedFrom") or lin.get("successorRunId"):
+                out.fail(
+                    f"done: run {run_id} has resume lineage "
+                    f"(resumedFrom={lin.get('resumedFrom')}, "
+                    f"successorRunId={lin.get('successorRunId')}) — resumed "
+                    "jobs are manual-only; reconcile the PR and sweep by hand")
+            pr_url = next(
+                (u for u in collect_urls(st) if _PR_URL_RE.search(u)), "")
+            if pr_url:
+                pr_num = _PR_URL_RE.search(pr_url).group(1)
+            if not repo and pr_url:
+                m = re.search(r"https?://[^/]+/([^/]+/[^/]+)/pull/\d+$", pr_url)
+                if m:
+                    repo = m.group(1)
+        if not repo:
+            out.fail("done: no repository recorded and no delivery link "
+                     "found — cannot verify PR state; refusing to sweep")
+        # Auth first: an expired App token must not masquerade as "no PR".
+        if gh_authed("api", f"repos/{repo}").returncode != 0:
+            out.fail(f"done: cannot reach {repo} via {cred_host()} (expired "
+                     "App token or broken gh auth) — refresh credentials "
+                     "(contrib/mint-app-token.sh) and retry; refusing to "
+                     "sweep blind")
+        # Ownership is the executor's delivery head recorded at submit:
+        # meta.deliveryHead. zeroshot >=16 local delivery pushes the
+        # checked-out branch itself; <=15 pushes the managed
+        # zeroshot/v2-<sha(run_id)> head. Receipts predating the field fall
+        # back per the executor that owns this workspace — a linked PR is
+        # unverifiable only when no head can be named at all, and blocks the
+        # sweep.
+        delivery_head = meta.get("deliveryHead") or ""
+        if not delivery_head:
+            major = zs_major()
+            if major is not None and major >= 16:
+                delivery_head = meta.get("featureBranch") or ""
+            elif run_id:
+                delivery_head = delivery_head_branch(run_id)
+        if state == "submitting" and not run_id:
+            out.fail(f"done: receipt is 'submitting' with no run id — a run "
+                     "may exist under an unknown id; reconcile with "
+                     f"'factory status {job.name}' first")
+        if not pr_num and issue_num is not None:
+            p = gh_authed("issue", "view", str(issue_num), "--repo", repo,
+                          "--json", "closedByPullRequestsReferences")
+            if p.returncode != 0:
+                out.fail(f"done: could not query issue #{issue_num} for "
+                         "linked PRs — refusing to sweep blind")
+            refs = (_json_maybe(p.stdout) or {}).get(
+                "closedByPullRequestsReferences") or []
+            candidates = [r["number"] for r in refs
+                          if isinstance(r, dict) and r.get("number")]
+            if candidates and not delivery_head:
+                out.fail(f"done: issue #{issue_num} has linked PRs but no "
+                         "run id is recorded — cannot verify delivery "
+                         "ownership; refusing to sweep")
+            # Issue linkage is discovery, not ownership: a previous attempt
+            # may have closed the same issue. Only a PR whose head is THIS
+            # run's delivery branch counts — anything else must not
+            # authorize a sweep. A failed head read is a failed observation,
+            # not a non-match.
+            for cand in candidates:
+                h = gh_authed("pr", "view", str(cand), "--repo", repo,
+                              "--json", "headRefName")
+                if h.returncode != 0:
+                    out.fail(f"done: could not read head of linked PR "
+                             f"#{cand} — refusing to sweep blind")
+                cand_head = ((_json_maybe(h.stdout) or {})
+                             .get("headRefName") or "")
+                if delivery_head and cand_head == delivery_head:
+                    pr_num = str(cand)
+                    break
+            if not pr_num:
+                out.note("issue-linked PRs (if any) belong to other "
+                         "deliveries — none is this run's")
+        if pr_num:
+            p = gh_authed("pr", "view", str(pr_num), "--repo", repo,
+                          "--json",
+                          "number,state,headRefName,mergedAt,closedAt,url")
+            if p.returncode != 0:
+                out.fail(f"done: could not read state of PR #{pr_num} — "
+                         "refusing to sweep blind")
+            pr_json = _json_maybe(p.stdout) or {}
+            pr_state = pr_json.get("state") or ""
+            pr_head = pr_json.get("headRefName") or ""
+            if not pr_state:
+                out.fail(f"done: PR #{pr_num} returned no state — refusing "
+                         "to sweep blind")
+            if delivery_head and pr_head != delivery_head:
+                out.fail(f"done: PR #{pr_num} head '{pr_head}' is not this "
+                         f"run's delivery head '{delivery_head}' — refusing "
+                         "to sweep on another delivery's PR")
+        if pr_state in ("MERGED", "CLOSED"):
+            out.note(f"PR #{pr_num} is {pr_state}")
+        elif pr_state == "OPEN":
+            out.fail(f"done: PR #{pr_num} is still open — review/merge or "
+                     "close it first; open PRs are never swept")
+        elif not pr_state:
+            out.note("no delivered PR found for this run — sweeping local state")
+        else:
+            out.fail(f"done: PR #{pr_num} has unrecognized state "
+                     f"'{pr_state}' — refusing to sweep")
+
+    # Archive receipt + evidence unless asked not to: the checkout and
+    # receipt disappear after this, so the tarball is the last durable copy
+    # besides the zeroshot run ledger itself.
+    if archive:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        archive_file = STATE_DIR / "archive" / f"{job.name}-{stamp}.tgz"
+        if dry_run:
+            out.note(f"dry-run: would archive job dir + zeroshot logs -> "
+                     f"{archive_file}")
+        else:
+            (STATE_DIR / "archive").mkdir(parents=True, exist_ok=True)
+            (job / "done").mkdir(exist_ok=True)
+            (job / "done" / "pr.json").write_text(
+                json.dumps(pr_json or {}) + "\n")
+            if run_id:
+                (job / "done" / "zeroshot-logs.txt").write_text(
+                    _run(["zeroshot", "logs", run_id]).stdout)
+            try:
+                with tarfile.open(archive_file, "w:gz") as tf:
+                    tf.add(job, arcname=job.name)
+            except OSError as e:
+                out.fail(f"done: archive failed ({e}) — refusing to delete "
+                         "evidence it was meant to preserve "
+                         "(--no-archive to skip)")
+            out.pass_(f"archived {archive_file}")
+
+    # Delete the delivered remote branch once its PR is terminal.
+    # refs/pull/N/head keeps the commits fetchable regardless.
+    if pr_head and pr_state in ("MERGED", "CLOSED"):
+        ref = f"repos/{repo}/git/refs/heads/{pr_head}"
+        if gh_authed("api", ref).returncode == 0:
+            if dry_run:
+                out.note(f"dry-run: would delete remote branch {pr_head} "
+                         f"(PR #{pr_num} {pr_state})")
+            else:
+                if gh_authed("api", ref, "-X", "DELETE").returncode == 0:
+                    out.pass_(f"deleted remote branch {pr_head}")
+                else:
+                    out.warn(f"could not delete remote branch {pr_head}; "
+                             "delete it from the PR page")
+
+    # Remove the job checkout (guarded to FACTORY_WORK_ROOT) and the receipt
+    # dir. GC root disappears with the receipt; run history stays in zeroshot
+    # state.
+    if keep_checkout or not workspace or not Path(workspace).is_dir():
+        workspace = ""
+    elif not str(Path(workspace)).startswith(str(WORK_ROOT) + os.sep):
+        out.warn(f"checkout outside {WORK_ROOT}; leaving it in place")
+        workspace = ""
+    if workspace:
+        dirt = _run(["git", "-C", workspace, "status", "--porcelain"]).stdout
+        if dirt.strip() and not force:
+            out.warn("checkout has uncommitted changes or untracked files; "
+                     "keeping it (inspect, or --force)")
+            workspace = ""
+    if dry_run:
+        if workspace:
+            out.note(f"dry-run: would rm -rf {workspace}")
+        out.note(f"dry-run: would rm -rf {job} (+ gc-root, active marker)")
+        return 0
+    if workspace:
+        shutil.rmtree(workspace)
+        out.note(f"removed checkout {workspace}")
+    (job / "gc-root").unlink(missing_ok=True)
+    if _marker_is(job):
+        ACTIVE_MARKER.unlink()
+    shutil.rmtree(job)
+    out.pass_(f"swept {job.name}; zeroshot run history retained under "
+              "${ZEROSHOT_STATE_DIR:-~/.local/state/zeroshot}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    verb = argv[0] if argv else ""
+    args = argv[1:]
+    if verb in ("-V", "--version", "version"):
+        print(MODULE_VERSION)
+        return 0
+    if verb == "observe":
+        return cmd_observe(args, Out(machine=True))
+    if verb == "status":
+        return cmd_status(args, Out())
+    if verb == "stop":
+        return cmd_stop(args, Out())
+    if verb == "done":
+        return cmd_done(args, Out())
+    # Contract plumbing for bin/factory's run verb — the module owns every
+    # receipt/meta write so the record keeps one writer.
+    if verb == "receipt-init":
+        job, key = Path(args[0]), args[1]
+        _atomic_json(job / "receipt.json",
+                     {"state": "prepared", "submissionKey": key})
+        return 0
+    if verb == "receipt-state":
+        receipt_state(Path(args[0]), args[1],
+                      args[2] if len(args) > 2 else "",
+                      args[3] if len(args) > 3 else "")
+        return 0
+    if verb == "record-delivery-head":
+        record_delivery_head(Path(args[0]), args[1] if len(args) > 1 else "")
+        return 0
+    if verb == "delivery-head":
+        print(delivery_head_branch(args[0]))
+        return 0
+    if verb == "extract-run-id":
+        print(extract_run_id(args[0] if args else ""))
+        return 0
+    print(f"factory_job: unknown verb {verb!r}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

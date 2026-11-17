@@ -14,7 +14,9 @@ factory-config/
   coordinator/test_coordinator.py          # stdlib unittest suite, stub worker/gh
   nix/packages.nix                         # pinned zeroshot 16.0.0, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
-  bin/factory                              # doctor / run / status
+  bin/factory                              # environment entry + bootstrap: doctor / stage / run
+  libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
+                                           # (+ the factory.job/v1 machine contract)
   bin/factory-git-credential               # git credential helper (plumbing, not a workflow command)
   runtime/pi.json.in                       # worker/acceptance/code/deliver runtime plan template
   resources/                               # audited shared extension + role skills
@@ -73,6 +75,10 @@ devenv --profile factory shell factory run \
 devenv --profile factory shell zeroshot status RUN_ID
 devenv --profile factory shell zeroshot logs RUN_ID
 devenv --profile factory shell factory status ~/.local/state/factory/jobs/REPO-issue-123-a1
+# machine-facing: the same reconcile rendered as the versioned contract
+devenv --profile factory shell factory observe ~/.local/state/factory/jobs/REPO-issue-123-a1
+# (factory.job/v1 JSON: phase, submissionKey, runId, workspace, deliveryHead,
+#  deadline, terminal{status,ok}, pr, error, uncertainty[])
 # each agent node ends with a `Summary:` line in the recorded output; the final
 # `{"response":...}` JSON that follows it is the machine contract, not the report
 
