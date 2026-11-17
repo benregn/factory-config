@@ -1,0 +1,89 @@
+coordinator/coordinator.py
+  s_a56b48f72440e9::t_8acacfe95372e8 98-99
+  s_a56b48f72440e9::t_71306a8b803580 12,16-20,22
+  s_a56b48f72440e9::t_52fdcdcfffe5f6 824-840,846,850-852,860
+  s_a56b48f72440e9::t_46ebabf604e8ba 752-762,764-768,770-790
+  s_a56b48f72440e9::t_51a19be414b0ca 700-703,717-726,730-733
+coordinator/test_coordinator.py
+  s_a56b48f72440e9::t_5a6a9d0f6c19ae 89,92-94,110-115,117,121-122,124-130,132,135-136,139-142
+  s_a56b48f72440e9::t_f0181565389f0c 186-191,193-197,207-208
+  s_a56b48f72440e9::t_7b182ce8c1ddcc 198-203
+  s_a56b48f72440e9::t_26f610f7f87102 619-621,625-626
+  s_a56b48f72440e9::t_a44abf765d15a1 533-534,537
+  s_a56b48f72440e9::t_c09ebbb996df4f 118-120,123
+  s_a56b48f72440e9::t_6b4fe5c782892e 133-134
+  s_a56b48f72440e9::t_210535c619b80e 746-759
+  s_a56b48f72440e9::t_691f4d9a15a387 1003-1005,1007
+  s_a56b48f72440e9::t_92b55db4c7a6aa 314-315,326-333,346-349
+  s_a56b48f72440e9::t_4a904c7097bf74 137-138
+README.md
+  s_a56b48f72440e9::t_573bc1578f57a4 17-19
+  s_a56b48f72440e9::t_fa772733198e1f 78-81
+docs/coordinator.md
+  s_a56b48f72440e9::t_d460e92764d0ca 210
+  s_a56b48f72440e9::t_2e24e2cd6e198f 215
+  s_a56b48f72440e9::t_2a596a49fd2898 86-101
+tests/fixtures/status/live.json
+  s_a56b48f72440e9::t_ed1117f31297a5 1
+libexec/factory_job.py
+  s_a56b48f72440e9::t_2648b7883760f5 409-410
+  s_a56b48f72440e9::t_e1e8d6cbb132bc 74,81
+  s_a56b48f72440e9::t_5034e091836e2c 608
+  s_a56b48f72440e9::t_87740f00e4420c 546-548,554-558
+  s_a56b48f72440e9::t_bf5409babaecc8 815-818
+  s_a56b48f72440e9::t_aebd6e08eccd64 157-160
+  s_a56b48f72440e9::t_9a3d1eae2f18cf 150-152
+  s_a56b48f72440e9::t_dc52002b210325 776-777,788-789
+  s_a56b48f72440e9::t_73b0a0d92d5b38 136
+  s_a56b48f72440e9::t_e093d3a9ab889f 1-73,75-80,82-135,137-149,153-156,161-408,411-545,549-553,559-607,609-683,687-689,691-775,778-787,790-814,819-1073
+  s_a56b48f72440e9::t_d5d0b2da5cf7fb 684-686,690
+bin/factory
+  s_a56b48f72440e9::t_85f3de1d6ac5ee 672
+  s_a56b48f72440e9::t_5aab12fde46572 967-971
+  s_a56b48f72440e9::t_ebac2d38992221 2-4,11
+  s_a56b48f72440e9::t_21ed999a223286 114-117
+  s_a56b48f72440e9::t_da23c1c172b755 226-233
+  s_a56b48f72440e9::t_93b3ea337c671b 737-738
+  s_a56b48f72440e9::t_41ec79e3607a1e 1009,1012
+  s_a56b48f72440e9::t_250ab699d913a0 135-156
+  s_a5a15b92a651c8::t_9e0758a5068a9f 943-947
+profiles/factory/devenv.nix
+  s_a56b48f72440e9::t_e6969d7658a06d 24-27
+tests/fixtures/status/terminal-succeeded.json
+  s_a56b48f72440e9::t_e9f2ed3192fc0c 1
+tests/fixtures/status/terminal-stopped.json
+  s_a56b48f72440e9::t_bd6903e75d1469 1
+nix/packages.nix
+  s_a56b48f72440e9::t_e76e47277efbb9 146,149-150,161
+tests/fixtures/status/has-successor.json
+  s_a56b48f72440e9::t_26bf51096d83db 1
+tests/test_factory_job.py
+  s_a56b48f72440e9::t_9be8cb5cc0dc30 165-168
+  s_a56b48f72440e9::t_921bbfa4cd85a9 1-164,169-252
+tests/fixtures/status/resumed-from.json
+  s_a56b48f72440e9::t_bd4e5d6c97a87b 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a72a0bb32d1ab554f29de3b438beb7b7202c87dc",
+  "prompts": {},
+  "sessions": {
+    "s_a56b48f72440e9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "innovative-memory",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    },
+    "s_a5a15b92a651c8": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_a5a15b92a651c8",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
