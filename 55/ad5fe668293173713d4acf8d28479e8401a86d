@@ -1,0 +1,26 @@
+.diffmap/specs/job-observation-contract/README.md
+  s_0cfa27612d2dec::t_278f763f1ea41d 1-28
+.diffmap/specs/job-observation-contract/01-observation-contract.md
+  s_0cfa27612d2dec::t_61d8b21061a73c 15-29,39-50
+  s_0cfa27612d2dec::t_766d2b16c962c3 1-14,33-37,51-53,55-57,59-79
+  s_0cfa27612d2dec::t_8aa68543a4d216 30-32
+  s_0cfa27612d2dec::t_2a41bcdb5b1f7f 38
+  s_0cfa27612d2dec::t_0e45c2b1471ea6 54
+  s_0cfa27612d2dec::t_78a9edfd525cf3 58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "55ad5fe668293173713d4acf8d28479e8401a86d",
+  "prompts": {},
+  "sessions": {
+    "s_0cfa27612d2dec": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1e875-8eff-7758-bfe4-636aca6aae6b",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
