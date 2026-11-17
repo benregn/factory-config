@@ -1,0 +1,2 @@
+WARNING: controller emitted a banner before the payload
+this is not a JSON status observation

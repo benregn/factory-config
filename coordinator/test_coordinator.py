@@ -221,6 +221,9 @@ case "$1" in
         env | sort > "${ZS_ENV_LOG:-/dev/null}"
         exit 0 ;;
     esac
+    # Real submit/replay path: dump the inherited env separately so tests
+    # prove the replay's credential contract too.
+    env | sort > "${ZS_RUN_ENV_LOG:-/dev/null}"
     mkdir -p "$ZS_DB"
     case "${ZS_RUN_MODE:-}" in
       conflict)
@@ -756,6 +759,22 @@ class CoordinatorTest(unittest.TestCase):
         job = self.refresh(job)
         self.assertEqual(job.state, State.FAILED)
         self.assertIn("stopped", job.fail_reason)
+
+    def test_malformed_status_is_inconclusive_not_live(self):
+        # A zero-exit but unreadable status payload is observation-failed
+        # uncertainty — the run may be terminal — never a confident "live".
+        logs: list[str] = []
+        job = self.enqueue()
+        self.coord.tick()
+        self.coord.log = logs.append
+        fixture = (Path(__file__).parent.parent
+                   / "tests" / "fixtures" / "status" / "malformed.txt")
+        shutil.copy(fixture, self.remote_job(job) / ".status")
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.RUNNING)
+        self.assertTrue(any("observation-failed" in l for l in logs),
+                        f"expected observation-failed in logs: {logs}")
 
     def test_aborted_receipt_marks_cancelled(self):
         job = self.enqueue()

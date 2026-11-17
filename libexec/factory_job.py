@@ -139,10 +139,15 @@ class Out:
 
 
 def _run(argv: list[str], *, env: dict[str, str] | None = None,
-         merged: bool = False, stdin: str | None = None,
+         full_env: dict[str, str] | None = None, merged: bool = False,
+         stdin: str | None = None,
          cwd: str | None = None) -> subprocess.CompletedProcess:
-    """Bash $(cmd 2>&1) semantics when merged; missing binary -> rc 127."""
-    e = dict(os.environ)
+    """Bash $(cmd 2>&1) semantics when merged; missing binary -> rc 127.
+    `env` is an overlay on os.environ (credential injection); `full_env`
+    replaces the environment wholesale — the sanitized replay environment,
+    where keys popped by submission_env() must stay absent. Overlaying a
+    sanitized env would leak the ambient tokens it removed."""
+    e = dict(full_env) if full_env is not None else dict(os.environ)
     if env:
         e.update(env)
     try:
@@ -436,7 +441,7 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
                      "submission (idempotent by key)...")
             zs_args = [a.decode() for a in argv0.read_bytes().split(b"\0") if a]
             p = _run(["zeroshot", *zs_args, "--detach"],
-                     env=submission_env(), merged=True)
+                     full_env=submission_env(), merged=True)
             (job / "replay.out").write_text(p.stdout)
             ctx.replay_rc = p.returncode
             # Authority comes only from a CLEAN replay: a nonzero exit may
@@ -502,12 +507,23 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
         return ctx
     ctx.run_status_raw = p.stdout
     ctx.run_status = _json_maybe(p.stdout)
-    if ctx.run_status is not None:
-        for line in json.dumps(ctx.run_status, indent=2).splitlines()[:60]:
-            out.note(line)
-    else:
+    if ctx.run_status is None:
+        # A zero-exit status whose payload cannot be read (warning noise in
+        # the merged stream, or an unknown shape) is an inconclusive
+        # observation — the run may be terminal — never a confident "live".
         for line in p.stdout.splitlines()[:40]:
             out.note(line)
+        out.warn(f"zeroshot status for {run_id} was not parseable — "
+                 "observation inconclusive; receipt untouched (retry later)")
+        ctx.rc = 2
+        ctx.status_failed = p.stdout.strip()[:400]
+        ctx.uncertainty.append({
+            "kind": "observation-failed",
+            "message": "zeroshot status output was not parseable: "
+                       f"{p.stdout.strip()[:200]}"})
+        return ctx
+    for line in json.dumps(ctx.run_status, indent=2).splitlines()[:60]:
+        out.note(line)
 
     phase = extract_phase(ctx.run_status)
     tr = terminal_result(ctx.run_status)

@@ -182,6 +182,24 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertNotIn("submit-outcome-unknown",
                          [u["kind"] for u in obs["uncertainty"]])
 
+    def test_replay_scrubs_ambient_static_tokens(self):
+        # A lost-submit replay binds ZEROSHOT_GITHUB_TOKEN_FILE and must not
+        # inherit ambient GH_TOKEN/GITHUB_TOKEN — a static value would shadow
+        # the renewable token file. The poisoned values here must be absent
+        # from the replayed process's environment, not merely overlaid.
+        job = self._job(state="submitting", run_id="")
+        env_log = Path(self.tmp.name) / "replay.env"
+        obs = self._observe(
+            job, ZS_RUN_ENV_LOG=str(env_log),
+            GH_TOKEN="poisoned-ambient", GITHUB_TOKEN="poisoned-ambient-2")
+        self.assertEqual(obs["runId"], "run-o-r-issue-5-a1")
+        replay_env = dict(line.split("=", 1) for line in
+                          env_log.read_text().splitlines() if "=" in line)
+        self.assertNotIn("GH_TOKEN", replay_env)
+        self.assertNotIn("GITHUB_TOKEN", replay_env)
+        self.assertEqual(replay_env.get("ZEROSHOT_GITHUB_TOKEN_FILE"),
+                         str(self.state / "secrets" / "github-token"))
+
     def test_observe_submitting_without_argv0_stays_uncertain(self):
         job = self._job(state="submitting", run_id="", argv=False)
         obs = self._observe(job)
@@ -189,6 +207,23 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertIsNone(obs["runId"])
         kinds = [u["kind"] for u in obs["uncertainty"]]
         self.assertIn("submit-outcome-unknown", kinds)
+
+    def test_observe_malformed_status_is_inconclusive(self):
+        # A zero-exit status with an unreadable payload is observation-failed
+        # — the run may be terminal — never a confident "live".
+        job = self._job()
+        obs = self._observe(
+            job, ZS_STATUS_FILE=str(fixture("malformed.txt")))
+        self.assertEqual(obs["phase"], "active")   # receipt untouched
+        self.assertIsNone(obs["run"])
+        kinds = [u["kind"] for u in obs["uncertainty"]]
+        self.assertIn("observation-failed", kinds)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        # The human verb reports inconclusive (rc 2), not success.
+        p = self._verb("status", str(job),
+                       ZS_STATUS_FILE=str(fixture("malformed.txt")))
+        self.assertEqual(p.returncode, 2)
 
     def test_observe_meta_unreadable_is_uncertain_not_invented(self):
         job = self._job()
