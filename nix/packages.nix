@@ -143,10 +143,11 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p $out/bin $out/share/factory
-      cp -R resources runtime docs $out/share/factory/
+      cp -R resources runtime docs libexec $out/share/factory/
       cp README.md $out/share/factory/README.md
       substitute bin/factory $out/bin/factory \
-        --replace-fail "@FACTORY_HOME@" "$out/share/factory"
+        --replace-fail "@FACTORY_HOME@" "$out/share/factory" \
+        --replace-fail "@FACTORY_PYTHON@" "${pkgs.python314}/bin/python3"
       chmod 755 $out/bin/factory
       install -Dm755 bin/factory-git-credential $out/bin/factory-git-credential
       runHook postInstall
@@ -157,6 +158,7 @@ let
       test -x $out/bin/factory
       test -f $out/share/factory/runtime/pi.json.in
       test -f $out/share/factory/resources/extensions/common.ts
+      test -f $out/share/factory/libexec/factory_job.py
       ${pkgs.jq}/bin/jq -e . $out/share/factory/runtime/pi.json.in >/dev/null
     '';
 

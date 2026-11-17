@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# factory — tiny wrapper around native Zeroshot for the software-factory MVP.
+# factory — environment entry + bootstrap for the software factory. The
+# job-record verbs (status/observe/stop/done) delegate to the stdlib-Python
+# implementation module at $FACTORY_HOME/libexec/factory_job.py.
 #
 #   factory doctor [--smoke]   check tools, checkout, state, auth, resources
 #   factory done JOB_DIR       archive + remove a terminal job's leftovers
 #   factory run ISSUE_URL --attempt N
 #                              snapshot the issue, validate, submit detached
 #   factory status [JOB_DIR]   show run state and delivery receipt / PR URL
+#   factory observe JOB_DIR    factory.job/v1 machine contract on stdout
 #
 # Everything mutable lives outside the checkout and outside /nix/store:
 #   checkouts : $FACTORY_WORK_ROOT   (default ~/factory-work)
@@ -108,39 +111,10 @@ zs_major() {
     | cut -d. -f1
 }
 
-# The executor's delivery-head contract is versioned. zeroshot <=15 local
-# delivery pushes the managed head "zeroshot/v2-" + first 20 hex chars of
-# sha256(run_id) — derived from the run id, NOT the checkout branch. zeroshot
-# >=16 local delivery commits on and pushes the CHECKED-OUT branch itself, so
-# the PR head is meta.featureBranch (recorded as meta.deliveryHead at submit).
-delivery_head_branch() {
-  local hex
-  if have sha256sum 2>/dev/null; then
-    hex="$(printf %s "$1" | sha256sum | cut -d' ' -f1)"
-  else
-    hex="$(printf %s "$1" | shasum -a 256 | cut -d' ' -f1)"
-  fi
-  printf 'zeroshot/v2-%s\n' "${hex:0:20}"
-}
-
-record_delivery_head() {
-  # record_delivery_head JOB_DIR [RUN_ID] — freeze the exact PR head this
-  # attempt's delivery produces into meta.deliveryHead, so `done` and the
-  # coordinator's PR discovery never have to guess which contract applies.
-  #   zeroshot >=16: head is the checked-out branch — known at freeze time.
-  #   zeroshot <=15: head is zeroshot/v2-<sha(run_id)> — only once the run id
-  #   lands, so this is re-invoked after submit/replay binds one.
-  local j="$1" rid="${2:-}" head=""
-  [ -f "$j/meta.json" ] || return 0
-  if [ "$(zs_major)" -ge 16 ] 2>/dev/null; then
-    head="$(jq -r '.featureBranch // empty' "$j/meta.json" 2>/dev/null)"
-  elif [ -n "$rid" ]; then
-    head="$(delivery_head_branch "$rid")"
-  fi
-  [ -n "$head" ] || return 0
-  jq --arg h "$head" '.deliveryHead = $h' "$j/meta.json" >"$j/meta.json.tmp" \
-    && mv "$j/meta.json.tmp" "$j/meta.json" || rm -f "$j/meta.json.tmp"
-}
+# The executor's delivery-head contract is versioned (zeroshot <=15 pushes a
+# managed zeroshot/v2-<sha256(run_id)[:20]> head; >=16 pushes the checked-out
+# branch, frozen as meta.deliveryHead). The derivation is owned by the impl
+# module — see delivery_head_branch/record_delivery_head there.
 
 factory_token() {
   # Delivery-side credential value: proxy mode resolves it into the
@@ -157,6 +131,28 @@ factory_token() {
     [ -r "$TOKEN_FILE" ] && cat "$TOKEN_FILE"
   fi
 }
+
+# Job-record implementation: the durable contract — receipt writes, the
+# submission replay, run-status interpretation, the delivery-head contract,
+# and the post-review sweep — lives in the stdlib-Python module
+# libexec/factory_job.py (shipped under $FACTORY_HOME). Bash keeps
+# environment entry and bootstrap: config, doctor, stage, run.
+#   FACTORY_PYTHON overrides the interpreter (tests); @FACTORY_PYTHON@ is
+# substituted to the pinned interpreter at package time.
+FACTORY_PYTHON="${FACTORY_PYTHON:-@FACTORY_PYTHON@}"
+[ -x "$FACTORY_PYTHON" ] || FACTORY_PYTHON=python3
+FACTORY_JOB="${FACTORY_JOB_IMPL:-$FACTORY_HOME/libexec/factory_job.py}"
+if [ ! -f "$FACTORY_JOB" ]; then
+  FACTORY_JOB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libexec/factory_job.py"
+fi
+fjob() {
+  [ -f "$FACTORY_JOB" ] || fail "implementation module not found at $FACTORY_JOB"
+  "$FACTORY_PYTHON" "$FACTORY_JOB" "$@"
+}
+# Contract writers delegated to the module — one writer owns the record.
+receipt_state() { fjob receipt-state "$@"; }
+record_delivery_head() { fjob record-delivery-head "$@"; }
+extract_run_id() { fjob extract-run-id "$1"; }
 
 # ---------------------------------------------------------------- doctor ---
 
@@ -226,6 +222,14 @@ doctor() {
   jq -e . "$RUNTIME_TEMPLATE" >/dev/null 2>&1 \
     && pass "runtime template is valid JSON" \
     || { printf 'FAIL runtime template is not valid JSON\n' >&2; problems=$((problems + 1)); }
+
+  if [ -f "$FACTORY_JOB" ] \
+    && "$FACTORY_PYTHON" "$FACTORY_JOB" --version >/dev/null 2>&1; then
+    pass "job impl $FACTORY_JOB ($("$FACTORY_PYTHON" "$FACTORY_JOB" --version))"
+  else
+    printf 'FAIL job impl missing or broken: %s via %s\n' "$FACTORY_JOB" "$FACTORY_PYTHON" >&2
+    problems=$((problems + 1))
+  fi
 
   [ "$tools_only" -eq 1 ] && { [ "$problems" -eq 0 ] && pass "tool checks only: OK"; return "$problems"; }
 
@@ -665,7 +669,7 @@ run() {
   printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
 
   local receipt="$job/receipt.json"
-  jq -n --arg state "prepared" --arg key "$sub_key" '{state:$state, submissionKey:$key}' >"$receipt"
+  fjob receipt-init "$job" "$sub_key"
 
   note "fetching issue $full_repo#$number via $(cred_host)..."
   if ! gh_authed issue view "$number" --repo "$full_repo" \
@@ -730,7 +734,8 @@ run() {
     ' "$RUNTIME_TEMPLATE" >"$job/runtime.json" \
     || { receipt_state "$job" failed "runtime render failed"; rm -f "$ACTIVE_MARKER"; fail "run: could not render runtime.json"; }
 
-  # 5. Freeze the full submission record.
+  # 5. Freeze the full submission record (meta.json stays a jq freeze here —
+  # it is a write-only record; the impl module owns every READ of it).
   local factory_rev tools_pin
   factory_rev="$(jq -r '.nodes["software-factory"].locked.rev // "unknown"' "$workspace/devenv.lock" 2>/dev/null || echo unknown)"
   tools_pin="$(printf 'zeroshot=%s pi=%s devenv=%s' \
@@ -935,447 +940,12 @@ PASS submitted
 EOF
 }
 
-receipt_state() {
-  # receipt_state JOB STATE [NOTE] [RUN_ID]
-  local job="$1" state="$2" note="${3:-}" run_id="${4:-}"
-  local r="$job/receipt.json"
-  jq --arg s "$state" --arg n "$note" --arg r "$run_id" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    .state=$s | .updatedAt=$t
-    | (if $n != "" then .note=$n else . end)
-    | (if $r != "" then .runId=$r else . end)' "$r" >"$r.tmp" && mv "$r.tmp" "$r"
-}
+# -------------------------------------------- status / stop / done ---------
+# The receipt/cleanup verbs are implemented by the job module — see
+# libexec/factory_job.py. `observe` is the machine-readable observation
+# command (factory.job/v1 JSON); `status` stays the operator render,
+# `status --json` is an observe alias. All three share one reconcile.
 
-extract_run_id() {
-  # extract_run_id OUTPUT — parse the run id out of submit/replay output.
-  # `zeroshot list` exposes no submission-key projection, so there is no
-  # list-based lookup to fall back on; recovery replays zeroshot.argv0.
-  local out="$1" id=""
-  id="$(printf '%s' "$out" | jq -r '.runId // .id // empty' 2>/dev/null || true)"
-  if [ -z "$id" ]; then
-    id="$(printf '%s' "$out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1 || true)"
-  fi
-  if [ -z "$id" ]; then
-    id="$(printf '%s' "$out" | grep -oE 'run[_-][A-Za-z0-9]+' | head -1 || true)"
-  fi
-  printf '%s' "$id"
-}
-
-# ---------------------------------------------------------------- status ---
-
-status() {
-  local job="${1:-}"
-  if [ -z "$job" ]; then
-    if [ -f "$ACTIVE_MARKER" ]; then job="$(cat "$ACTIVE_MARKER")";
-    else
-      printf '%s\n' "no active job; known jobs:"
-      for j in "$FACTORY_STATE_DIR"/jobs/*/; do
-        [ -d "$j" ] || continue
-        printf '  %s  %s\n' "${j%/}" "$(jq -r '.state // "?"' "$j/receipt.json" 2>/dev/null || echo '?')"
-      done
-      return 0
-    fi
-  fi
-  [ -f "$job/receipt.json" ] || fail "status: $job is not a factory job directory"
-
-  local state run_id key
-  state="$(jq -r '.state' "$job/receipt.json")"
-  run_id="$(jq -r '.runId // empty' "$job/receipt.json")"
-  key="$(jq -r '.submissionKey' "$job/receipt.json")"
-  pass "job $job"
-  note "state: $state   submission key: $key"
-  note "issue: $(jq -r '.issue.url' "$job/meta.json" 2>/dev/null || echo '?')"
-  note "base:  $(jq -r '.baseSha' "$job/meta.json" 2>/dev/null | cut -c1-10)  branch: $(jq -r '.featureBranch' "$job/meta.json" 2>/dev/null)"
-
-  if [ -z "$run_id" ]; then
-    case "$state" in
-      submitting | validated)
-        # Supported recovery for a lost/uncertain submit reply: replay the
-        # EXACT frozen invocation. Zeroshot dedups by --submission-key — an
-        # existing submission returns its run id, none starts the run we
-        # thought was lost, and a *different* submission under the key fails
-        # closed. `zeroshot list` exposes no submission-key projection, so
-        # replaying zeroshot.argv0 is the only truthful reconcile.
-        [ -f "$job/zeroshot.argv0" ] \
-          || { warn "no frozen submission at $job/zeroshot.argv0 — cannot reconcile; inspect before retrying"; return 2; }
-        note "receipt '$state' with no run id — replaying frozen submission (idempotent by key)..."
-        local -a zs_args=()
-        while IFS= read -r -d '' a; do zs_args+=("$a"); done <"$job/zeroshot.argv0"
-        local replay_out replay_rc=0
-        if [ -n "${GH_HOST:-}" ]; then
-          GH_ENTERPRISE_TOKEN="$(factory_token || true)"; export GH_ENTERPRISE_TOKEN
-        else
-          # Mirror submit: scrub any ambient static token first (it would
-          # shadow the file), then bind the renewable file authority.
-          unset GH_TOKEN GITHUB_TOKEN
-          if [ -r "$TOKEN_FILE" ]; then
-            ZEROSHOT_GITHUB_TOKEN_FILE="$TOKEN_FILE"; export ZEROSHOT_GITHUB_TOKEN_FILE
-          fi
-        fi
-        replay_out="$(zeroshot "${zs_args[@]}" --detach 2>&1)" || replay_rc=$?
-        printf '%s\n' "$replay_out" >"$job/replay.out"
-        # Authority comes only from a CLEAN replay: a nonzero exit may carry a
-        # conflicting run id in its error text (e.g. "submission key already
-        # identifies a different admitted run (<id>)") — binding that would
-        # point stop/status at someone else's run.
-        if [ "$replay_rc" -eq 0 ]; then
-          run_id="$(extract_run_id "$replay_out")"
-        fi
-        if [ -n "$run_id" ]; then
-          record_delivery_head "$job" "$run_id"
-          receipt_state "$job" active "run reconciled by replaying frozen submission" "$run_id"
-          pass "reconciled run id: $run_id"
-        else
-          receipt_state "$job" submitting "submit replay left no run id (rc=$replay_rc); inspect replay.out"
-          warn "submit replay yielded no run id (rc=$replay_rc) — see $job/replay.out; job stays 'submitting'"
-          return 2
-        fi
-        ;;
-      prepared | failed)
-        # Provably pre-submit (validate or earlier): nothing was admitted
-        # under this key. `factory status` is the explicit reconcile — abort.
-        if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
-          rm -f "$ACTIVE_MARKER"
-        fi
-        receipt_state "$job" aborted "no submission was made; cleared by operator inspection"
-        pass "job aborted safely, marker cleared"
-        return 0
-        ;;
-      *)
-        warn "no run id on a '$state' receipt — inspect before retrying"
-        return 2
-        ;;
-    esac
-  fi
-
-  # Delivery authority is a submit-time binding: proxy mode resolved gh's
-  # credential into the run env; App mode bound ZEROSHOT_GITHUB_TOKEN_FILE,
-  # which the delivery adapter re-opens per issuance — the coordinator's
-  # re-mint pushes land without any action here. `zeroshot connection set`
-  # after submission does NOT reach a running controller, so there is no
-  # refresh step at this boundary.
-
-  local st phase term receipt_urls
-  st="$(zeroshot status "$run_id" 2>&1)" || {
-    warn "zeroshot status failed for $run_id — observation inconclusive; receipt untouched (retry later)"
-    return 2
-  }
-  printf '%s\n' "$st" | jq . 2>/dev/null | sed 's/^/     /' | head -60 || printf '     %s\n' "$st" | head -40
-
-  phase="$(printf '%s' "$st" | jq -r '
-    [.phase?, .status?, .state?, .status.phase?, .status.status?, .status.state?]
-    | map(select(type == "string")) | .[0] // ""' 2>/dev/null)"
-  term="$(printf '%s' "$st" | jq -r '
-    ([.. | objects | (.terminalResult? // .terminal_result?) | select(. != null)] | .[0])
-    | if type == "object"
-      then ((.status // "done") + (if .reason then " (\(.reason))" else "" end))
-      else . end // empty' 2>/dev/null)"
-  receipt_urls="$(printf '%s' "$st" | jq -r '.. | objects | .url? | select(type == "string")' 2>/dev/null | sort -u || true)"
-
-  if [ -n "$receipt_urls" ]; then
-    note "delivery links:"
-    printf '%s\n' "$receipt_urls" | sed 's/^/     /'
-  fi
-
-  if run_terminal_st "$st"; then
-    # A positively observed terminal result belongs on the receipt regardless
-    # of marker state — the marker only gates clearing ITSELF.
-    receipt_state "$job" terminal "terminal: ${term:-$phase}" "$run_id"
-    if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
-      rm -f "$ACTIVE_MARKER"
-      pass "terminal state confirmed (${term:-$phase}); active marker cleared"
-    else
-      pass "terminal state confirmed (${term:-$phase})"
-    fi
-    note "keep the checkout, job receipt and logs until the PR is reviewed and merged"
-    note "then sweep it with: devenv --profile factory shell factory done $job"
-  else
-    note "run is live (${phase:-unknown}); disconnecting the observer does not stop it"
-  fi
-}
-
-run_terminal_st() {
-  # run_terminal_st STATUS_JSON -> 0 when the status reads as terminal.
-  # zeroshot nests the verdict under .status.* (e.g. .status.phase=finished,
-  # .status.terminalResult.status=failed); search recursively and tolerate the
-  # flatter shapes other builds emit.
-  printf '%s' "$1" | jq -e '
-    ([.. | objects | (.terminalResult? // .terminal_result?) | select(. != null)] | length) > 0
-    or (([.phase?, .status?, .state?, .status.phase?, .status.status?, .status.state?]
-         | map(select(type == "string")) | join(" "))
-        | test("(?i)finish|complet|fail|stop|cancel|termin|abort|succeed"))
-  ' >/dev/null 2>&1
-}
-
-stop() {
-  local job="${1:-}"
-  if [ -z "$job" ]; then
-    [ -f "$ACTIVE_MARKER" ] && job="$(cat "$ACTIVE_MARKER")"
-    [ -n "$job" ] || fail "stop: no JOB_DIR and no active job marker"
-  fi
-  [ -f "$job/receipt.json" ] || fail "stop: $job is not a factory job directory"
-
-  local run_id
-  run_id="$(jq -r '.runId // empty' "$job/receipt.json")"
-  if [ -z "$run_id" ]; then
-    note "no run id recorded; nothing to force-stop — reconciling instead"
-    status "$job"
-    return $?
-  fi
-
-  note "force-stopping run $run_id ..."
-  local fs_out
-  if fs_out="$(zeroshot force-stop "$run_id" 2>&1)"; then
-    printf '%s\n' "$fs_out" | jq . 2>/dev/null | sed 's/^/     /' | head -20 || printf '     %s\n' "$fs_out"
-  else
-    warn "force-stop returned an error (run may already be terminal): $fs_out"
-  fi
-  # force-stop is asynchronous — poll until the controller reports terminal.
-  local _ tries="${FACTORY_STOP_POLL_TRIES:-7}" nap="${FACTORY_STOP_POLL_SECONDS:-3}"
-  for _ in $(seq "$tries"); do
-    sleep "$nap"
-    run_terminal_st "$(zeroshot status "$run_id" 2>/dev/null || true)" && break
-  done
-  # A stop request is not a stop confirmation: refresh the receipt, then only
-  # exit 0 when the run is positively terminal. Callers that treat a 0 as
-  # "stopped" would otherwise release ownership of a still-spending run.
-  status "$job" || true
-  local rstate
-  rstate="$(jq -r '.state // empty' "$job/receipt.json" 2>/dev/null || true)"
-  if [ "$rstate" = "terminal" ] \
-     || run_terminal_st "$(zeroshot status "$run_id" 2>/dev/null || true)"; then
-    return 0
-  fi
-  warn "stop unconfirmed: run $run_id is not known-terminal — ownership stays with the caller; reconcile via 'factory status $job'"
-  return 2
-}
-
-# ------------------------------------------------------------------- done --
-
-# Operator-invoked post-review sweep (spec: keep artifacts until the PR is
-# reviewed, then archive receipts/run data, remove stale checkouts, release GC
-# roots). Never runs on its own: the person reviews and merges first.
-done_job() {
-  local job="" force=0 archive=1 keep_checkout=0 dry_run=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --force) force=1 ;;
-      --no-archive) archive=0 ;;
-      --keep-checkout) keep_checkout=1 ;;
-      --dry-run) dry_run=1 ;;
-      -h | --help) usage 0 ;;
-      -*) fail "done: unknown flag $1" ;;
-      *) [ -z "$job" ] && job="$1" || fail "done: unexpected argument $1" ;;
-    esac
-    shift
-  done
-  job="${job%/}"
-  if [ -z "$job" ]; then
-    [ -f "$ACTIVE_MARKER" ] && job="$(cat "$ACTIVE_MARKER")"
-    if [ -z "$job" ]; then
-      printf '%s\n' "done: pass a job dir; known jobs:" >&2
-      for j in "$FACTORY_STATE_DIR"/jobs/*/; do
-        [ -d "$j" ] || continue
-        printf '  %s  %s\n' "${j%/}" "$(jq -r '.state // "?"' "$j/receipt.json" 2>/dev/null || echo '?')" >&2
-      done
-      return 1
-    fi
-  fi
-  [ -f "$job/receipt.json" ] || fail "done: $job is not a factory job directory"
-  case "$job" in
-    "$FACTORY_STATE_DIR"/jobs/*) ;;
-    *) fail "done: refusing to sweep outside $FACTORY_STATE_DIR/jobs" ;;
-  esac
-
-  local state run_id repo issue_num workspace st
-  state="$(jq -r '.state // "?"' "$job/receipt.json")"
-  run_id="$(jq -r '.runId // empty' "$job/receipt.json")"
-  repo="$(jq -r '.repository // empty' "$job/meta.json")"
-  issue_num="$(jq -r '.issue.number // empty' "$job/meta.json")"
-  workspace="$(jq -r '.workspace // empty' "$job/meta.json")"
-  note "job $job (state=$state)"
-
-  # Gate 1: the run must be terminal. Receipts marked failed/aborted never
-  # submitted a live run; anything else needs a confirmed terminal status.
-  local terminal=0
-  case "$state" in terminal | failed | aborted) terminal=1 ;; esac
-  if [ "$terminal" -eq 0 ] && [ -n "$run_id" ]; then
-    st="$(zeroshot status "$run_id" 2>/dev/null || true)"
-    run_terminal_st "$st" && terminal=1
-  fi
-  if [ "$terminal" -eq 0 ]; then
-    [ "$force" -eq 1 ] || fail "done: run not confirmed terminal (state=$state); reconcile with 'factory status $job' first"
-    warn "forcing sweep of non-terminal job (state=$state)"
-  fi
-
-  # Gate 2: a delivered PR must be merged or closed — verified, never assumed.
-  # Fail-closed: expired credentials, API errors, or an unreadable PR state all
-  # abort the sweep. Only a job that never reached zeroshot (no run id) is
-  # provably PR-free; 'submitting' stays ambiguous and is checked anyway.
-  local pr_url="" pr_num="" pr_json="" pr_state="" pr_head=""
-  if [ -z "$run_id" ] && [ "$state" != "submitting" ]; then
-    note "job never submitted (no run id) — no delivered PR possible"
-  else
-    [ -z "${st:-}" ] && [ -n "$run_id" ] \
-      && st="$(zeroshot status "$run_id" 2>/dev/null || true)"
-    if [ -n "${st:-}" ]; then
-      # Resume lineage is exposed by status (workspaceRecovery.resumedFrom /
-      # successorRunId). Either direction makes this receipt unsafe to sweep:
-      #   - resumedFrom: THIS run is a successor — delivery keeps the ORIGINAL
-      #     delivery_run_id/head, so a head derived from $run_id names the
-      #     wrong branch and every check below would mis-bind.
-      #   - successorRunId: THIS run admitted a successor that SHARES this
-      #     workspace — the parent being terminal proves nothing about the
-      #     child; sweeping here could delete a live run's checkout.
-      # The factory does not walk lineage yet — resumed jobs stay manual.
-      local lineage
-      lineage="$(printf '%s' "$st" \
-        | jq -r '.workspaceRecovery | "\(.resumedFrom // "")\n\(.successorRunId // "")"' 2>/dev/null || true)"
-      [ -z "$(printf '%s' "$lineage" | tr -d '[:space:]')" ] \
-        || fail "done: run $run_id has resume lineage (resumedFrom=$(printf '%s' "$lineage" | sed -n 1p), successorRunId=$(printf '%s' "$lineage" | sed -n 2p)) — resumed jobs are manual-only; reconcile the PR and sweep by hand"
-      pr_url="$(printf '%s' "$st" | jq -r '.. | .url? | select(type == "string")' 2>/dev/null \
-        | grep -E "/pull/[0-9]+$" | head -1 || true)"
-      pr_num="${pr_url##*/}"
-      if [ -z "$repo" ] && [ -n "$pr_url" ]; then
-        repo="$(printf '%s' "$pr_url" | sed -nE 's#https?://[^/]+/([^/]+/[^/]+)/pull/[0-9]+$#\1#p')"
-      fi
-    fi
-    [ -n "$repo" ] \
-      || fail "done: no repository recorded and no delivery link found — cannot verify PR state; refusing to sweep"
-    # Auth first: an expired App token must not masquerade as "no PR".
-    if ! gh_authed api "repos/$repo" >/dev/null 2>&1; then
-      fail "done: cannot reach $repo via $(cred_host) (expired App token or broken gh auth) — refresh credentials (contrib/mint-app-token.sh) and retry; refusing to sweep blind"
-    fi
-    # Ownership is the executor's delivery head recorded at submit:
-    # meta.deliveryHead. zeroshot >=16 local delivery pushes the checked-out
-    # branch itself; <=15 pushes the managed zeroshot/v2-<sha(run_id)> head.
-    # Receipts predating the field fall back per the executor that owns this
-    # workspace — a linked PR is unverifiable only when no head can be named
-    # at all, and blocks the sweep. Any run carrying resume lineage
-    # (resumedFrom or successorRunId) fails the guard above before reaching
-    # here; resolving a resumed job's real delivery head means walking that
-    # lineage back to the original run id — not implemented, so resumed jobs
-    # stay manual.
-    local delivery_head=""
-    delivery_head="$(jq -r '.deliveryHead // empty' "$job/meta.json" 2>/dev/null)"
-    if [ -z "$delivery_head" ]; then
-      if [ "$(zs_major)" -ge 16 ] 2>/dev/null; then
-        delivery_head="$(jq -r '.featureBranch // empty' "$job/meta.json" 2>/dev/null)"
-      elif [ -n "$run_id" ]; then
-        delivery_head="$(delivery_head_branch "$run_id")"
-      fi
-    fi
-    if [ "$state" = "submitting" ] && [ -z "$run_id" ]; then
-      fail "done: receipt is 'submitting' with no run id — a run may exist under an unknown id; reconcile with 'factory status $job_name' first"
-    fi
-    if [ -z "$pr_num" ] && [ -n "$issue_num" ]; then
-      local candidates cand cand_head
-      if ! candidates="$(gh_authed issue view "$issue_num" --repo "$repo" \
-          --json closedByPullRequestsReferences \
-          --jq '[.closedByPullRequestsReferences[].number] | join(" ")' 2>/dev/null)"; then
-        fail "done: could not query issue #$issue_num for linked PRs — refusing to sweep blind"
-      fi
-      if [ -n "$candidates" ] && [ -z "$delivery_head" ]; then
-        fail "done: issue #$issue_num has linked PRs but no run id is recorded — cannot verify delivery ownership; refusing to sweep"
-      fi
-      # Issue linkage is discovery, not ownership: a previous attempt may have
-      # closed the same issue. Only a PR whose head is THIS run's delivery
-      # branch counts — anything else must not authorize a sweep. A failed
-      # head read is a failed observation, not a non-match.
-      for cand in $candidates; do
-        if ! cand_head="$(gh_authed pr view "$cand" --repo "$repo" \
-            --json headRefName --jq '.headRefName // empty' 2>/dev/null)"; then
-          fail "done: could not read head of linked PR #$cand — refusing to sweep blind"
-        fi
-        if [ -n "$delivery_head" ] && [ "$cand_head" = "$delivery_head" ]; then
-          pr_num="$cand"; break
-        fi
-      done
-      [ -n "$pr_num" ] \
-        || note "issue-linked PRs (if any) belong to other deliveries — none is this run's"
-    fi
-    if [ -n "$pr_num" ]; then
-      if ! pr_json="$(gh_authed pr view "$pr_num" --repo "$repo" \
-          --json number,state,headRefName,mergedAt,closedAt,url 2>/dev/null)"; then
-        fail "done: could not read state of PR #$pr_num — refusing to sweep blind"
-      fi
-      pr_state="$(jq -r '.state // empty' <<<"$pr_json")"
-      pr_head="$(jq -r '.headRefName // empty' <<<"$pr_json")"
-      [ -n "$pr_state" ] || fail "done: PR #$pr_num returned no state — refusing to sweep blind"
-      if [ -n "$delivery_head" ] && [ "$pr_head" != "$delivery_head" ]; then
-        fail "done: PR #$pr_num head '$pr_head' is not this run's delivery head '$delivery_head' — refusing to sweep on another delivery's PR"
-      fi
-    fi
-    case "$pr_state" in
-      MERGED | CLOSED) note "PR #$pr_num is $pr_state" ;;
-      OPEN) fail "done: PR #$pr_num is still open — review/merge or close it first; open PRs are never swept" ;;
-      "") note "no delivered PR found for this run — sweeping local state" ;;
-      *) fail "done: PR #$pr_num has unrecognized state '$pr_state' — refusing to sweep" ;;
-    esac
-  fi
-
-  # Archive receipt + evidence unless asked not to: the checkout and receipt
-  # disappear after this, so the tarball is the last durable copy besides the
-  # zeroshot run ledger itself.
-  if [ "$archive" -eq 1 ]; then
-    local archive_file
-    archive_file="$FACTORY_STATE_DIR/archive/$(basename "$job")-$(date +%Y%m%d-%H%M%S).tgz"
-    if [ "$dry_run" -eq 1 ]; then
-      note "dry-run: would archive job dir + zeroshot logs -> $archive_file"
-    else
-      mkdir -p "$FACTORY_STATE_DIR/archive" "$job/done"
-      printf '%s\n' "${pr_json:-{\}}" >"$job/done/pr.json"
-      [ -n "$run_id" ] && zeroshot logs "$run_id" >"$job/done/zeroshot-logs.txt" 2>/dev/null || true
-      tar -czf "$archive_file" -C "$(dirname "$job")" "$(basename "$job")" 2>/dev/null \
-        && pass "archived $archive_file" \
-        || fail "done: archive failed — refusing to delete evidence it was meant to preserve (--no-archive to skip)"
-    fi
-  fi
-
-  # Delete the delivered remote branch once its PR is terminal. refs/pull/N/head
-  # keeps the commits fetchable regardless.
-  if [ -n "$pr_head" ] && { [ "$pr_state" = "MERGED" ] || [ "$pr_state" = "CLOSED" ]; }; then
-    if gh_authed api "repos/$repo/git/refs/heads/$pr_head" >/dev/null 2>&1; then
-      if [ "$dry_run" -eq 1 ]; then
-        note "dry-run: would delete remote branch $pr_head (PR #$pr_num $pr_state)"
-      else
-        gh_authed api "repos/$repo/git/refs/heads/$pr_head" -X DELETE >/dev/null 2>&1 \
-          && pass "deleted remote branch $pr_head" \
-          || warn "could not delete remote branch $pr_head; delete it from the PR page"
-      fi
-    fi
-  fi
-
-  # Remove the job checkout (guarded to FACTORY_WORK_ROOT) and the receipt dir.
-  # GC root disappears with the receipt; run history stays in zeroshot state.
-  if [ "$keep_checkout" -eq 0 ] && [ -n "$workspace" ] && [ -d "$workspace" ]; then
-    case "$workspace" in
-      "$FACTORY_WORK_ROOT"/*) ;;
-      *) workspace="" && warn "checkout outside $FACTORY_WORK_ROOT; leaving it in place" ;;
-    esac
-  else
-    workspace=""
-  fi
-  if [ -n "$workspace" ]; then
-    local dirt
-    dirt="$(git -C "$workspace" status --porcelain 2>/dev/null || true)"
-    if [ -n "$dirt" ] && [ "$force" -eq 0 ]; then
-      warn "checkout has uncommitted changes or untracked files; keeping it (inspect, or --force)"
-      workspace=""
-    fi
-  fi
-  if [ "$dry_run" -eq 1 ]; then
-    [ -n "$workspace" ] && note "dry-run: would rm -rf $workspace"
-    note "dry-run: would rm -rf $job (+ gc-root, active marker)"
-    return 0
-  fi
-  [ -n "$workspace" ] && rm -rf "$workspace" && note "removed checkout $workspace"
-  rm -f "$job/gc-root"
-  if [ -f "$ACTIVE_MARKER" ] && [ "$(cat "$ACTIVE_MARKER")" = "$job" ]; then
-    rm -f "$ACTIVE_MARKER"
-  fi
-  rm -rf "$job"
-  pass "swept $(basename "$job"); zeroshot run history retained under \${ZEROSHOT_STATE_DIR:-~/.local/state/zeroshot}"
-}
 
 # -------------------------------------------------------------------- ui ---
 
@@ -1394,7 +964,11 @@ All commands run inside the factory profile:
                                         [--no-prepare]
                                         (run inside any factory-profile shell)
   factory run https://github.com/OWNER/REPO/issues/N --attempt M
-  factory status [JOB_DIR]
+  factory status [JOB_DIR]            human-readable reconcile + report
+                                      (--json emits the machine contract)
+  factory observe JOB_DIR             machine contract: factory.job/v1 JSON
+                                      on stdout — the same reconcile `status`
+                                      performs, rendered for machines
   factory stop [JOB_DIR]              force-stop the run, then reconcile
   factory done JOB_DIR                post-review sweep: archive evidence,
                                       remove checkout + receipt, delete the
@@ -1432,12 +1006,10 @@ main() {
     doctor) doctor "$@" ;;
     stage) stage "$@" ;;
     run) run "$@" ;;
-    status) status "$@" ;;
-    stop) stop "$@" ;;
-    done) done_job "$@" ;;
+    status | observe | stop | done) fjob "$cmd" "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|stage|run|status|stop|done)" ;;
+    *) fail "unknown command $cmd (expected doctor|stage|run|status|observe|stop|done)" ;;
   esac
 }
 

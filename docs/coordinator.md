@@ -83,6 +83,22 @@ Job checkouts `~/factory-work/<REPO>-issue-N-aM` and receipts
 `~/.local/state/factory/jobs/<job>/receipt.json` are the worker's truth;
 the coordinator reads them, never the reverse.
 
+The read channel is the versioned machine contract: the coordinator calls
+`factory observe <job-dir>` (implemented by `libexec/factory_job.py`, the
+same module `factory status|stop|done` delegate to — `bin/factory` keeps
+environment entry and bootstrap). `observe` performs the exact reconcile
+`status` does — a `submitting` receipt replays the frozen `zeroshot.argv0`,
+deduplicated by submission key — then emits `factory.job/v1` JSON:
+`phase`, the actual `submissionKey`, `runId`, `workspace`, `deliveryHead`
+(the exact PR head, frozen or derived per the executor version),
+`deadline`, `terminal{status,note,ok}`, the `pr` receipt, `error`, and a
+structured `uncertainty[]` list (`submit-outcome-unknown`,
+`meta-unreadable`, `observation-failed`, `receipt-inconsistent`,
+`resume-lineage`). A nonzero exit means no job could be observed at all —
+uncertainty otherwise travels in-band, and control persists the resolved
+fields (`runId`, `deliveryHead`, `deadline`, …) onto its job row rather
+than re-deriving them from executor output.
+
 ## Service lifecycle
 
 ```sh
@@ -191,12 +207,12 @@ new `--attempt N`, which stages a fresh branch and PR.
 | Situation                                 | Behavior                                                                                                                    |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Service restart / `kill -9`               | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
-| Lost submit reply (ssh died during `run`) | Receipt reads `submitting`; `factory status` replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. Never a second `run` invocation. |
+| Lost submit reply (ssh died during `run`) | Receipt reads `submitting`; the `observe`/`status` reconcile replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. Never a second `run` invocation. |
 | Deadline exceeded (RUNNING)               | `factory stop` → `stopping` + one escalation comment, lease held. Reconcile owns it: terminal receipt → `failed` (deadline context kept); still live → `factory stop` re-issued every `STOP_RETRY_SECONDS`. A stop request is never treated as a stop confirmation. |
 | Worker unreachable                        | `TransientError` → job stays put, retried next tick. ssh exit 255 (transport failure) counts as unreachable — the remote verb may have run. |
 | Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`. App-mode submits bind `ZEROSHOT_GITHUB_TOKEN_FILE` (no static `GH_TOKEN`, no `github` connection): the delivery adapter re-opens the file per issuance, so pushes land on a live run. Runs may exceed one hour. |
 | Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged` or `closed`. |
-| Linked PR from another attempt            | PR ownership is the executor's delivery head `zeroshot/v2-<sha256(run_id)[:20]>` — derived from the run id, never the checkout branch. Discovery binds only that head; `factory done` verifies the same before sweeping, and refuses when no run id exists to verify against. |
+| Linked PR from another attempt            | PR ownership is the `deliveryHead` the observation contract serves — `meta.deliveryHead` frozen at submit (zeroshot ≥16: the checked-out branch), else the managed `zeroshot/v2-<sha256(run_id)[:20]>` fallback (≤15). Discovery binds only that head; `factory done` verifies the same before sweeping, and refuses when no head can be named. |
 | Manually resumed run (`zeroshot resume`)  | Outside the automated path: a successor run keeps the ORIGINAL delivery head but gets a new run id. Status DOES expose lineage (`workspaceRecovery.resumedFrom`/`successorRunId`); the factory doesn't walk it yet — `done` refuses when either field is present: `resumedFrom` means the head derivation would mis-bind, `successorRunId` means a child still shares the workspace (parent-terminal proves nothing about the child). Reconcile the PR and sweep manually. |
 | meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |

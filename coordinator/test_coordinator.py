@@ -86,9 +86,12 @@ EOF
     case " ${STUB_FAIL:-} " in
       *" run "*) echo "run boom" >&2; exit 1 ;;
     esac
-    mkdir -p "$j"
+    mkdir -p "$j" "$R/zsdb"
     printf '{"state":"active","runId":"run-42","submissionKey":"%s"}\n' "$jn" > "$j/receipt.json"
     printf 'run\0--submission-key\0%s\0' "$jn" > "$j/zeroshot.argv0"
+    # The executor's key-dedup ledger: a replayed submission under this key
+    # returns the ORIGINAL run id.
+    echo '{"runId":"run-42"}' > "$R/zsdb/$jn"
     fb="factory/$(printf '%s' "$jn" | sed 's/^[^-]*-[^-]*-//')"
     # Freeze the control-injected deadline (K=V prefix on `exec`), falling
     # back to the worker default when none was passed.
@@ -104,39 +107,39 @@ EOF
     esac
     printf 'PASS submitted\n  job:            %s\n  run id:         run-42\n' "$j" ;;
 
-  *factory\ status*)
+  *factory\ status*|*factory\ observe*|*factory\ stop*|*factory\ done*)
+    # The job-record verbs run the REAL implementation module against the
+    # fake remote FS — the same file bin/factory delegates to — with the
+    # stub zeroshot/gh from $STUB_BIN on PATH.
+    verb="$(printf '%s' "$remote" \
+      | grep -oE 'factory (status|observe|stop|done)' | awk '{print $2}')"
     j="$(rmap "${remote##* }")"
-    # Model bin/factory's reconcile: a 'submitting' receipt replays the frozen
-    # zeroshot.argv0 and the executor dedups by submission key -> active+runId.
-    if [ -f "$j/zeroshot.argv0" ] \
-        && grep -q '"state": *"submitting"' "$j/receipt.json" 2>/dev/null; then
-      key="$(grep -o '"submissionKey": *"[^"]*"' "$j/receipt.json" | cut -d'"' -f4)"
-      printf '{"state":"active","runId":"run-42","submissionKey":"%s"}\n' "$key" > "$j/receipt.json"
+    # `.terminal` is the tests' sentinel for the run's verdict; it maps onto
+    # the executor's terminalResult.status via ZS_STATUS. `.status` instead
+    # carries a raw status payload (a shared fixture file).
+    zs_st="${ZS_STATUS:-live}"; zs_file="${ZS_STATUS_FILE:-}"
+    [ -f "$j/.terminal" ] && zs_st="$(cat "$j/.terminal")"
+    [ "$zs_st" = "finished" ] && zs_st="terminal"
+    [ -f "$j/.status" ] && zs_file="$j/.status"
+    zv="11.1.0"; [ "${STUB_ZS_MAJOR:-11}" -ge 16 ] 2>/dev/null && zv="16.0.0"
+    # The delivered PR `done` must verify: the fake gh answers from
+    # GH_PR_STATE/GH_PR_HEAD, defaulting to this job's own delivery head.
+    rid="$(grep -o '"runId": *"[^"]*"' "$j/receipt.json" 2>/dev/null | cut -d'"' -f4)"
+    dh="$(grep -o '"deliveryHead": *"[^"]*"' "$j/meta.json" 2>/dev/null | cut -d'"' -f4)"
+    if [ -z "$dh" ] && [ -n "$rid" ]; then
+      dh="$(python3 "@FACTORY_JOB@" delivery-head "$rid")"
     fi
-    if [ -f "$j/.terminal" ]; then
-      term="$(cat "$j/.terminal")"
-      rid="$(grep -o '"runId": *"[^"]*"' "$j/receipt.json" | cut -d'"' -f4)"
-      key="$(grep -o '"submissionKey": *"[^"]*"' "$j/receipt.json" | cut -d'"' -f4)"
-      printf '{"state":"terminal","note":"terminal: %s","runId":"%s","submissionKey":"%s"}\n' \
-        "$term" "$rid" "$key" > "$j/receipt.json"
-    fi
-    cat "$j/receipt.json" ;;
-
-  *factory\ stop*)
-    j="$(rmap "${remote##* }")"
-    case " ${STUB_FAIL:-} " in
-      *" stop-unconfirmed "*)
-        # force-stop accepted but the run stays live: receipt untouched, rc=2.
-        echo "stop unconfirmed" >&2; exit 2 ;;
-    esac
-    printf '{"state":"terminal","note":"terminal: stopped","runId":"run-42"}\n' > "$j/receipt.json"
-    echo "stopped" ;;
-
-  *factory\ done*)
-    j="$(rmap "${remote##* }")"
-    ws="$(grep -o '"workspace": *"[^"]*"' "$j/meta.json" 2>/dev/null | cut -d'"' -f4)"
-    [ -n "$ws" ] && rm -rf "$(rmap "$ws")"
-    rm -rf "$j"; echo "PASS done" ;;
+    mkdir -p "$R/zsdb"
+    env -i PATH="@STUB_BIN@:$PATH" \
+      FACTORY_STATE_DIR="$R/home/.local/state/factory" \
+      FACTORY_WORK_ROOT="$R/home/factory-work" \
+      FACTORY_STOP_POLL_TRIES=3 FACTORY_STOP_POLL_SECONDS=0.05 \
+      ZS_DB="$R/zsdb" ZS_STATUS="$zs_st" ZS_STATUS_FILE="$zs_file" \
+      FAKE_ZS_VERSION="$zv" \
+      ZS_STOP_LANDS="${ZS_STOP_LANDS:-1}" \
+      GH_PR_STATE="${GH_PR_STATE:-MERGED}" GH_PR_HEAD="${GH_PR_HEAD:-$dh}" \
+      GH_TOKEN="fake-token" \
+      python3 "@FACTORY_JOB@" "$verb" "$j" ;;
 
   *) echo "fake-ssh: unhandled remote: $remote" >&2; exit 2 ;;
 esac
@@ -180,11 +183,29 @@ key=""
 prev=""; for a in "$@"; do [ "$prev" = "--submission-key" ] && key="$a"; prev="$a"; done
 case "$1" in
   connection) exit 0 ;;
-  force-stop) echo '{"stopping":true}'; exit 0 ;;
+  force-stop)
+    # The request lands asynchronously: $ZS_DB/.stopped records which run
+    # ids the controller now reports stopped. ZS_STOP_LANDS=0 models a stop
+    # that was accepted but has not taken effect.
+    [ "${ZS_STOP_LANDS:-1}" = "1" ] && echo "$2" >> "$ZS_DB/.stopped"
+    echo '{"stopping":true}'; exit 0 ;;
   status)
+    # A landed force-stop wins over ZS_STATUS: the run is positively stopped.
+    if [ -f "$ZS_DB/.stopped" ] && grep -qxF "$2" "$ZS_DB/.stopped"; then
+      echo '{"status":{"phase":"finished","terminalResult":{"status":"stopped"}}}'
+      exit 0
+    fi
+    # ZS_STATUS_FILE serves a raw status payload — the shared
+    # tests/fixtures/status/*.json both sides consume.
+    if [ -n "${ZS_STATUS_FILE:-}" ] && [ -f "$ZS_STATUS_FILE" ]; then
+      cat "$ZS_STATUS_FILE"
+      exit 0
+    fi
     # Real RunStatusResult nesting: verdict under .status.*, lineage top-level.
     case "${ZS_STATUS:-live}" in
       terminal) echo '{"status":{"phase":"finished","terminalResult":{"status":"succeeded"}}}' ;;
+      stopped)  echo '{"status":{"phase":"finished","terminalResult":{"status":"stopped"}}}' ;;
+      failed)   echo '{"status":{"phase":"finished","terminalResult":{"status":"failed"}}}' ;;
       resumed)  echo '{"status":{"phase":"finished","terminalResult":{"status":"succeeded"}},"workspaceRecovery":{"resumedFrom":"orig-run-1"}}' ;;
       succeeded) echo '{"status":{"phase":"finished","terminalResult":{"status":"succeeded"}},"workspaceRecovery":{"successorRunId":"run-child-1"}}' ;;
       fail)     echo "status boom" >&2; exit 1 ;;
@@ -200,6 +221,9 @@ case "$1" in
         env | sort > "${ZS_ENV_LOG:-/dev/null}"
         exit 0 ;;
     esac
+    # Real submit/replay path: dump the inherited env separately so tests
+    # prove the replay's credential contract too.
+    env | sort > "${ZS_RUN_ENV_LOG:-/dev/null}"
     mkdir -p "$ZS_DB"
     case "${ZS_RUN_MODE:-}" in
       conflict)
@@ -290,7 +314,8 @@ class CoordinatorTest(unittest.TestCase):
     def setUp(self) -> None:
         self._env = {}
         for k in ("REMOTE_ROOT", "SSH_LOG", "GH_LOG", "GH_FIXTURES",
-                  "MINT_LOG", "STUB_FAIL", "STUB_ZS_MAJOR"):
+                  "MINT_LOG", "STUB_FAIL", "STUB_ZS_MAJOR", "ZS_STOP_LANDS",
+                  "GH_PR_STATE", "GH_PR_HEAD"):
             self._env[k] = os.environ.get(k)
 
         self.tmp = tempfile.TemporaryDirectory()
@@ -301,6 +326,14 @@ class CoordinatorTest(unittest.TestCase):
         self.fixtures.mkdir()
         bins = root / "bin"
         bins.mkdir()
+        # Worker-side tools: the fake ssh routes `factory status/observe/
+        # stop/done` through the REAL libexec/factory_job.py with these on
+        # PATH — both sides consume the same code the fixtures exercise.
+        stub_bins = root / "remote-bin"
+        stub_bins.mkdir()
+        write_exe(stub_bins / "zeroshot", FAKE_ZEROSHOT)
+        write_exe(stub_bins / "gh", FAKE_GH_DONE)
+        impl = Path(__file__).parent.parent / "libexec" / "factory_job.py"
         self.ssh_log = root / "ssh.log"
         self.gh_log = root / "gh.log"
         self.mint_log = root / "mint.log"
@@ -313,7 +346,10 @@ class CoordinatorTest(unittest.TestCase):
             worker_state="~/.local/state/factory",
             allowed_repo="o/r",
             gh_bin=write_exe(bins / "gh", FAKE_GH),
-            ssh_bin=write_exe(bins / "ssh", FAKE_SSH),
+            ssh_bin=write_exe(
+                bins / "ssh",
+                FAKE_SSH.replace("@FACTORY_JOB@", str(impl))
+                        .replace("@STUB_BIN@", str(stub_bins))),
             mint_bin=write_exe(bins / "mint", FAKE_MINT),
             app_id="1", installation_id="2", app_key="/k",
             gh_token="tok",       # preseeded: control's gh never mints in tests
@@ -497,10 +533,11 @@ class CoordinatorTest(unittest.TestCase):
         self.assertTrue(any("deadline" in b for b in bodies))
 
     def test_stop_unconfirmed_keeps_ownership(self):
-        # force-stop accepted but the run stays live: park in STOPPING with
+        # force-stop accepted but the run stays live (ZS_STOP_LANDS=0: the
+        # stub controller never reports it stopped): park in STOPPING with
         # the lease held — never FAILED, never released — until the executor
         # is positively terminal.
-        os.environ["STUB_FAIL"] = "stop-unconfirmed"
+        os.environ["ZS_STOP_LANDS"] = "0"
         job = self.enqueue()
         self.coord.tick()
         self.coord.db.conn.execute(
@@ -582,13 +619,14 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(job.pr_number, 9)
 
     def test_pr_discovery_without_run_id_is_inconclusive(self):
-        # Linked PRs exist but no run id was recorded anywhere: the delivery
-        # head is underivable, so no candidate can be claimed — inconclusive,
-        # not a match and not an absence.
+        # Linked PRs exist but neither a run id nor a delivery head was ever
+        # recorded: the delivery head is underivable, so no candidate can be
+        # claimed — inconclusive, not a match and not an absence.
         job = self.enqueue()
         self.coord.tick()
         self.coord.db.conn.execute(
-            "UPDATE jobs SET run_id = NULL WHERE id = ?", (job.id,))
+            "UPDATE jobs SET run_id = NULL, delivery_head = NULL WHERE id = ?",
+            (job.id,))
         self.coord.db.conn.commit()
         (self.remote_job(job) / "receipt.json").write_text(json.dumps(
             {"state": "terminal", "note": "terminal: finished"}))
@@ -707,6 +745,36 @@ class CoordinatorTest(unittest.TestCase):
         (self.remote_job(job) / ".terminal").write_text("failed")
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.FAILED)
+
+    def test_shared_status_fixture_drives_reconcile(self):
+        # The exact tests/fixtures/status/terminal-stopped.json payload the
+        # worker-side contract tests feed factory_job.py drives this
+        # reconcile end-to-end — one status contract, both sides.
+        job = self.enqueue()
+        self.coord.tick()
+        fixture = (Path(__file__).parent.parent
+                   / "tests" / "fixtures" / "status" / "terminal-stopped.json")
+        shutil.copy(fixture, self.remote_job(job) / ".status")
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.FAILED)
+        self.assertIn("stopped", job.fail_reason)
+
+    def test_malformed_status_is_inconclusive_not_live(self):
+        # A zero-exit but unreadable status payload is observation-failed
+        # uncertainty — the run may be terminal — never a confident "live".
+        logs: list[str] = []
+        job = self.enqueue()
+        self.coord.tick()
+        self.coord.log = logs.append
+        fixture = (Path(__file__).parent.parent
+                   / "tests" / "fixtures" / "status" / "malformed.txt")
+        shutil.copy(fixture, self.remote_job(job) / ".status")
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.RUNNING)
+        self.assertTrue(any("observation-failed" in l for l in logs),
+                        f"expected observation-failed in logs: {logs}")
 
     def test_aborted_receipt_marks_cancelled(self):
         job = self.enqueue()
@@ -951,10 +1019,11 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertEqual(receipt["state"], "active")
 
     def test_stop_unconfirmed_returns_nonzero(self):
-        # force-stop accepted, run still live: stop must NOT return 0 — a
-        # caller treating 0 as "stopped" would release a still-spending run.
+        # force-stop accepted, run still live (the stub controller never
+        # reports it stopped): stop must NOT return 0 — a caller treating 0
+        # as "stopped" would release a still-spending run.
         job = self._active_job("o-r-issue-8-a1", "run-8")
-        p = self._verb("stop", job, ZS_STATUS="live",
+        p = self._verb("stop", job, ZS_STATUS="live", ZS_STOP_LANDS="0",
                        FACTORY_STOP_POLL_TRIES="2", FACTORY_STOP_POLL_SECONDS="0.1")
         self.assertEqual(p.returncode, 2)
         receipt = json.loads((job / "receipt.json").read_text())
