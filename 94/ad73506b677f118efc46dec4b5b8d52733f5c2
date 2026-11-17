@@ -1,0 +1,71 @@
+docs/credentials.md
+  s_821ed625ac8b4a::t_7d878bb46e3d55 182
+  s_821ed625ac8b4a::t_e999956a91faaa 34-36
+libexec/factory_job.py
+  s_821ed625ac8b4a::t_c788a79a34fcad 584-587
+  s_821ed625ac8b4a::t_8258c3e75d0fbb 666
+  s_821ed625ac8b4a::t_a555f6b29f83a5 995-1009,1011-1014
+coordinator/coordinator.py
+  s_821ed625ac8b4a::t_29ff47bef49fa6 309-313
+  s_821ed625ac8b4a::t_acad8a3d2d21c9 1017-1018
+  s_821ed625ac8b4a::t_e7afc6e910463b 332-338,342
+  s_821ed625ac8b4a::t_29a1d6bebb8d17 87
+  s_821ed625ac8b4a::t_1a2c7064919ca7 659
+  s_821ed625ac8b4a::t_0c60af9cb47d73 1041-1224
+  s_821ed625ac8b4a::t_93fe43081f0bbc 131-138
+  s_821ed625ac8b4a::t_35b8cbb444315f 255-259
+  s_821ed625ac8b4a::t_72d0c77ebca5ac 192-197
+  s_821ed625ac8b4a::t_97fe5ffbcfeb13 287-291
+docs/coordinator.md
+  s_821ed625ac8b4a::t_f57fd15185411a 146-148
+  s_821ed625ac8b4a::t_21c5006fc36713 198-236
+  s_821ed625ac8b4a::t_36c9ee484cb9a1 250-253
+docs/operations.md
+  s_821ed625ac8b4a::t_147f892152d8ab 114-116
+README.md
+  s_821ed625ac8b4a::t_9ae829c763bed6 41-51
+bin/factory
+  s_821ed625ac8b4a::t_f6ac36c88e0f5c 1280-1282
+  s_821ed625ac8b4a::t_0c9c771fbcee61 1309-1315
+  s_821ed625ac8b4a::t_f70e04b4620041 1364,1368
+  s_821ed625ac8b4a::t_454dfb49961332 868-909,914-994
+  s_821ed625ac8b4a::t_d5ab0cd7bd34ca 769
+  s_821ed625ac8b4a::t_3c99d68bfc0b08 1199-1202,1204,1207,1209
+  s_821ed625ac8b4a::t_959a4d2aa56259 666,671-672,678-735
+  s_821ed625ac8b4a::t_2b06138c3b6000 910-913
+  s_821ed625ac8b4a::t_1183af3b8cb527 760-765,767,772-783
+  s_821ed625ac8b4a::t_b91f4f088e17ae 1061-1104
+  s_821ed625ac8b4a::t_3a4185d52738d0 88-90,93
+coordinator/test_coordinator.py
+  s_821ed625ac8b4a::t_c5fb9a622291df 417
+  s_821ed625ac8b4a::t_bf77da22899907 294
+  s_821ed625ac8b4a::t_e594506a30ad83 112-124,126-137
+  s_821ed625ac8b4a::t_129e997e30194f 440-475
+  s_821ed625ac8b4a::t_8bd643312ef3c1 192-196
+  s_821ed625ac8b4a::t_32d910a50d1724 15,18,22
+  s_821ed625ac8b4a::t_0c4897a8087ab3 1570-1615,1618-1692,1694-1739
+  s_821ed625ac8b4a::t_4f3009db33b63e 1616-1617
+  s_821ed625ac8b4a::t_1e06a83e5554cf 906-909,911-919,921-927,930-939,941-950,953-958,960-975,977-984,986-992,994-1011,1013-1028,1030-1038,1040-1050,1052-1066,1068-1077,1079-1089,1092-1105
+  s_821ed625ac8b4a::t_eadce9fdf41e7a 279-281,283-289,292-293,295-296
+  s_821ed625ac8b4a::t_36bd8d369aec29 910,920,928-929,940,951-952,959,976,985,993,1012,1029,1039,1051,1067,1078,1090-1091
+  s_821ed625ac8b4a::t_e170ff108154be 125
+  s_821ed625ac8b4a::t_89574924a5ab05 1693
+  s_821ed625ac8b4a::t_c246f6b5a1c39b 476-482
+  s_821ed625ac8b4a::t_7977db2b4e2760 224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "94ad73506b677f118efc46dec4b5b8d52733f5c2",
+  "prompts": {},
+  "sessions": {
+    "s_821ed625ac8b4a": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "rune-baseball",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
