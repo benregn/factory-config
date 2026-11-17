@@ -581,7 +581,10 @@ def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
             delivery_head = delivery_head_branch(run_id)
     delivery_head = delivery_head or None
 
-    created = parse_iso(meta.get("createdAt"))
+    # A rework round re-freezes the clock: the deadline measures from the
+    # round's input freeze (meta.rework.frozenAt), not the original submit.
+    created = parse_iso((meta.get("rework") or {}).get("frozenAt")
+                        or meta.get("createdAt"))
     minutes = meta.get("stopDeadlineMinutesFromSubmit")
     deadline = None
     try:
@@ -660,6 +663,7 @@ def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
         "baseBranch": meta.get("baseBranch"),
         "baseSha": meta.get("baseSha"),
         "createdAt": meta.get("createdAt"),
+        "rework": meta.get("rework") or None,
         "stopDeadlineMinutesFromSubmit": minutes,
         "deadline": deadline,
         "deliveryHead": delivery_head,
@@ -988,9 +992,26 @@ def cmd_done(args: list[str], out: Out) -> int:
             (job / "done").mkdir(exist_ok=True)
             (job / "done" / "pr.json").write_text(
                 json.dumps(pr_json or {}) + "\n")
-            if run_id:
+            # Logs for EVERY round the job ran — runs.jsonl holds the
+            # superseded receipts verbatim; the live receipt covers the last.
+            log_ids: list[str] = []
+            ledger = job / "runs.jsonl"
+            if ledger.exists():
+                for line in ledger.read_text().splitlines():
+                    try:
+                        rid = (json.loads(line).get("receipt") or {}).get("runId")
+                    except json.JSONDecodeError:
+                        rid = None
+                    if rid and rid not in log_ids:
+                        log_ids.append(rid)
+            if run_id and run_id not in log_ids:
+                log_ids.append(run_id)
+            if log_ids:
                 (job / "done" / "zeroshot-logs.txt").write_text(
-                    _run(["zeroshot", "logs", run_id]).stdout)
+                    "\n\n".join(
+                        f"===== run {rid} =====\n"
+                        + _run(["zeroshot", "logs", rid]).stdout
+                        for rid in log_ids))
             try:
                 with tarfile.open(archive_file, "w:gz") as tf:
                     tf.add(job, arcname=job.name)

@@ -12,12 +12,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import (Config, Coordinator, State,  # noqa: E402
+from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
 # The fake worker always admits run id "run-42"; its delivery head is the
@@ -107,6 +109,32 @@ EOF
     esac
     printf 'PASS submitted\n  job:            %s\n  run id:         run-42\n' "$j" ;;
 
+  *factory\ rework*)
+    # Emulates the real verb: guard against a live receipt, then append the
+    # superseded record to runs.jsonl, re-key the receipt <key>-rN, and bind
+    # a fresh run id (run-43 for round 1, run-44 for round 2, ...).
+    case " ${STUB_FAIL:-} " in
+      *" rework "*) echo "rework: guard refusal" >&2; exit 1 ;;
+    esac
+    j="$(rmap "${remote##* }")"
+    st="$(grep -o '"state": *"[^"]*"' "$j/receipt.json" 2>/dev/null | cut -d'"' -f4)"
+    case "$st" in
+      active | submitting | validated | prepared)
+        echo "rework: run still live ($st)" >&2; exit 1 ;;
+    esac
+    key="$(grep -o '"submissionKey": *"[^"]*"' "$j/receipt.json" 2>/dev/null | cut -d'"' -f4)"
+    n="$(wc -l < "$j/runs.jsonl" 2>/dev/null | tr -d ' ')"; n="$((n + 1))"
+    rid="run-4$((2 + n))"
+    printf '{"supersededAt":"t","receipt":%s,"meta":%s}\n' \
+      "$(cat "$j/receipt.json")" "$(cat "$j/meta.json")" >> "$j/runs.jsonl"
+    printf '{"state":"active","runId":"%s","submissionKey":"%s-r%s"}\n' \
+      "$rid" "$key" "$n" > "$j/receipt.json"
+    mkdir -p "$R/zsdb"; echo "{\"runId\":\"$rid\"}" > "$R/zsdb/$key-r$n"
+    case " ${STUB_FAIL:-} " in
+      *" rework-live "*) echo "rework: raced refusal" >&2; exit 1 ;;
+    esac
+    printf 'PASS rework submitted\n  run id:         %s\n' "$rid" ;;
+
   *factory\ status*|*factory\ observe*|*factory\ stop*|*factory\ done*)
     # The job-record verbs run the REAL implementation module against the
     # fake remote FS — the same file bin/factory delegates to — with the
@@ -160,8 +188,12 @@ case "$1" in
   pr)    cat "$GH_FIXTURES/pr.json" ;;
   api)
     case "$*" in
-      *graphql*)          cat "$GH_FIXTURES/graphql.json" ;;
       *PATCH*)            echo '{}' ;;
+      *POST*comments*)    echo '{"id":555}' ;;
+      *pulls/*/reviews*)  cat "$GH_FIXTURES/reviews.json" ;;
+      *pulls/*/comments*) cat "$GH_FIXTURES/pull_comments.json" ;;
+      *issues/*/comments*) cat "$GH_FIXTURES/issue_comments.json" ;;
+      *graphql*)          cat "$GH_FIXTURES/graphql.json" ;;
       *comments*)         echo '{"id":555}' ;;
       *) echo "fake-gh: unhandled api $*" >&2; exit 1 ;;
     esac ;;
@@ -189,6 +221,7 @@ case "$1" in
     # that was accepted but has not taken effect.
     [ "${ZS_STOP_LANDS:-1}" = "1" ] && echo "$2" >> "$ZS_DB/.stopped"
     echo '{"stopping":true}'; exit 0 ;;
+  logs) echo "fake logs for $2"; exit 0 ;;
   status)
     # A landed force-stop wins over ZS_STATUS: the run is positively stopped.
     if [ -f "$ZS_DB/.stopped" ] && grep -qxF "$2" "$ZS_DB/.stopped"; then
@@ -243,11 +276,24 @@ esac
 
 
 FAKE_GH_RUN = r"""#!/usr/bin/env bash
-# Minimal gh for `factory run`: repo API ping + issue fetch.
+# Minimal gh for `factory run`/`rework`: repo API ping, issue fetch, the
+# open-PR lookup, and the three feedback endpoints (GH_PR_LIST / GH_FEEDBACK_*
+# env tune what the fixtures answer).
 case "$1" in
-  api) exit 0 ;;
+  api)
+    case "$*" in
+      *pulls/*/reviews*)   printf '%s' "${GH_FEEDBACK_REVIEWS:-[]}" ;;
+      *pulls/*/comments*)  printf '%s' "${GH_FEEDBACK_INLINE:-[]}" ;;
+      *issues/*/comments*) printf '%s' "${GH_FEEDBACK_COMMENTS:-[]}" ;;
+      *) exit 0 ;;
+    esac ;;
   issue)
     echo '{"number":5,"title":"Fix thing","body":"do it","url":"https://github.com/o/r/issues/5","author":{"login":"t"},"labels":[],"state":"OPEN","createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z"}' ;;
+  pr)
+    case "$2" in
+      list) printf '%s' "${GH_PR_LIST:-[]}" ;;
+      *) echo "fake-gh: unhandled pr $*" >&2; exit 2 ;;
+    esac ;;
   *) echo "fake-gh: unhandled $*" >&2; exit 2 ;;
 esac
 """
@@ -368,6 +414,7 @@ class CoordinatorTest(unittest.TestCase):
         self.set_graphql()
         self.set_pr("OPEN")
         self.set_issue_list()
+        self.set_feedback()
 
     def tearDown(self) -> None:
         for k, v in self._env.items():
@@ -389,6 +436,49 @@ class CoordinatorTest(unittest.TestCase):
 
     def set_issue_list(self, issues=()) -> None:
         (self.fixtures / "issue_list.json").write_text(json.dumps(list(issues)))
+
+    def set_feedback(self, reviews=(), pull_comments=(),
+                     issue_comments=()) -> None:
+        (self.fixtures / "reviews.json").write_text(json.dumps(list(reviews)))
+        (self.fixtures / "pull_comments.json").write_text(
+            json.dumps(list(pull_comments)))
+        (self.fixtures / "issue_comments.json").write_text(
+            json.dumps(list(issue_comments)))
+
+    @staticmethod
+    def fb(id: int, login="benregn", assoc="OWNER", body="please fix",
+           bot=False) -> dict:
+        return {"id": id, "body": body,
+                "user": {"login": login, "type": "Bot" if bot else "User"},
+                "author_association": assoc,
+                "created_at": "2024-01-02T00:00:00Z"}
+
+    def review(self, id: int, state="CHANGES_REQUESTED", **kw) -> dict:
+        d = self.fb(id, **kw)
+        d["state"] = state
+        d["submitted_at"] = d.pop("created_at")
+        return d
+
+    def drive_to_review(self, pr_num: int = 9,
+                        head: str = HEAD_42):
+        """Enqueue + run + terminal + linked open PR -> AWAITING_REVIEW."""
+        job = self.enqueue()
+        self.coord.tick()
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[{"number": pr_num,
+                               "url": f"https://github.com/o/r/pull/{pr_num}",
+                               "state": "OPEN", "headRefName": head}])
+        self.coord.tick()
+        job = self.refresh(job)
+        assert job.state == State.AWAITING_REVIEW, job.state
+        return job
+
+    def drive_to_review16(self, pr_num: int = 9):
+        """Same drive under the pinned zeroshot >=16 contract: delivery head
+        is the checked-out branch — stable across rework rounds, which is
+        what makes rework update the SAME PR rather than a per-run head."""
+        os.environ["STUB_ZS_MAJOR"] = "16"
+        return self.drive_to_review(pr_num, head="factory/issue-5-a1")
 
     def ssh_calls(self, needle: str = "") -> list[str]:
         if not self.ssh_log.exists():
@@ -812,6 +902,206 @@ class CoordinatorTest(unittest.TestCase):
         self.assertGreaterEqual(len(patches), 1)  # later updates PATCH it
         job = self.coord.db.jobs_in(State.AWAITING_REVIEW)[0]
         self.assertEqual(job.status_comment_id, 555)
+
+    # ------------------------------------------------------------- rework --
+    def test_feedback_first_sighting_baselines_silently(self):
+        # Comments already on the PR when AWAITING_REVIEW is entered belong
+        # to the run that delivered it — baseline the cursor, dispatch nothing.
+        job = self.drive_to_review16()
+        self.set_feedback(issue_comments=[self.fb(3), self.fb(4)])
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertFalse(self.ssh_calls("factory rework"))
+        self.assertEqual(json.loads(job.feedback_cursor),
+                         {"reviews": 0, "pull": 0, "issue": 4})
+        self.assertEqual(job.state, State.AWAITING_REVIEW)
+
+    def test_feedback_dispatches_rework_and_binds(self):
+        job = self.drive_to_review16()
+        self.coord.tick()  # baseline: empty streams -> cursor zeroed
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.REWORKING)
+        self.assertTrue(self.ssh_calls("factory rework"))
+        # The batch cursor is pending — committed only when the run binds.
+        self.assertEqual(json.loads(job.feedback_cursor),
+                         {"reviews": 0, "pull": 0, "issue": 0})
+        self.assertEqual(json.loads(job.rework_pending_cursor)["issue"], 7)
+        self.coord.tick()  # observe: run-43 bound -> RUNNING, cursor commits
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.RUNNING)
+        self.assertEqual(job.run_id, "run-43")
+        self.assertEqual(job.rework_count, 1)
+        self.assertEqual(json.loads(job.feedback_cursor)["issue"], 7)
+        self.assertIsNone(job.rework_pending_cursor)
+
+    def test_feedback_same_items_never_retriggers(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        self.coord.tick()  # binds run-43
+        self.assertEqual(len(self.ssh_calls("factory rework")), 1)
+        # Run-43 goes terminal; PR reopens AWAITING_REVIEW with the SAME
+        # fixture — nothing new above the cursor -> no second dispatch.
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[{"number": 9,
+                               "url": "https://github.com/o/r/pull/9",
+                               "state": "OPEN",
+                               "headRefName": "factory/issue-5-a1"}])
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.AWAITING_REVIEW)
+        self.coord.tick()
+        self.assertEqual(len(self.ssh_calls("factory rework")), 1)
+
+    def test_feedback_unauthorized_and_bots_ignored(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(
+            issue_comments=[
+                self.fb(5, login="rando", assoc="NONE"),
+                self.fb(6, login="first-timer", assoc="FIRST_TIME_CONTRIBUTOR"),
+                self.fb(7, login="ci-app[bot]", bot=True, assoc="OWNER"),
+                self.fb(8, login="benregn-factory[bot]", bot=True,
+                        assoc="OWNER")])
+        self.coord.tick()
+        self.assertFalse(self.ssh_calls("factory rework"))
+        # Unauthorized ids still move the watermark — an authorized comment
+        # with an id below a newer unauthorized one can't re-trigger either.
+        job = self.refresh(job)
+        self.assertEqual(json.loads(job.feedback_cursor)["issue"], 8)
+
+    def test_feedback_bare_approval_never_dispatches(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(reviews=[self.review(3, state="APPROVED")])
+        self.coord.tick()
+        self.assertFalse(self.ssh_calls("factory rework"))
+        job = self.refresh(job)
+        self.assertEqual(json.loads(job.feedback_cursor)["reviews"], 3)
+
+    def test_feedback_changes_requested_review_dispatches(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(reviews=[self.review(3, state="CHANGES_REQUESTED")])
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.REWORKING)
+        self.assertTrue(self.ssh_calls("factory rework"))
+
+    def test_rework_round_two_binds_new_run(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual((job.state, job.run_id), (State.RUNNING, "run-43"))
+        # Round 1 terminal -> back to AWAITING_REVIEW; new comment -> round 2.
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.AWAITING_REVIEW)
+        self.set_feedback(issue_comments=[self.fb(7), self.fb(9)])
+        self.coord.tick()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual((job.state, job.run_id), (State.RUNNING, "run-44"))
+        self.assertEqual(job.rework_count, 2)
+
+    def test_rework_bound_reached_needs_decision(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET rework_count = 3 WHERE id = ?", (job.id,))
+        self.coord.db.conn.commit()
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.NEEDS_DECISION)
+        self.assertIn("rework bound", job.fail_reason)
+        self.assertFalse(self.ssh_calls("factory rework"))
+
+    def test_rework_refusal_with_live_run_binds(self):
+        # The dispatch raced a prior submit: `factory rework` exits nonzero
+        # BUT the receipt already binds a new run id — the refusal probe is
+        # the dedup, the job binds normally.
+        os.environ["STUB_FAIL"] = "rework-live"
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual((job.state, job.run_id), (State.RUNNING, "run-43"))
+        self.assertEqual(job.rework_count, 1)
+
+    def test_rework_persistent_refusal_escalates(self):
+        os.environ["STUB_FAIL"] = "rework"
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(issue_comments=[self.fb(7)])
+        for _ in range(4):
+            self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.AWAITING_REVIEW)
+        self.coord.tick()  # fifth refusal -> escalate
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.NEEDS_DECISION)
+        self.assertIn("rework refused", job.fail_reason)
+
+    def test_rework_bind_timeout_needs_decision(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        # Force REWORKING with the OLD run id still in the receipt (submit
+        # issued, reply lost, nothing bound) and an expired submit window.
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET state='reworking', rework_started_at=?, "
+            " rework_pending_cursor=? WHERE id = ?",
+            (iso(utcnow() - timedelta(seconds=7200)),
+             '{"reviews":0,"pull":0,"issue":7}', job.id))
+        self.coord.db.conn.commit()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.state, State.NEEDS_DECISION)
+        self.assertIn("no new run bound", job.fail_reason)
+
+    def test_rework_dispatch_pushes_fresh_token(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        mints = len(self.mint_log.read_text().splitlines())
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        # A PR may sit for days before review — dispatch always re-mints
+        # and pushes a fresh worker token in App mode.
+        self.assertGreater(
+            len(self.mint_log.read_text().splitlines()), mints)
+
+    def test_merged_pr_after_rework_sweeps_all_rounds(self):
+        job = self.drive_to_review16()
+        self.coord.tick()
+        self.set_feedback(issue_comments=[self.fb(7)])
+        self.coord.tick()
+        self.coord.tick()
+        job = self.refresh(job)
+        self.assertEqual(job.run_id, "run-43")
+        # The rework run's delivery merges: the sweep must archive BOTH
+        # rounds' logs (runs.jsonl holds run-42's superseded receipt).
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[{"number": 9,
+                               "url": "https://github.com/o/r/pull/9",
+                               "state": "MERGED",
+                               "headRefName": "factory/issue-5-a1"}])
+        self.set_pr("MERGED")
+        self.coord.tick()
+        self.assertEqual(self.refresh(job).state, State.MERGED)
+        self.assertTrue(self.ssh_calls("factory done"))
+        archive = self.remote / "home/.local/state/factory/archive"
+        tgz = list(archive.glob("*.tgz"))
+        self.assertEqual(len(tgz), 1)
+        with tarfile.open(tgz[0]) as tf:
+            logs = tf.extractfile(
+                f"{job.submission_key}/done/zeroshot-logs.txt"
+            ).read().decode()
+        self.assertIn("run run-42", logs)
+        self.assertIn("run run-43", logs)
 
     # ------------------------------------------------------------ poller --
     def issue(self, number, title="t", body="b"):
@@ -1275,6 +1565,176 @@ class FactoryRunEnvTest(unittest.TestCase):
         runtime = json.loads(
             (self.state / "jobs/o-r-issue-5-a1/runtime.json").read_text())
         self.assertNotIn("size", runtime)
+
+
+class FactoryReworkEnvTest(unittest.TestCase):
+    """Real `bin/factory rework` against the same stub env FactoryRunEnvTest
+    drives, plus a bare origin repo wired through url.insteadOf — `git fetch`
+    exercises real transport semantics while `remote get-url` still reports
+    the https remote repo_from_remote validates."""
+
+    def setUp(self) -> None:
+        if not all(shutil.which(t) for t in ("jq", "bash", "git")):
+            self.skipTest("jq/bash/git not on PATH")
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        root = Path(self.tmp.name)
+        self.state = root / "state"
+        self.zsdb = root / "zsdb"
+        self.zsdb.mkdir()
+        bins = root / "bin"
+        bins.mkdir()
+        write_exe(bins / "zeroshot", FAKE_ZEROSHOT)
+        write_exe(bins / "gh", FAKE_GH_RUN)
+        write_exe(bins / "pi", FAKE_VERSION)
+        write_exe(bins / "devenv", FAKE_VERSION)
+        (self.state / "secrets").mkdir(parents=True)
+        (self.state / "secrets/github-token").write_text("fake-token")
+        self.factory_home = root / "factory-home"
+        (self.factory_home / "runtime").mkdir(parents=True)
+        repo = Path(__file__).parent.parent
+        shutil.copy(repo / "runtime" / "pi.json.in",
+                    self.factory_home / "runtime" / "pi.json.in")
+        self.root = root
+        # A bare repo stands in for github.com/o/r: insteadOf rewrites the
+        # transport to file:// so fetch/push are real local git operations.
+        self.bare = root / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(self.bare)],
+                       check=True, capture_output=True)
+        self.checkout = self._make_checkout("checkout")
+        self._git(self.checkout, "config",
+                  f"url.file://{self.bare}.insteadOf",
+                  "https://github.com/o/r")
+        self._git(self.checkout, "push", "-q", "origin", "main")
+        self.env = {
+            "PATH": f"{bins}:{os.environ['PATH']}",
+            "HOME": os.environ["HOME"],
+            "FACTORY_STATE_DIR": str(self.state),
+            "FACTORY_HOME": str(self.factory_home),
+            "FACTORY_CONFIG": str(root / "no-config"),
+            "ZS_DB": str(self.zsdb),
+            "FACTORY_ALLOWED_REPO": "o/r",
+            "GH_PR_LIST": json.dumps([{
+                "number": 9, "url": "https://github.com/o/r/pull/9"}]),
+        }
+        self.factory = repo / "bin" / "factory"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+             "-C", str(cwd), *args], check=True, capture_output=True)
+
+    def _make_checkout(self, name: str) -> Path:
+        checkout = self.root / name
+        checkout.mkdir()
+        self._git(checkout, "init", "-b", "main")
+        (checkout / ".gitignore").write_text(".devenv/\n")
+        self._git(checkout, "add", ".gitignore")
+        self._git(checkout, "commit", "-m", "x")
+        self._git(checkout, "remote", "add", "origin",
+                  "https://github.com/o/r")
+        self._git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self._git(checkout, "branch", "-u", "origin/main")
+        return checkout
+
+    def _run(self, env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.factory), "run",
+             "https://github.com/o/r/issues/5", "--attempt", "1"],
+            capture_output=True, text=True, env=env,
+            cwd=str(self.checkout))
+
+    def _rework(self, env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.factory), "rework",
+             str(self.state / "jobs" / "o-r-issue-5-a1")],
+            capture_output=True, text=True, env=env,
+            cwd=str(self.checkout))
+
+    def _job_after_run(self, env: dict) -> Path:
+        """One real `run`, then flip the receipt terminal as reconcile would."""
+        p = self._run(env)
+        assert p.returncode == 0, p.stderr + p.stdout
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "terminal", "runId": "run-o-r-issue-5-a1",
+             "submissionKey": "o-r-issue-5-a1"}))
+        return job
+
+    def test_rework_freezes_feedback_and_submits_round_key(self):
+        job = self._job_after_run(self.env)
+        env = {**self.env,
+               "GH_FEEDBACK_COMMENTS": json.dumps([
+                   {"id": 7, "body": "rename the parser",
+                    "user": {"login": "benregn", "type": "User"},
+                    "author_association": "OWNER",
+                    "created_at": "2024-01-02T00:00:00Z"}])}
+        p = self._rework(env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        # The runs ledger snapshot the previous receipt verbatim; the fresh
+        # receipt binds the round-keyed run id.
+        ledger = (job / "runs.jsonl").read_text().splitlines()
+        self.assertEqual(len(ledger), 1)
+        self.assertEqual(json.loads(ledger[0])["receipt"]["runId"],
+                         "run-o-r-issue-5-a1")
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        self.assertEqual(receipt["runId"], "run-o-r-issue-5-a1-r1")
+        self.assertEqual(receipt["submissionKey"], "o-r-issue-5-a1-r1")
+        # Frozen round artifacts: feedback fetch + the composed input.
+        fb = json.loads((job / "feedback-r1.json").read_text())
+        self.assertEqual(fb["issueComments"][0]["id"], 7)
+        inp = json.loads((job / "input-r1.json").read_text())
+        self.assertEqual(inp["prNumber"], 9)
+        self.assertIn("rename the parser", inp["task"])
+        self.assertIn("Pull request: #9", inp["task"])
+        # meta gained the round record; identity fields are untouched.
+        meta = json.loads((job / "meta.json").read_text())
+        self.assertEqual(meta["rework"]["round"], 1)
+        self.assertEqual(meta["rework"]["prNumber"], 9)
+        self.assertEqual(meta["submissionKey"], "o-r-issue-5-a1")
+        # The frozen argv replays the round key and round input — and every
+        # run submits WITHOUT --no-pr-feedback (the consider loop is on).
+        argv = (job / "zeroshot.argv0").read_bytes().decode()
+        self.assertIn("o-r-issue-5-a1-r1", argv)
+        self.assertIn("input-r1.json", argv)
+        self.assertNotIn("no-pr-feedback", argv)
+
+    def test_rework_refuses_live_receipt(self):
+        self._job_after_run(self.env)
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "active", "runId": "run-o-r-issue-5-a1",
+             "submissionKey": "o-r-issue-5-a1"}))
+        p = self._rework(self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("may still be live", p.stderr + p.stdout)
+        self.assertFalse((job / "runs.jsonl").exists())
+
+    def test_rework_refuses_without_open_pr(self):
+        job = self._job_after_run(self.env)
+        env = {**self.env, "GH_PR_LIST": "[]"}
+        p = self._rework(env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("expected exactly one open PR", p.stderr + p.stdout)
+        self.assertFalse((job / "runs.jsonl").exists())
+
+    def test_rework_refuses_diverged_branch(self):
+        job = self._job_after_run(self.env)
+        # A second clone pushes a commit the job checkout lacks — rework
+        # must refuse rather than deliver over a human's push.
+        other = self.root / "other"
+        subprocess.run(["git", "clone", "-q", f"file://{self.bare}",
+                        str(other)], check=True, capture_output=True)
+        self._git(other, "commit", "--allow-empty", "-m", "human push")
+        self._git(other, "push", "-q", "origin", "main")
+        p = self._rework(self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("commit(s) this checkout lacks", p.stderr + p.stdout)
+        self.assertFalse((job / "runs.jsonl").exists())
 
 
 if __name__ == "__main__":

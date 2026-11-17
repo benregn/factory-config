@@ -111,7 +111,9 @@ Two rules that prevent every historical mistake:
   dedups by submission key — at most one run exists per key.
 - **Match the attempt to the issue.** New issue → new `--attempt N` on a fresh
   branch. Same issue again → fresh branch *and* attempt, so the run's
-  delivery can't collide with a closed PR's history.
+  delivery can't collide with a closed PR's history. **Review feedback is
+  not an attempt** — `factory rework JOB_DIR` re-runs on the same job,
+  checkout, branch and PR; attempts are only for re-doing the issue itself.
 
 ## During a run
 

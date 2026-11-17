@@ -85,9 +85,12 @@ cred_host() { printf '%s\n' "${GH_HOST:-github.com}"; }
 
 repo_from_remote() {
   # Prints owner/name for an https remote on the configured host, else nothing.
+  # The configured URL is read, not `git remote get-url`'s effective URL: a
+  # url.insteadOf transport rewrite (a proxy or mirror) must not change which
+  # repository the checkout identifies as.
   local url host path
   host="$(cred_host)"
-  url="$(git remote get-url origin 2>/dev/null || true)"
+  url="$(git config --get remote.origin.url 2>/dev/null || true)"
   case "$url" in
     "https://$host/"*/*)
       path="${url#"https://$host/"}"; path="${path%.git}"
@@ -660,25 +663,76 @@ EOF
 # ------------------------------------------------------------------- run ---
 
 run() {
-  local issue_url="" attempt=""
+  local issue_url="" attempt="" rework=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --attempt) attempt="${2:?--attempt needs a number}"; shift 2 ;;
       --attempt=*) attempt="${1#*=}"; shift ;;
+      --rework) rework="${2:?--rework needs a job dir}"; shift 2 ;;
+      --rework=*) rework="${1#*=}"; shift ;;
       -*) fail "run: unknown flag $1" ;;
       *) [ -z "$issue_url" ] && issue_url="$1" || fail "run: extra argument $1"; shift ;;
     esac
   done
-  [ -n "$issue_url" ] || fail "run: ISSUE_URL required"
-  [[ "$attempt" =~ ^[0-9]+$ ]] || fail "run: --attempt N required (integer)"
 
-  # 1. Validate the GitHub issue URL and match the allowlisted repository.
-  local owner repo number parts
-  parts="$(issue_parts "$issue_url")" || fail "run: invalid issue URL"
-  read -r owner repo number <<<"$parts"
-  local full_repo="$owner/$repo"
-  [ -n "${ALLOWED_REPO:-}" ] || fail "run: FACTORY_ALLOWED_REPO unset; refusing unmatched issue"
-  [ "$full_repo" = "$ALLOWED_REPO" ] || fail "run: $full_repo is not the allowlisted $ALLOWED_REPO"
+  # 1. Establish job identity and match the allowlisted repository. A normal
+  # run takes it from the issue URL; a rework run inherits it from the job's
+  # frozen meta — the existing job record is the only identity truth.
+  local owner repo number full_repo job="" sub_key
+  local round=0 pr_num="" pr_url="" created_at
+  local issue_url_frozen="" issue_title="" base_sha=""
+  local workspace="" branch="" base="main"
+  if [ -n "$rework" ]; then
+    job="${rework%/}"
+    [ -f "$job/receipt.json" ] || fail "run --rework: $job is not a factory job directory"
+    [ -f "$job/meta.json" ] || fail "run --rework: $job has no meta.json — not a submitted job"
+    case "$job" in
+      "$FACTORY_STATE_DIR/jobs/"*/*) fail "run --rework: $job is nested under a job dir" ;;
+      "$FACTORY_STATE_DIR/jobs/"*) ;;
+      *) fail "run --rework: job dir must live under $FACTORY_STATE_DIR/jobs" ;;
+    esac
+    local meta_line meta_repo meta_num meta_attempt meta_ws meta_branch \
+      meta_base meta_key meta_issue_url meta_round
+    meta_line="$(jq -r '[.repository // "",
+      (.issue.number // 0 | tostring), (.attempt // 0 | tostring),
+      .workspace // "", .featureBranch // "", .baseBranch // "main",
+      .submissionKey // "", .issue.url // "", .issue.title // "",
+      (.rework.round // 0 | tostring)] | @tsv' "$job/meta.json")"
+    local meta_title
+    IFS=$'\t' read -r meta_repo meta_num meta_attempt meta_ws meta_branch \
+      meta_base meta_key meta_issue_url meta_title meta_round <<<"$meta_line"
+    [ -n "$meta_repo" ] && [ -n "$meta_key" ] && [ -n "$meta_ws" ] \
+      || fail "run --rework: meta.json lacks repository/submissionKey/workspace"
+    full_repo="$meta_repo"; owner="${full_repo%%/*}"; repo="${full_repo##*/}"
+    number="$meta_num"; attempt="$meta_attempt"; workspace="$meta_ws"
+    branch="$meta_branch"; base="${meta_base:-main}"; sub_key="$meta_key"
+    issue_url_frozen="$meta_issue_url"; issue_title="$meta_title"
+    round=$((meta_round + 1))
+    [ -n "${ALLOWED_REPO:-}" ] || fail "run --rework: FACTORY_ALLOWED_REPO unset"
+    [ "$full_repo" = "$ALLOWED_REPO" ] \
+      || fail "run --rework: $full_repo is not the allowlisted $ALLOWED_REPO"
+
+    # The previous receipt must be positively finished before another run
+    # takes the workspace. `observe` performs the same receipt<->run
+    # reconcile `status` does — a stale live-state receipt is corrected
+    # here, a real one is a hard refusal (never two runs over one checkout).
+    fjob observe "$job" >/dev/null 2>&1 || true
+    local receipt_state_now
+    receipt_state_now="$(jq -r '.state // "unknown"' "$job/receipt.json")"
+    case "$receipt_state_now" in
+      terminal | failed | aborted) ;;
+      *) fail "run --rework: job is '$receipt_state_now' — a run may still be live; reconcile with 'factory status $job' first" ;;
+    esac
+  else
+    [ -n "$issue_url" ] || fail "run: ISSUE_URL required"
+    [[ "$attempt" =~ ^[0-9]+$ ]] || fail "run: --attempt N required (integer)"
+    local parts
+    parts="$(issue_parts "$issue_url")" || fail "run: invalid issue URL"
+    read -r owner repo number <<<"$parts"
+    full_repo="$owner/$repo"
+    [ -n "${ALLOWED_REPO:-}" ] || fail "run: FACTORY_ALLOWED_REPO unset; refusing unmatched issue"
+    [ "$full_repo" = "$ALLOWED_REPO" ] || fail "run: $full_repo is not the allowlisted $ALLOWED_REPO"
+  fi
 
   # Model lanes, validated before any spend. The review lane (acceptance +
   # code) defaults to the worker lane; a different provider is the cross-
@@ -703,19 +757,30 @@ run() {
     review_gw=true
   fi
 
-  # 2. Workspace must be the prepared job checkout.
+  # 2. Workspace must be the prepared job checkout — for rework, the one the
+  # job's meta recorded (delivery already wrote its commits here).
+  if [ -n "$rework" ]; then
+    cd "$workspace" 2>/dev/null \
+      || fail "run --rework: recorded workspace $workspace is gone — the job cannot be reworked"
+  fi
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "run: not inside a git work tree"
-  local workspace remote_repo
+  local remote_repo
   workspace="$(git rev-parse --show-toplevel)"
-  remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://$(cred_host) remote, got: $(git remote get-url origin || echo none)"
+  remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://$(cred_host) remote, got: $(git config --get remote.origin.url || echo none)"
   [ "$remote_repo" = "$full_repo" ] || fail "run: checkout repo $remote_repo != issue repo $full_repo"
 
-  local branch base
-  branch="$(git rev-parse --abbrev-ref HEAD)"
-  [ "$branch" = "HEAD" ] && fail "run: detached HEAD; use a feature branch"
-  base="$(git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
-  base="${base:-main}"
-  [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
+  local current_branch
+  current_branch="$(git rev-parse --abbrev-ref HEAD)"
+  [ "$current_branch" = "HEAD" ] && fail "run: detached HEAD; use a feature branch"
+  if [ -n "$rework" ]; then
+    [ "$current_branch" = "$branch" ] \
+      || fail "run --rework: checkout is on '$current_branch', expected the job's delivery branch '$branch'"
+  else
+    branch="$current_branch"
+    base="$(git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
+    base="${base:-main}"
+    [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
+  fi
   [ -n "$(git status --porcelain)" ] && fail "run: checkout not clean; delivery requires a clean tree"
 
   # Workspace checkpoints sweep EVERY path in the checkout, ignored or not —
@@ -800,40 +865,134 @@ run() {
     rm -f "$ACTIVE_MARKER"
   fi
 
-  # 3. Create the job directory atomically, then freeze the issue.
-  local job_name="$owner-$repo-issue-$number-a$attempt"
-  local job="$FACTORY_STATE_DIR/jobs/$job_name"
-  # One identity contract: the zeroshot submission key IS the job name IS the
-  # job dir name — the coordinator stores the same string; nothing else may
-  # mint a parallel format.
-  local sub_key="$job_name"
-  mkdir -p "$FACTORY_STATE_DIR/jobs" "$FACTORY_SECRETS"
-  chmod 700 "$FACTORY_SECRETS" 2>/dev/null || true
-  mkdir "$job" 2>/dev/null || fail "run: job $job already exists; pick a new --attempt or inspect the old one"
-  printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
+  # 3. Job directory + frozen task input. Normal runs mint the job dir and
+  # freeze the issue; rework runs keep it, snapshot the prior run into the
+  # runs ledger, and freeze the PR's review feedback instead.
+  local input_file
+  if [ -z "$rework" ]; then
+    local job_name="$owner-$repo-issue-$number-a$attempt"
+    job="$FACTORY_STATE_DIR/jobs/$job_name"
+    # One identity contract: the zeroshot submission key IS the job name IS
+    # the job dir name — the coordinator stores the same string; nothing
+    # else may mint a parallel format.
+    sub_key="$job_name"
+    mkdir -p "$FACTORY_STATE_DIR/jobs" "$FACTORY_SECRETS"
+    chmod 700 "$FACTORY_SECRETS" 2>/dev/null || true
+    mkdir "$job" 2>/dev/null || fail "run: job $job already exists; pick a new --attempt or inspect the old one"
+    printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
 
-  local receipt="$job/receipt.json"
-  fjob receipt-init "$job" "$sub_key"
+    fjob receipt-init "$job" "$sub_key"
 
-  note "fetching issue $full_repo#$number via $(cred_host)..."
-  if ! gh_authed issue view "$number" --repo "$full_repo" \
-    --json number,title,body,url,author,labels,state,createdAt,updatedAt >"$job/issue.json"; then
-    receipt_state "$job" failed "issue fetch failed"
-    rm -f "$ACTIVE_MARKER"
-    fail "run: could not fetch issue $full_repo#$number via $(cred_host)"
+    note "fetching issue $full_repo#$number via $(cred_host)..."
+    if ! gh_authed issue view "$number" --repo "$full_repo" \
+      --json number,title,body,url,author,labels,state,createdAt,updatedAt >"$job/issue.json"; then
+      receipt_state "$job" failed "issue fetch failed"
+      rm -f "$ACTIVE_MARKER"
+      fail "run: could not fetch issue $full_repo#$number via $(cred_host)"
+    fi
+    issue_title="$(jq -r '.title' "$job/issue.json")"
+    issue_url_frozen="$(jq -r '.url' "$job/issue.json")"
+    base_sha="$(git rev-parse HEAD)"
+    created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    input_file="$job/input.json"
+
+    jq -n \
+      --arg task "$(
+        printf 'Implement GitHub issue %s in this checkout.\n\nRepository: %s\nIssue #%s: %s\nBase revision: %s\nFeature branch: %s\n\n--- Issue body (verbatim, frozen at %s) ---\n%s\n--- End issue body ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success.\n' \
+          "$issue_url_frozen" "$full_repo" "$number" "$issue_title" "$base_sha" "$branch" "$created_at" \
+          "$(jq -r '.body // ""' "$job/issue.json")"
+      )" --arg issueNumber "$number" '{task: $task, issueNumber: $issueNumber}' >"$input_file"
+  else
+    printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
+
+    # Divergence guard: the remote branch may carry commits this checkout
+    # lacks (a human pushed to the PR). Rework must build on them, never
+    # silently deliver over them. An explicit refspec is required — a bare
+    # `git fetch origin $branch` updates only FETCH_HEAD and would leave
+    # origin/$branch stale, silently passing a diverged checkout.
+    git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null \
+      || { rm -f "$ACTIVE_MARKER"; fail "run --rework: cannot fetch origin/$branch — divergence cannot be verified"; }
+    local behind
+    behind="$(git rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
+    [ "$behind" = "0" ] \
+      || { rm -f "$ACTIVE_MARKER"; fail "run --rework: origin/$branch has $behind commit(s) this checkout lacks — merge them before rework"; }
+
+    # The PR must still be open on the delivery branch — merged, closed, or
+    # absent means the review lifecycle is over and there is nothing to
+    # rework.
+    note "locating the open PR on $branch via $(cred_host)..."
+    local prs_json pr_count
+    prs_json="$(gh_authed pr list --repo "$full_repo" --head "$branch" \
+      --state open --json number,url)" || {
+      rm -f "$ACTIVE_MARKER"; fail "run --rework: could not list PRs for $branch"; }
+    pr_count="$(jq 'length' <<<"$prs_json")"
+    [ "$pr_count" = "1" ] || {
+      rm -f "$ACTIVE_MARKER"
+      fail "run --rework: expected exactly one open PR on $branch, found $pr_count (merged or closed?)"; }
+    pr_num="$(jq -r '.[0].number' <<<"$prs_json")"
+    pr_url="$(jq -r '.[0].url' <<<"$prs_json")"
+
+    # The runs ledger is the job's round history — `done` archives every
+    # round's logs from it. Snapshot the current receipt+meta before the
+    # receipt is re-initialized, then re-key the submission (<key>-rN: the
+    # executor dedups by key, so each round needs a fresh one).
+    jq -cn --slurpfile r "$job/receipt.json" --slurpfile m "$job/meta.json" \
+      '{supersededAt:(now|strftime("%Y-%m-%dT%H:%M:%SZ")), receipt:$r[0], meta:$m[0]}' \
+      >>"$job/runs.jsonl" \
+      || { rm -f "$ACTIVE_MARKER"; fail "run --rework: could not append to the runs ledger"; }
+    [ -f "$job/zeroshot.argv0" ] && cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))" || true
+    sub_key="$sub_key-r$round"
+    fjob receipt-init "$job" "$sub_key"
+
+    # Freeze the review verbatim — the task must never depend on mutable
+    # external state. The graph's feedback step re-verifies authorship, so
+    # the raw fetch preserves everything, authorized or not.
+    note "freezing review feedback on PR #$pr_num..."
+    local fb_reviews fb_inline fb_convo
+    if ! fb_reviews="$(gh_authed api "repos/$full_repo/pulls/$pr_num/reviews?per_page=100")" \
+      || ! fb_inline="$(gh_authed api "repos/$full_repo/pulls/$pr_num/comments?per_page=100")" \
+      || ! fb_convo="$(gh_authed api "repos/$full_repo/issues/$pr_num/comments?per_page=100")"; then
+      receipt_state "$job" failed "feedback fetch failed"
+      rm -f "$ACTIVE_MARKER"
+      fail "run --rework: could not fetch PR #$pr_num feedback"
+    fi
+    created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    jq -n --arg fetched "$created_at" --argjson pr "$pr_num" --arg url "$pr_url" \
+      --argjson reviews "$fb_reviews" --argjson inline "$fb_inline" \
+      --argjson convo "$fb_convo" \
+      '{fetchedAt:$fetched, pr:{number:$pr,url:$url}, reviews:$reviews,
+        reviewComments:$inline, issueComments:$convo}' \
+      >"$job/feedback-r$round.json"
+    input_file="$job/input-r$round.json"
+
+    local fb_digest issue_body
+    issue_body="$(jq -r '.body // ""' "$job/issue.json" 2>/dev/null || echo "(issue snapshot missing)")"
+    fb_digest="$(jq -r '
+      def trunc(n): if (.|length) > n then .[:n] + "…[truncated]" else . end;
+      def fmt($who; $when; $what; $id; $body):
+        "### \($what) · @\($who // "?") · \($when // "?") · id \($id)\n\($body | trunc(4000))";
+      ([ .reviews[] | {t:(.submitted_at // .created_at // ""),
+           s:fmt(.user.login; .submitted_at // .created_at;
+                 "review: \(.state)"; .id; .body // "")} ]
+       + [ .reviewComments[] | {t:(.created_at // ""),
+           s:fmt(.user.login; .created_at;
+                 "inline comment on \(.path):\(.line // .original_line // "?")";
+                 .id; .body // "")} ]
+       + [ .issueComments[] | {t:(.created_at // ""),
+           s:fmt(.user.login; .created_at; "comment"; .id; .body // "")} ])
+      | sort_by(.t) | map(.s) | join("\n\n")' "$job/feedback-r$round.json")"
+    [ -n "$fb_digest" ] || fb_digest="(no feedback items in the frozen fetch — inspect the PR conversation directly if unsure what to address)"
+
+    jq -n \
+      --arg task "$(
+        printf 'Address the human review feedback on the delivered pull request in this checkout.\n\nRepository: %s\nIssue #%s: %s\nPull request: #%s — %s (open; delivery updates the same PR)\nFeature branch: %s\nReview round: %s\n\n--- Review feedback (verbatim, frozen at %s) ---\n%s\n--- End review feedback ---\n\n--- Original issue (verbatim, context) ---\nIssue #%s: %s\n%s\n--- End original issue ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Do NOT reply to, resolve, or close any pull-request conversation — trusted delivery posts responses and resolves threads. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success. When the graph asks for per-conversation dispositions, name each feedback item id you addressed and whether it is addressed or declined.\n' \
+          "$full_repo" "$number" "$issue_title" "$pr_num" "$pr_url" "$branch" \
+          "$round" "$created_at" "$fb_digest" "$number" "$issue_title" "$issue_body"
+      )" \
+      --arg issueNumber "$number" --arg prNumber "$pr_num" \
+      '{task: $task, issueNumber: ($issueNumber|tonumber),
+        prNumber: ($prNumber|tonumber)}' >"$input_file"
   fi
-  local issue_title issue_url_frozen base_sha created_at
-  issue_title="$(jq -r '.title' "$job/issue.json")"
-  issue_url_frozen="$(jq -r '.url' "$job/issue.json")"
-  base_sha="$(git rev-parse HEAD)"
-  created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-  jq -n \
-    --arg task "$(
-      printf 'Implement GitHub issue %s in this checkout.\n\nRepository: %s\nIssue #%s: %s\nBase revision: %s\nFeature branch: %s\n\n--- Issue body (verbatim, frozen at %s) ---\n%s\n--- End issue body ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success.\n' \
-        "$issue_url_frozen" "$full_repo" "$number" "$issue_title" "$base_sha" "$branch" "$created_at" \
-        "$(jq -r '.body // ""' "$job/issue.json")"
-    )" --arg issueNumber "$number" '{task: $task, issueNumber: $issueNumber}' >"$job/input.json"
 
   # 4. Render the role runtime plan (immutable resource paths, no issue text).
   local node_conns='{}'
@@ -899,24 +1058,50 @@ run() {
     "$(zeroshot --version 2>/dev/null | grep -oE '[0-9.]+' | head -1)" \
     "$(pi --version 2>/dev/null | grep -oE '[0-9.]+' | head -1)" \
     "$(devenv --version 2>/dev/null | grep -oE '[0-9.]+' | head -1 || echo n/a)")"
-  jq -n \
-    --arg repo "$full_repo" --arg issueUrl "$issue_url_frozen" --argjson issue "$number" \
-    --arg title "$issue_title" --argjson attempt "$attempt" --arg baseSha "$base_sha" \
-    --arg baseBranch "$base" --arg branch "$branch" --arg workspace "$workspace" \
-    --arg key "$sub_key" --arg created "$created_at" --arg deadlineMin "$DEADLINE_MINUTES" \
-    --arg factoryRev "$factory_rev" --arg tools "$tools_pin" --arg home "$FACTORY_HOME" \
-    --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
-    --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" --arg reffort "$REVIEW_EFFORT" \
-    --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" \
-    '{repository:$repo, issue:{number:$issue, url:$issueUrl, title:$title},
-      attempt:$attempt, baseSha:$baseSha, baseBranch:$baseBranch, featureBranch:$branch,
-      workspace:$workspace, submissionKey:$key, createdAt:$created,
-      stopDeadlineMinutesFromSubmit:($deadlineMin|tonumber),
-      factoryInputRev:$factoryRev, toolVersions:$tools, factoryHome:$home,
-      runtime:{provider:$provider, model:$model, effort:$effort,
-               review:{provider:$rprov, model:$rmodel, effort:$reffort},
-               size:(if $omit_size then null else $size end)}}' \
-    >"$job/meta.json"
+  if [ -z "$rework" ]; then
+    jq -n \
+      --arg repo "$full_repo" --arg issueUrl "$issue_url_frozen" --argjson issue "$number" \
+      --arg title "$issue_title" --argjson attempt "$attempt" --arg baseSha "$base_sha" \
+      --arg baseBranch "$base" --arg branch "$branch" --arg workspace "$workspace" \
+      --arg key "$sub_key" --arg created "$created_at" --arg deadlineMin "$DEADLINE_MINUTES" \
+      --arg factoryRev "$factory_rev" --arg tools "$tools_pin" --arg home "$FACTORY_HOME" \
+      --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
+      --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" --arg reffort "$REVIEW_EFFORT" \
+      --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" \
+      '{repository:$repo, issue:{number:$issue, url:$issueUrl, title:$title},
+        attempt:$attempt, baseSha:$baseSha, baseBranch:$baseBranch, featureBranch:$branch,
+        workspace:$workspace, submissionKey:$key, createdAt:$created,
+        stopDeadlineMinutesFromSubmit:($deadlineMin|tonumber),
+        factoryInputRev:$factoryRev, toolVersions:$tools, factoryHome:$home,
+        runtime:{provider:$provider, model:$model, effort:$effort,
+                 review:{provider:$rprov, model:$rmodel, effort:$reffort},
+                 size:(if $omit_size then null else $size end)}}' \
+      >"$job/meta.json"
+  else
+    # Update the submission record in place — the runs ledger already holds
+    # the prior meta verbatim. rework.frozenAt is this round's input-freeze
+    # time; the observe contract measures the run deadline from it, and the
+    # re-rendered runtime/lane fields reflect this round's configuration.
+    jq --argjson round "$round" --arg frozen "$created_at" \
+      --argjson pr "$pr_num" --arg url "$pr_url" --arg key "$sub_key" \
+      --arg ws "$workspace" --arg factoryRev "$factory_rev" --arg tools "$tools_pin" \
+      --arg deadlineMin "$DEADLINE_MINUTES" \
+      --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
+      --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" --arg reffort "$REVIEW_EFFORT" \
+      --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" '
+      .rework = {round:$round, frozenAt:$frozen, prNumber:$pr, prUrl:$url,
+                 submissionKey:$key}
+      | .workspace = $ws
+      | .factoryInputRev = $factoryRev | .toolVersions = $tools
+      | .stopDeadlineMinutesFromSubmit = ($deadlineMin|tonumber)
+      | .runtime = {provider:$provider, model:$model, effort:$effort,
+                    review:{provider:$rprov, model:$rmodel, effort:$reffort},
+                    size:(if $omit_size then null else $size end)}' \
+      "$job/meta.json" >"$job/meta.json.tmp" \
+      && mv "$job/meta.json.tmp" "$job/meta.json" \
+      || { receipt_state "$job" failed "meta update failed"
+           rm -f "$ACTIVE_MARKER"; fail "run --rework: could not update meta.json"; }
+  fi
   # Freeze the delivery PR head while everything needed is at hand (>=16:
   # the checked-out branch; <=15 needs the run id — re-recorded post-submit).
   record_delivery_head "$job"
@@ -1011,12 +1196,17 @@ run() {
   # --hostname <remote host>`; expose the credential through the env var gh
   # reads for this host class so validation and delivery resolve it. GH_HOST
   # mode also declares the non-github.com forge instance via --source-base-url.
+  # PR-feedback mode is `consider` on every run: within a run, authorized
+  # review feedback routes through the repair loop and trusted delivery
+  # posts/resolves threads; post-handoff feedback is what rework runs exist
+  # for, and this is the machinery that replies and resolves inside them.
   local title="Implement $full_repo issue $number"
+  [ -n "$rework" ] && title="Rework $full_repo issue $number — PR #$pr_num review round $round"
   local zs_args=(
     run --title "$title"
-    --template software-change --pr --no-pr-feedback
+    --template software-change --pr
     --cwd "$workspace"
-    --input "$job/input.json"
+    --input "$input_file"
     --runtime-config "$job/runtime.json"
     --submission-key "$sub_key"
     --source-provider source.github
@@ -1087,6 +1277,9 @@ PASS submitted
     devenv --profile factory shell zeroshot logs ${run_id:-RUN_ID}
     devenv --profile factory shell factory status $job
 EOF
+  if [ -n "$rework" ]; then
+    printf '  rework round:   %s (PR #%s — %s)\n' "$round" "$pr_num" "$pr_url"
+  fi
 }
 
 # -------------------------------------------- status / stop / done ---------
@@ -1113,6 +1306,13 @@ All commands run inside the factory profile:
                                         [--no-prepare]
                                         (run inside any factory-profile shell)
   factory run https://github.com/OWNER/REPO/issues/N --attempt M
+  factory rework JOB_DIR              a second run on an existing job —
+                                      same checkout, branch and PR — that
+                                      addresses review feedback posted after
+                                      the first run handed off. Fetches and
+                                      freezes PR reviews + comments into
+                                      input-rN.json, then submits with the
+                                      pull-request feedback loop enabled
   factory status [JOB_DIR]            human-readable reconcile + report
                                       (--json emits the machine contract)
   factory observe JOB_DIR             machine contract: factory.job/v1 JSON
@@ -1161,10 +1361,11 @@ main() {
     doctor) doctor "$@" ;;
     stage) stage "$@" ;;
     run) run "$@" ;;
+    rework) run --rework "$@" ;;
     status | observe | stop | done) fjob "$cmd" "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|stage|run|status|observe|stop|done)" ;;
+    *) fail "unknown command $cmd (expected doctor|stage|run|rework|status|observe|stop|done)" ;;
   esac
 }
 

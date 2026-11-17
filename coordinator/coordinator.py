@@ -84,6 +84,7 @@ class State(StrEnum):
     VERIFIED = "verified"          # graph terminal-success, PR not yet confirmed
     PUBLISHING = "publishing"      # PR discovered, state not yet read
     AWAITING_REVIEW = "awaiting-review"
+    REWORKING = "reworking"        # rework submitted; new run id not yet bound
     MERGED = "merged"
     CLOSED = "closed"              # PR closed without merge — distinct from merged
     FAILED = "failed"
@@ -127,6 +128,14 @@ CREATE TABLE IF NOT EXISTS jobs (
   token_pushed_at   TEXT,                    -- last worker secrets-file push
   stop_requested_at TEXT,                    -- last `factory stop` issue (STOPPING)
   retry_count       INTEGER NOT NULL DEFAULT 0,
+  feedback_cursor   TEXT,                    -- JSON {reviews,pull,issue}: id
+                                             -- watermark of feedback already
+                                             -- acted on (committed at bind)
+  rework_pending_cursor TEXT,                -- cursor of the in-flight rework
+                                             -- batch (committed when its run
+                                             -- binds, else re-detected)
+  rework_count      INTEGER NOT NULL DEFAULT 0,
+  rework_started_at TEXT,                    -- last `factory rework` dispatch
   successor_of      INTEGER,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
@@ -180,6 +189,12 @@ class Config:
                                            # STOPPING job after this long
     ssh_timeout: int = 300
     api_timeout: int = 60
+    pr_feedback: bool = True               # PR feedback -> rework dispatch;
+                                           # 0/false kills the whole loop
+    max_rework: int = 3                    # rework rounds per job, then
+                                           # needs-decision (lease held)
+    rework_submit_seconds: int = 600       # REWORKING with no new run id after
+                                           # this long -> needs-decision
 
     @staticmethod
     def _load_env_file() -> None:
@@ -237,6 +252,11 @@ class Config:
                 env.get("FACTORY_CONTROL_TOKEN_REFRESH_SECONDS", "2400")),
             stop_retry_seconds=int(
                 env.get("FACTORY_CONTROL_STOP_RETRY_SECONDS", "300")),
+            pr_feedback=env.get("FACTORY_CONTROL_PR_FEEDBACK", "1")
+            not in ("0", "false", "no"),
+            max_rework=int(env.get("FACTORY_CONTROL_MAX_REWORK", "3")),
+            rework_submit_seconds=int(
+                env.get("FACTORY_CONTROL_REWORK_SUBMIT_SECONDS", "600")),
         )
 
 
@@ -264,6 +284,11 @@ class Job:
     deadline_at: str | None = None
     token_pushed_at: str | None = None
     stop_requested_at: str | None = None
+    feedback_cursor: str | None = None
+    rework_pending_cursor: str | None = None
+    rework_started_at: str | None = None
+    rework_count: int = 0
+    retry_count: int = 0
     created_at: str = ""
     updated_at: str = ""
 
@@ -281,6 +306,11 @@ class Job:
             fail_reason=r["fail_reason"], deadline_at=r["deadline_at"],
             token_pushed_at=r["token_pushed_at"],
             stop_requested_at=r["stop_requested_at"],
+            feedback_cursor=r["feedback_cursor"],
+            rework_pending_cursor=r["rework_pending_cursor"],
+            rework_started_at=r["rework_started_at"],
+            rework_count=r["rework_count"] or 0,
+            retry_count=r["retry_count"] or 0,
             created_at=r["created_at"], updated_at=r["updated_at"],
         )
 
@@ -299,12 +329,17 @@ class Database:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        for col in ("token_pushed_at", "stop_requested_at",
-                    "delivery_head"):  # pre-existing DBs
+        for col, typ in (("token_pushed_at", "TEXT"),
+                         ("stop_requested_at", "TEXT"),
+                         ("delivery_head", "TEXT"),
+                         ("feedback_cursor", "TEXT"),
+                         ("rework_pending_cursor", "TEXT"),
+                         ("rework_started_at", "TEXT"),
+                         ("rework_count", "INTEGER NOT NULL DEFAULT 0")):
             cols = {r["name"] for r in
                     self.conn.execute("PRAGMA table_info(jobs)")}
             if col not in cols:
-                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
+                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
                 self.conn.commit()
 
     def get(self, job_id: int) -> Job:
@@ -621,6 +656,7 @@ class Coordinator:
         self.refresh_worker_tokens()
         self.enforce_deadlines()
         self.reconcile()
+        self.advance_reworks()
         self.review_prs()
         self.flush_outbox()
 
@@ -978,6 +1014,8 @@ class Coordinator:
                 self.queue_comment(
                     job.id,
                     f"factory: awaiting review — {job.pr_url}")
+            else:
+                self._maybe_rework(job)
             self._lease(job)
             return
         if state not in ("MERGED", "CLOSED"):
@@ -999,6 +1037,190 @@ class Coordinator:
             job.id, f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}")
         self._release_lease(job)
         self.log(f"job {job.submission_key}: PR {state}, swept")
+
+    # -------------------------------------------------------------- rework --
+    # The `--pr` run hands off at technical readiness, so essentially all
+    # human review lands AFTER the run. The coordinator owns detection and
+    # dispatch; inside the rework run, zeroshot delivery's `consider` loop
+    # owns responding and thread resolution. Trigger = NEW authorized
+    # activity: repo writers, never bots (the App's own replies must not
+    # re-trigger us), never bare approvals (that is the merge signal).
+    _FEEDBACK_OK_ASSOC = ("OWNER", "MEMBER", "COLLABORATOR")
+
+    def _feedback_streams(self, job: Job) -> tuple[list, list, list]:
+        """reviews, inline review comments, issue-level PR comments — the
+        three places human feedback on a PR lives. 100/page: a factory PR
+        exceeding one page of feedback is already beyond automatic rework."""
+        out = []
+        for endpoint in (
+                f"repos/{job.repo}/pulls/{job.pr_number}/reviews",
+                f"repos/{job.repo}/pulls/{job.pr_number}/comments",
+                f"repos/{job.repo}/issues/{job.pr_number}/comments"):
+            try:
+                payload = json.loads(self.runner.gh(
+                    "api", endpoint, "-f", "per_page=100"))
+            except json.JSONDecodeError as e:
+                raise TransientError(
+                    f"feedback fetch unparsable ({endpoint}): {e}") from e
+            if not isinstance(payload, list):
+                raise TransientError(
+                    f"feedback fetch returned non-list ({endpoint})")
+            out.append(payload)
+        return out[0], out[1], out[2]
+
+    @staticmethod
+    def _authorized(item: dict) -> bool:
+        u = item.get("user") or {}
+        if (u.get("type") == "Bot") or str(u.get("login") or "").endswith("[bot]"):
+            return False
+        return (item.get("author_association") or "") in \
+            Coordinator._FEEDBACK_OK_ASSOC
+
+    def _new_feedback(self, job: Job) -> tuple[str, int]:
+        """(cursor_json, actionable_count): authorized non-bot items above
+        the committed watermark. The first sighting baselines — everything
+        already on the PR when AWAITING_REVIEW was entered belongs to the
+        run that delivered it (its own in-window loop), not to us."""
+        reviews, inline, convo = self._feedback_streams(job)
+        cur = json.loads(job.feedback_cursor) if job.feedback_cursor else {}
+        first = job.feedback_cursor is None
+        n_reviews = sum(
+            1 for r in reviews
+            if (r.get("id") or 0) > cur.get("reviews", 0)
+            and r.get("submitted_at")   # submitted review, not a draft
+            and r.get("state") in ("CHANGES_REQUESTED", "COMMENTED")
+            and self._authorized(r))
+        n_inline = sum(
+            1 for c in inline
+            if (c.get("id") or 0) > cur.get("pull", 0)
+            and self._authorized(c))
+        n_convo = sum(
+            1 for c in convo
+            if (c.get("id") or 0) > cur.get("issue", 0)
+            and self._authorized(c))
+        new_cur = json.dumps({
+            "reviews": max(
+                [cur.get("reviews", 0)] + [r.get("id") or 0 for r in reviews]),
+            "pull": max(
+                [cur.get("pull", 0)] + [c.get("id") or 0 for c in inline]),
+            "issue": max(
+                [cur.get("issue", 0)] + [c.get("id") or 0 for c in convo]),
+        })
+        return new_cur, 0 if first else n_reviews + n_inline + n_convo
+
+    def _maybe_rework(self, job: Job) -> None:
+        if not self.cfg.pr_feedback or not job.job_dir:
+            return
+        cursor, items = self._new_feedback(job)
+        if not items:
+            if cursor != job.feedback_cursor:
+                self.db.update(job, feedback_cursor=cursor)
+            return
+        if job.rework_count >= self.cfg.max_rework:
+            self.db.transition(
+                job, State.NEEDS_DECISION,
+                fail_reason=f"authorized PR feedback but the {self.cfg.max_rework}-rework bound is reached — a human must resolve the review")
+            self.queue_comment(
+                job.id,
+                f"factory: needs-decision — new authorized feedback on {job.pr_url} but all {self.cfg.max_rework} rework rounds are used; a human must resolve the review.")
+            self.log(f"job {job.submission_key}: rework bound reached — needs-decision")
+            return
+        self._dispatch_rework(job, cursor, items)
+
+    def _dispatch_rework(self, job: Job, cursor: str, items: int) -> None:
+        # Persist the in-flight batch cursor BEFORE the remote call: a crash
+        # between worker submit and this transition must not lose which batch
+        # went out. It commits to feedback_cursor only when the new run id
+        # is observed binding (advance_reworks / the refusal probe below).
+        self.db.update(job, rework_pending_cursor=cursor,
+                       rework_started_at=iso(utcnow()))
+        try:
+            if self.cfg.app_id:  # the PR may have sat for days — fresh token
+                self.runner.install_token(self.runner.mint())
+            self.runner.factory(
+                self.cfg.driver_dir, "rework", job.job_dir or "",
+                timeout=self.cfg.ssh_timeout)
+        except TransientError:
+            raise   # outcome unknown — next tick re-detects the same batch
+        except FactoryError as e:
+            # The verb refused. Two cases: a run already owns the job
+            # (dispatch raced a prior submit — the refusal IS the dedup), or
+            # a real guard tripped (dirty checkout, no open PR, divergence).
+            # A NEW run id in the receipt tells them apart.
+            obs = self._observe(job)
+            if obs.get("runId") and obs["runId"] != job.run_id:
+                self._bind_rework(job, obs)
+                return
+            n = job.retry_count + 1
+            self.db.update(job, retry_count=n)
+            if n >= 5:
+                self.db.transition(
+                    job, State.NEEDS_DECISION,
+                    fail_reason=f"rework refused {n} times — last: {e}")
+                self.queue_comment(
+                    job.id,
+                    f"factory: needs-decision — rework on {job.pr_url} keeps "
+                    f"being refused ({e}); manual inspection needed on the "
+                    "worker.")
+                self.log(f"job {job.submission_key}: rework refused {n} times — needs-decision")
+            else:
+                self.log(f"job {job.submission_key}: rework deferred ({e})")
+            return
+        self.db.transition(job, State.REWORKING)
+        self.queue_comment(
+            job.id,
+            f"factory: authorized review feedback on {job.pr_url} — rework "
+            f"round {job.rework_count + 1} submitted ({items} item(s))")
+        self.log(f"job {job.submission_key}: rework round {job.rework_count + 1} dispatched ({items} item(s))")
+
+    def _bind_rework(self, job: Job, obs: dict[str, Any]) -> None:
+        """A NEW run id in the receipt = the rework round is live: commit the
+        pending cursor, charge the round, and hand the job back to the normal
+        running reconcile ladder (VERIFIED -> PUBLISHING -> AWAITING_REVIEW)."""
+        new_rid = obs["runId"]
+        deadline = (obs.get("deadline")
+                    or iso(utcnow() + timedelta(minutes=self.cfg.deadline_minutes)))
+        self.db.transition(
+            job, State.RUNNING, run_id=new_rid, deadline_at=deadline,
+            feedback_cursor=job.rework_pending_cursor or job.feedback_cursor,
+            rework_pending_cursor=None,
+            rework_count=job.rework_count + 1,
+            retry_count=0)
+        self._persist_obs(job, obs)
+        self.queue_comment(
+            job.id,
+            f"factory: rework round {job.rework_count} — run `{new_rid}` · "
+            f"deadline {deadline[:16]}Z")
+        self._lease(job)
+        self.log(f"job {job.submission_key}: rework round {job.rework_count} running ({new_rid})")
+
+    def advance_reworks(self) -> None:
+        """REWORKING = a rework submit was issued; the run binds when a NEW
+        run id lands in the receipt. Comparing against jobs.run_id is the
+        stale-receipt guard — the previous run's terminal receipt must never
+        read as this round's submission."""
+        for job in self.db.jobs_in(State.REWORKING):
+            try:
+                obs = self._observe(job)
+            except TransientError as e:
+                self.log(f"job {job.submission_key}: rework observe deferred ({e})")
+                continue
+            if obs.get("runId") and obs["runId"] != job.run_id:
+                self._bind_rework(job, obs)
+                continue
+            started = parse_iso(job.rework_started_at)
+            if started and utcnow() - started > timedelta(
+                    seconds=self.cfg.rework_submit_seconds):
+                self.db.transition(
+                    job, State.NEEDS_DECISION,
+                    fail_reason=f"rework submitted but no new run bound after {self.cfg.rework_submit_seconds}s — inspect the job on the worker")
+                self.queue_comment(
+                    job.id,
+                    f"factory: needs-decision — rework on {job.pr_url} never "
+                    "bound a run id; manual inspection needed on the worker.")
+                self.log(f"job {job.submission_key}: rework bind timeout — needs-decision")
+            else:
+                self._lease(job)
 
     # -------------------------------------------------------------- outbox --
     def queue_comment(self, job_id: int, body: str) -> None:

@@ -38,17 +38,17 @@ factory-config/
 - Mutable roots stay disjoint and outside `/nix/store` and the source input:
   checkouts under `~/factory-work/`, job receipts under
   `~/.local/state/factory/`, Zeroshot state under `~/.local/state/zeroshot/`.
-- Native delivery is the only PR publisher: `--template software-change --pr
-  --no-pr-feedback` under a GitHub App identity. The person reviews and merges;
-  no auto-merge, no personal-identity fallback, one active job per machine.
-  `--no-pr-feedback` is deliberate: zeroshot's PR-feedback machinery only
-  inspects review conversations *during the delivery readiness window* (the
-  run still ends at "technically ready"), so it serves fast in-window bots,
-  not human review — ours arrives hours later as a new attempt. The trade we
-  accept: a rediscovered PR with pre-existing or unauthorized threads reports
-  ready without processing them — covered by the fresh-branch-per-attempt
-  convention (a new PR inherits no threads). `ci_failed`/`conflict` repair
-  loops are unaffected by the flag.
+- Native delivery is the only PR publisher: `--template software-change --pr`
+  under a GitHub App identity, with PR feedback mode `consider` on every run.
+  The person reviews and merges; no auto-merge, no personal-identity
+  fallback, one active job per machine. Review feedback splits at the run
+  boundary: inside a run, zeroshot delivery's `consider` loop routes
+  authorized findings through worker+reviewers and posts/resolves threads
+  itself; after handoff (essentially all human review — `--pr` ends the run
+  at technical readiness), the coordinator detects new authorized feedback
+  and dispatches `factory rework` — a fresh run on the same job, checkout,
+  branch and PR, never a new attempt. `ci_failed`/`conflict` repair loops
+  are the same machinery in both cases.
 - Installation tokens are minted manually on a trusted machine
   (`docs/credentials.md`), file-fed to git transport and the delivery
   connection, and planned around a recorded stop deadline (≤45 min).

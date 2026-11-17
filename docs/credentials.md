@@ -31,8 +31,9 @@ Settings → Developer settings → GitHub Apps → New GitHub App:
   - **Workflows: Read & write** (only needed if a run ever pushes a diff
     touching `.github/workflows/` — grant defensively)
   - Metadata: Read (mandatory, automatic)
-  - Not needed: Members/collaborators (that path only runs with PR feedback,
-    which `--no-pr-feedback` skips), Environments, Secrets, Packages.
+  - Not needed: Members/collaborators, Environments, Secrets, Packages.
+    The feedback authorization check queries
+    `collaborators/<user>/permission`, which Metadata read already covers.
 - "Only on this account", create, then **Install App** on the one allowlisted
   repository only.
 
@@ -178,7 +179,7 @@ Zeroshot's delivery makes beyond plain repo REST:
 - `gh api meta` — Zeroshot treats any non-cloud host as GitHub Enterprise
   Server and requires `installed_version >= 3.22.2`. The shim returns that
   statically; the instance fronts github.com, which always satisfies it.
-- `gh api graphql` — `--pr --no-pr-feedback` delivery issues exactly one
+- `gh api graphql` — `--pr` delivery issues exactly one
   GraphQL call, the merge-queue probe before push. The shim retries through
   the proxy, falls back to `api.github.com` with the App token in
   `$FACTORY_STATE_DIR/secrets/github-token` when present (which covers every

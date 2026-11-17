@@ -143,6 +143,9 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
 | `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
 | `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
+| `FACTORY_CONTROL_PR_FEEDBACK`       | `1` — `0`/`false` disables the feedback → rework loop entirely    |
+| `FACTORY_CONTROL_MAX_REWORK`        | `3` — rework rounds per job, then `needs-decision` (lease held)   |
+| `FACTORY_CONTROL_REWORK_SUBMIT_SECONDS` | `600` — `reworking` with no new run id after this long → `needs-decision` |
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
 | `FACTORY_CONTROL_{GH,SSH,DEVENV,MINT}_BIN` | `gh` / `ssh` / `~/.nix-profile/bin/devenv` / `contrib/mint-app-token.sh` |
 
@@ -192,15 +195,45 @@ Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 ## Job states
 
 `queued → claimed → preparing → running → verified → publishing →
-awaiting-review → merged`. Side states: `stopping` (stop requested,
-confirmation pending — lease held), `closed` (PR closed without merge),
-`failed`, `cancelled`, and `needs-decision` (intake only — one comment,
-never retried).
+awaiting-review → merged`. Side states: `reworking` (rework submitted,
+new run id not yet bound), `stopping` (stop requested, confirmation
+pending — lease held), `closed` (PR closed without merge), `failed`,
+`cancelled`, and `needs-decision` (one comment, never retried).
 
-Awaiting-review is terminal for the coordinator: it watches the PR
-(`MERGED`/`CLOSED` → `factory done`; `OPEN` → holds forever). Human
-review feedback never re-enters a finished run — it becomes input to a
-new `--attempt N`, which stages a fresh branch and PR.
+Awaiting-review watches the PR *and* its feedback: `MERGED`/`CLOSED` →
+`factory done`; `OPEN` with new authorized review activity →
+`factory rework` (below); `OPEN` otherwise → holds. `reworking` returns
+to `running` the moment a new run id binds in the receipt, and the job
+re-climbs the normal ladder back to `awaiting-review`.
+
+## Review feedback → rework
+
+`--pr` ends the run at technical readiness, so human review essentially
+always lands after handoff. Each tick, an `awaiting-review` job fetches
+the PR's reviews, inline review comments, and issue comments
+(100/page each), and counts items newer than the committed cursor that
+are **authorized** (`author_association` ∈ OWNER/MEMBER/COLLABORATOR,
+excluding bots — the App's own replies must not self-trigger) and
+**actionable** (bare APPROVED reviews don't count — approval is the
+human's merge signal, not work). The first sighting baselines silently:
+everything already on the PR belongs to the run that delivered it.
+
+Authorized new items dispatch `factory rework JOB_DIR` on the worker —
+a fresh run on the same checkout, branch, and PR (delivery rediscovers
+the open PR; nothing new is created). The worker verb refuses when the
+prior receipt isn't provably terminal, the checkout is dirty or
+diverged from `origin/<branch>`, or no single open PR exists on the
+delivery branch. Inside the rework run, zeroshot delivery's `consider`
+loop owns dispositions, replies ("addressed in <sha>"), and thread
+resolution — the worker model is explicitly told not to touch
+conversations.
+
+Dedup is cursor-based: `feedback_cursor` commits only when the new run
+id binds (`reworking` → `running`), so a crash or lost ssh ack between
+dispatch and bind re-detects and re-dispatches the same batch — and the
+worker's live-receipt refusal resolves the race anyway (the refusal
+probe binds whatever actually landed). `MAX_REWORK` rounds per job,
+then `needs-decision` with the lease held.
 
 ## Failure & recovery semantics
 
@@ -214,6 +247,10 @@ new `--attempt N`, which stages a fresh branch and PR.
 | Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged` or `closed`. |
 | Linked PR from another attempt            | PR ownership is the `deliveryHead` the observation contract serves — `meta.deliveryHead` frozen at submit (zeroshot ≥16: the checked-out branch), else the managed `zeroshot/v2-<sha256(run_id)[:20]>` fallback (≤15). Discovery binds only that head; `factory done` verifies the same before sweeping, and refuses when no head can be named. |
 | Manually resumed run (`zeroshot resume`)  | Outside the automated path: a successor run keeps the ORIGINAL delivery head but gets a new run id. Status DOES expose lineage (`workspaceRecovery.resumedFrom`/`successorRunId`); the factory doesn't walk it yet — `done` refuses when either field is present: `resumedFrom` means the head derivation would mis-bind, `successorRunId` means a child still shares the workspace (parent-terminal proves nothing about the child). Reconcile the PR and sweep manually. |
+| Rework dispatch lost (ssh died mid-verb)  | `TransientError` → the batch cursor stays uncommitted; next tick re-detects and re-dispatches. If the first call did land a run, the retry hits the worker's live-receipt refusal — the refusal probe observes the new run id and binds it. Never two runs over one checkout. |
+| `rework` refuses (guard tripped)          | Not a failure — the refusal is the dedup/guard. Deferred and retried; 5 persistent refusals → `needs-decision` + comment. |
+| `reworking` but no run binds              | `REWORK_SUBMIT_SECONDS` with no new run id → `needs-decision` + comment; inspect the job dir on the worker. |
+| Rework round bound (`MAX_REWORK`)         | `needs-decision` + comment, lease held — a human resolves the review. |
 | meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 
