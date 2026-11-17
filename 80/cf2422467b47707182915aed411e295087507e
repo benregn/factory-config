@@ -1,0 +1,29 @@
+coordinator/test_coordinator.py
+  s_a56b48f72440e9::t_13968e9bc5babe 763-778
+  s_a56b48f72440e9::t_c588838075a63e 224-226
+tests/test_factory_job.py
+  s_a56b48f72440e9::t_9d00a41711f3bc 185-202
+  s_a56b48f72440e9::t_823ce90879fe55 211-227
+libexec/factory_job.py
+  s_a56b48f72440e9::t_ad4eb1f5d2a0e4 444
+  s_a56b48f72440e9::t_b49a78d0c476f4 510-513,516-526
+  s_a56b48f72440e9::t_ca6c84b2bd260e 142-143,145-150
+tests/fixtures/status/malformed.txt
+  s_a56b48f72440e9::t_5922e19bd15122 1-2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "80cf2422467b47707182915aed411e295087507e",
+  "prompts": {},
+  "sessions": {
+    "s_a56b48f72440e9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "innovative-memory",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
