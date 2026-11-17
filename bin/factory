@@ -33,6 +33,11 @@ PIN_PI="1.5.0"
 PI_PROVIDER="${FACTORY_PI_PROVIDER:-openai}"
 PI_MODEL="${FACTORY_PI_MODEL:-openai-codex/gpt-6-luna}"
 PI_EFFORT="${FACTORY_PI_EFFORT:-high}"
+# Review lane (acceptance + code verifiers); resolved in load_config — an unset
+# FACTORY_REVIEW_* inherits the worker lane so plans stay byte-identical.
+REVIEW_PROVIDER=""
+REVIEW_MODEL=""
+REVIEW_EFFORT=""
 RUN_SIZE="${FACTORY_RUN_SIZE:-medium}"
 DEADLINE_MINUTES="${FACTORY_DEADLINE_MINUTES:-45}"
 # The coordinator injects FACTORY_DEADLINE_MINUTES into `factory run`'s env —
@@ -61,6 +66,9 @@ load_config() {
   PI_PROVIDER="${FACTORY_PI_PROVIDER:-$PI_PROVIDER}"
   PI_MODEL="${FACTORY_PI_MODEL:-$PI_MODEL}"
   PI_EFFORT="${FACTORY_PI_EFFORT:-$PI_EFFORT}"
+  REVIEW_PROVIDER="${FACTORY_REVIEW_PROVIDER:-$PI_PROVIDER}"
+  REVIEW_MODEL="${FACTORY_REVIEW_MODEL:-$PI_MODEL}"
+  REVIEW_EFFORT="${FACTORY_REVIEW_EFFORT:-$PI_EFFORT}"
   RUN_SIZE="${FACTORY_RUN_SIZE:-$RUN_SIZE}"
   # Control-owned deadline: an explicitly injected env value (from the
   # coordinator's `factory run` env) beats any config-file entry; the config
@@ -109,6 +117,79 @@ gh_authed() {
 zs_major() {
   zeroshot --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 \
     | cut -d. -f1
+}
+
+# Provider ids the pi harness admits as a runtime lane (harness registry).
+pi_lane_ok() {
+  case "$1" in
+    openai | anthropic | openrouter | gateway | bedrock | github) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Canonical zeroshot connection key for a non-gateway provider lane.
+provider_conn_key() {
+  case "$1" in
+    opencode | opencode-go) printf 'opencode\n' ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# Env field names that feed a provider's canonical connection.
+provider_conn_fields() {
+  case "$1" in
+    openai) printf 'OPENAI_API_KEY\n' ;;
+    anthropic) printf 'ANTHROPIC_API_KEY ANTHROPIC_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN\n' ;;
+    openrouter) printf 'OPENROUTER_API_KEY\n' ;;
+    opencode | opencode-go) printf 'OPENCODE_API_KEY\n' ;;
+    github) printf 'COPILOT_GITHUB_TOKEN\n' ;;
+    bedrock) printf 'AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN\n' ;;
+    foundry) printf 'AZURE_FOUNDRY_API_KEY AZURE_FOUNDRY_RESOURCE\n' ;;
+  esac
+}
+
+# Register a provider's canonical zeroshot connection from the environment when
+# absent; warns (never fails) when nothing is reachable — a connection
+# registered later, or a native login, can still serve the run.
+sync_provider_conn() {
+  local provider="$1" conn_key fields=() f obj='{}'
+  conn_key="$(provider_conn_key "$provider")"
+  read -ra fields <<<"$(provider_conn_fields "$provider")"
+  zeroshot connection list 2>/dev/null \
+    | jq -e --arg k "$conn_key" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
+    && return 0
+  for f in ${fields[@]+"${fields[@]}"}; do
+    [ -n "${!f:-}" ] && obj="$(jq --arg f "$f" --arg v "${!f}" '. + {($f):$v}' <<<"$obj")"
+  done
+  if [ "$obj" != '{}' ] && printf '%s' "$obj" | zeroshot connection set "$conn_key" --json-stdin >/dev/null 2>&1; then
+    note "zeroshot connection '$conn_key' synced from environment"
+  else
+    warn "no credential for provider '$provider' — export ${fields[0]:-the provider key} or 'devenv --profile factory shell zeroshot connection set $conn_key'; worker may fail"
+  fi
+}
+
+# Resolve a gateway lane's endpoint triple. $1-$3 are the caller's configured
+# values (possibly empty); the unprefixed GATEWAY_* env fills gaps, then the
+# exe.dev llm-integration autodetect, then the exe-ambient placeholder key.
+# Prints base_url, key, api on three lines; base_url may stay empty.
+gw_resolve() {
+  local base="${1:-${GATEWAY_BASE_URL:-}}"
+  local key="${2:-${GATEWAY_API_KEY:-}}"
+  local api="${3:-${GATEWAY_API:-openai-responses}}"
+  if [ -z "$base" ]; then
+    local ints
+    ints="$(curl -fsS --max-time 3 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
+    printf '%s' "$ints" | grep -q '"type"[[:space:]]*:[[:space:]]*"llm"' \
+      && base="https://llm.int.exe.xyz/v1"
+  fi
+  printf '%s\n%s\n%s\n' "$base" "${key:-exe-ambient}" "$api"
+}
+
+# Register a GATEWAY_* field triple under an arbitrary connection key.
+sync_gateway_conn() {
+  jq -n --arg b "$2" --arg k "$3" --arg a "$4" \
+    '{GATEWAY_BASE_URL:$b, GATEWAY_API_KEY:$k, GATEWAY_API:$a}' \
+    | zeroshot connection set "$1" --json-stdin >/dev/null 2>&1
 }
 
 # The executor's delivery-head contract is versioned (zeroshot <=15 pushes a
@@ -367,17 +448,41 @@ doctor() {
     printf 'FAIL cannot materialize template software-change\n' >&2; problems=$((problems + 1))
   fi
 
-  note "pi lane: provider=$PI_PROVIDER model=$PI_MODEL effort=$PI_EFFORT"
+  note "worker lane: pi/$PI_PROVIDER model=$PI_MODEL effort=$PI_EFFORT"
+  pi_lane_ok "$PI_PROVIDER" \
+    || warn "FACTORY_PI_PROVIDER '$PI_PROVIDER' is not a pi lane — run refuses it"
+  if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+    note "review lane (acceptance, code): pi/$REVIEW_PROVIDER model=$REVIEW_MODEL effort=$REVIEW_EFFORT"
+    pi_lane_ok "$REVIEW_PROVIDER" \
+      || warn "FACTORY_REVIEW_PROVIDER '$REVIEW_PROVIDER' is not a pi lane — run refuses it"
+  fi
   if [ "$PI_PROVIDER" = "gateway" ]; then
     local gw_base="${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}"
     [ -n "$gw_base" ] \
       && pass "gateway endpoint configured: $gw_base" \
       || warn "provider 'gateway': no GATEWAY_BASE_URL — factory run auto-detects the exe.dev llm integration or fails"
   elif have zeroshot; then
+    local ck
+    ck="$(provider_conn_key "$PI_PROVIDER")"
     zeroshot connection list 2>/dev/null \
-      | jq -e --arg k "$PI_PROVIDER" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
-      && pass "zeroshot connection '$PI_PROVIDER' registered" \
-      || warn "no '$PI_PROVIDER' connection registered; run syncs it from env (e.g. OPENAI_API_KEY) or the worker may lack credentials"
+      | jq -e --arg k "$ck" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
+      && pass "zeroshot connection '$ck' registered" \
+      || warn "no '$ck' connection registered; run syncs it from env (e.g. $(provider_conn_fields "$PI_PROVIDER" | cut -d' ' -f1)) or the worker may lack credentials"
+  fi
+  if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+    if [ "$REVIEW_PROVIDER" = "gateway" ]; then
+      local rgw_base="${FACTORY_REVIEW_GATEWAY_BASE_URL:-${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}}"
+      [ -n "$rgw_base" ] \
+        && pass "review gateway endpoint configured: $rgw_base" \
+        || warn "review lane 'gateway': no base URL — set FACTORY_REVIEW_GATEWAY_BASE_URL or rely on the exe.dev llm integration"
+    elif have zeroshot; then
+      local rck
+      rck="$(provider_conn_key "$REVIEW_PROVIDER")"
+      zeroshot connection list 2>/dev/null \
+        | jq -e --arg k "$rck" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
+        && pass "zeroshot connection '$rck' registered (review lane)" \
+        || warn "no '$rck' connection registered; run syncs the review lane from env or the reviewers may lack credentials"
+    fi
   fi
 
   if [ "$smoke" -eq 1 ]; then
@@ -394,6 +499,22 @@ doctor() {
     else
       printf 'FAIL headless pi request failed; check model auth/endpoint for %s/%s\n' "$PI_PROVIDER" "$PI_MODEL" >&2
       problems=$((problems + 1))
+    fi
+    if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+      if [ "$REVIEW_PROVIDER" = "gateway" ]; then
+        local rgw_base="${FACTORY_REVIEW_GATEWAY_BASE_URL:-${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-https://llm.int.exe.xyz/v1}}}"
+        if curl -fsS --max-time 15 "$rgw_base/models" >/dev/null 2>&1; then
+          pass "review gateway $rgw_base/models reachable"
+        else
+          printf 'FAIL review gateway %s/models unreachable; check FACTORY_REVIEW_GATEWAY_BASE_URL\n' "$rgw_base" >&2
+          problems=$((problems + 1))
+        fi
+      elif have pi && timeout 60 pi --mode json -p "Reply with the single word OK." --model "$REVIEW_MODEL" --provider "$REVIEW_PROVIDER" >/dev/null 2>&1; then
+        pass "headless pi request completed (review lane)"
+      else
+        printf 'FAIL headless pi request failed; check model auth/endpoint for review lane %s/%s\n' "$REVIEW_PROVIDER" "$REVIEW_MODEL" >&2
+        problems=$((problems + 1))
+      fi
     fi
   fi
 
@@ -559,6 +680,29 @@ run() {
   [ -n "${ALLOWED_REPO:-}" ] || fail "run: FACTORY_ALLOWED_REPO unset; refusing unmatched issue"
   [ "$full_repo" = "$ALLOWED_REPO" ] || fail "run: $full_repo is not the allowlisted $ALLOWED_REPO"
 
+  # Model lanes, validated before any spend. The review lane (acceptance +
+  # code) defaults to the worker lane; a different provider is the cross-
+  # vendor-review configuration and needs its own model id — the worker's
+  # identifier would go to the wrong provider and fail mid-run.
+  pi_lane_ok "$PI_PROVIDER" \
+    || fail "run: FACTORY_PI_PROVIDER '$PI_PROVIDER' is not a pi lane (pi supports: openai, anthropic, openrouter, gateway, bedrock, github)"
+  local review_lane=false review_gw=false
+  if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+    pi_lane_ok "$REVIEW_PROVIDER" \
+      || fail "run: FACTORY_REVIEW_PROVIDER '$REVIEW_PROVIDER' is not a pi lane (pi supports: openai, anthropic, openrouter, gateway, bedrock, github)"
+    [ -n "${FACTORY_REVIEW_MODEL:-}" ] \
+      || fail "run: FACTORY_REVIEW_MODEL is required when FACTORY_REVIEW_PROVIDER differs — '$PI_MODEL' is a $PI_PROVIDER model id"
+    review_lane=true
+  fi
+  # A gateway review lane registers under its own 'review-gateway' connection
+  # so reviewer endpoint/protocol can differ from the worker's. Declared only
+  # when it differs from derived access: a distinct provider, or explicit
+  # FACTORY_REVIEW_GATEWAY_* overrides on an otherwise shared gateway lane.
+  if [ "$REVIEW_PROVIDER" = "gateway" ] && { [ "$review_lane" = true ] \
+      || [ -n "${FACTORY_REVIEW_GATEWAY_BASE_URL:-}${FACTORY_REVIEW_GATEWAY_API_KEY:-}${FACTORY_REVIEW_GATEWAY_API:-}" ]; }; then
+    review_gw=true
+  fi
+
   # 2. Workspace must be the prepared job checkout.
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "run: not inside a git work tree"
   local workspace remote_repo
@@ -716,19 +860,32 @@ run() {
       && warn "FACTORY_RUN_SIZE ignored on zeroshot >=12 — sizes are target-owned; local runs take the host default"
   fi
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
-    --arg effort "$PI_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
+    --arg effort "$PI_EFFORT" --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" \
+    --arg reffort "$REVIEW_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
     --argjson checkpoints "$checkpoints_json" \
     --argjson strip_github_conn "$delivery_conns_json" \
-    --argjson omit_size "$omit_size" '
+    --argjson omit_size "$omit_size" \
+    --argjson review_lane "$review_lane" --argjson review_gw "$review_gw" '
       walk(if type == "string" then
         gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
         gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
+        gsub("__REVIEW_MODEL__"; $rmodel) | gsub("__REVIEW_EFFORT__"; $reffort) |
         gsub("__SIZE__"; $size)
       else . end)
       | .workspaceCheckpoints = $checkpoints
       | if $omit_size then del(.size) else . end
       | if $conns != {} then .nodes |= with_entries(
           if .value.kind == "agent" then .value.connections = $conns else . end)
+        else . end
+      | if $review_lane then
+          .nodes.acceptance.lane = {harness:"pi", provider:$rprov}
+          | .nodes.code.lane = {harness:"pi", provider:$rprov}
+        else . end
+      | if $review_gw then
+          .nodes.acceptance.connections =
+            {"review-gateway":["GATEWAY_BASE_URL","GATEWAY_API_KEY","GATEWAY_API"]}
+          | .nodes.code.connections =
+            {"review-gateway":["GATEWAY_BASE_URL","GATEWAY_API_KEY","GATEWAY_API"]}
         else . end
       | if $strip_github_conn then del(.nodes.deliver.connections) else . end
     ' "$RUNTIME_TEMPLATE" >"$job/runtime.json" \
@@ -749,6 +906,7 @@ run() {
     --arg key "$sub_key" --arg created "$created_at" --arg deadlineMin "$DEADLINE_MINUTES" \
     --arg factoryRev "$factory_rev" --arg tools "$tools_pin" --arg home "$FACTORY_HOME" \
     --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
+    --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" --arg reffort "$REVIEW_EFFORT" \
     --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" \
     '{repository:$repo, issue:{number:$issue, url:$issueUrl, title:$title},
       attempt:$attempt, baseSha:$baseSha, baseBranch:$baseBranch, featureBranch:$branch,
@@ -756,6 +914,7 @@ run() {
       stopDeadlineMinutesFromSubmit:($deadlineMin|tonumber),
       factoryInputRev:$factoryRev, toolVersions:$tools, factoryHome:$home,
       runtime:{provider:$provider, model:$model, effort:$effort,
+               review:{provider:$rprov, model:$rmodel, effort:$reffort},
                size:(if $omit_size then null else $size end)}}' \
     >"$job/meta.json"
   # Freeze the delivery PR head while everything needed is at hand (>=16:
@@ -769,33 +928,27 @@ run() {
       || warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
   fi
 
-  # 5b. Sync the model-provider connection. Zeroshot runs pi under a private
-  # agent dir, so the lane's credentials must come from a registered zeroshot
+  # 5b. Sync the model-provider connections. Zeroshot runs pi under a private
+  # agent dir, so each lane's credentials must come from a registered zeroshot
   # connection — the operator's own pi auth.json is invisible to workers.
   # `gateway` targets a compatible endpoint (e.g. exe.dev's llm.int.exe.xyz);
-  # other providers map to their canonical connection key + env var(s).
+  # other providers map to their canonical connection key + env var(s). A
+  # review-lane gateway registers under 'review-gateway' (declared on the
+  # reviewer nodes) so its endpoint/protocol can differ from the worker's.
   case "$PI_PROVIDER" in
     gateway)
-      local gw_base="${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}"
-      local gw_key="${FACTORY_GATEWAY_API_KEY:-${GATEWAY_API_KEY:-}}"
-      local gw_api="${FACTORY_GATEWAY_API:-${GATEWAY_API:-openai-responses}}"
-      if [ -z "$gw_base" ]; then
-        local ints
-        ints="$(curl -fsS --max-time 3 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
-        if printf '%s' "$ints" | grep -q '"type"[[:space:]]*:[[:space:]]*"llm"'; then
-          gw_base="https://llm.int.exe.xyz/v1"
-          note "exe.dev llm integration detected -> GATEWAY_BASE_URL=$gw_base"
-        fi
-      fi
+      local gw_base gw_key gw_api
+      { read -r gw_base; read -r gw_key; read -r gw_api; } \
+        <<<"$(gw_resolve "${FACTORY_GATEWAY_BASE_URL:-}" \
+                          "${FACTORY_GATEWAY_API_KEY:-}" \
+                          "${FACTORY_GATEWAY_API:-}")"
       if [ -z "$gw_base" ]; then
         receipt_state "$job" failed "gateway provider has no base URL"
         rm -f "$ACTIVE_MARKER"
         fail "run: provider 'gateway' needs FACTORY_GATEWAY_BASE_URL (or an attached exe.dev llm integration)"
       fi
-      gw_key="${gw_key:-exe-ambient}"
-      if ! jq -n --arg b "$gw_base" --arg k "$gw_key" --arg a "$gw_api" \
-          '{GATEWAY_BASE_URL:$b, GATEWAY_API_KEY:$k, GATEWAY_API:$a}' \
-        | zeroshot connection set gateway --json-stdin >/dev/null 2>&1; then
+      note "gateway endpoint: $gw_base"
+      if ! sync_gateway_conn gateway "$gw_base" "$gw_key" "$gw_api"; then
         receipt_state "$job" failed "gateway connection set failed"
         rm -f "$ACTIVE_MARKER"
         fail "run: could not register gateway connection"
@@ -803,34 +956,30 @@ run() {
       note "zeroshot connection 'gateway' synced ($gw_base, api=$gw_api)"
       ;;
     *)
-      local conn_key="$PI_PROVIDER" fields=()
-      case "$PI_PROVIDER" in
-        openai) fields=(OPENAI_API_KEY) ;;
-        anthropic) fields=(ANTHROPIC_API_KEY ANTHROPIC_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN) ;;
-        openrouter) fields=(OPENROUTER_API_KEY) ;;
-        opencode|opencode-go) conn_key=opencode; fields=(OPENCODE_API_KEY) ;;
-        github) fields=(COPILOT_GITHUB_TOKEN) ;;
-        bedrock) fields=(AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN) ;;
-        foundry) fields=(AZURE_FOUNDRY_API_KEY AZURE_FOUNDRY_RESOURCE) ;;
-      esac
-      local have_conn=0
-      zeroshot connection list 2>/dev/null \
-        | jq -e --arg k "$conn_key" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
-        && have_conn=1
-      if [ "$have_conn" -eq 0 ]; then
-        local obj='{}' f
-        for f in ${fields[@]+"${fields[@]}"}; do
-          [ -n "${!f:-}" ] && obj="$(jq --arg f "$f" --arg v "${!f}" '. + {($f):$v}' <<<"$obj")"
-        done
-        if [ "$obj" != '{}' ] && printf '%s' "$obj" | zeroshot connection set "$conn_key" --json-stdin >/dev/null 2>&1; then
-          note "zeroshot connection '$conn_key' synced from environment"
-          have_conn=1
-        fi
-      fi
-      [ "$have_conn" -eq 1 ] \
-        || warn "no credential for provider '$PI_PROVIDER' — export ${fields[0]:-the provider key} or 'devenv --profile factory shell zeroshot connection set $conn_key'; worker may fail"
+      sync_provider_conn "$PI_PROVIDER"
       ;;
   esac
+
+  if [ "$review_gw" = true ]; then
+    local rgw_base rgw_key rgw_api
+    { read -r rgw_base; read -r rgw_key; read -r rgw_api; } \
+      <<<"$(gw_resolve "${FACTORY_REVIEW_GATEWAY_BASE_URL:-${FACTORY_GATEWAY_BASE_URL:-}}" \
+                        "${FACTORY_REVIEW_GATEWAY_API_KEY:-${FACTORY_GATEWAY_API_KEY:-}}" \
+                        "${FACTORY_REVIEW_GATEWAY_API:-${FACTORY_GATEWAY_API:-}}")"
+    if [ -z "$rgw_base" ]; then
+      receipt_state "$job" failed "review gateway provider has no base URL"
+      rm -f "$ACTIVE_MARKER"
+      fail "run: review lane 'gateway' needs FACTORY_REVIEW_GATEWAY_BASE_URL (or FACTORY_GATEWAY_BASE_URL / an attached exe.dev llm integration)"
+    fi
+    if ! sync_gateway_conn review-gateway "$rgw_base" "$rgw_key" "$rgw_api"; then
+      receipt_state "$job" failed "review-gateway connection set failed"
+      rm -f "$ACTIVE_MARKER"
+      fail "run: could not register review-gateway connection"
+    fi
+    note "zeroshot connection 'review-gateway' synced ($rgw_base, api=$rgw_api)"
+  elif [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+    sync_provider_conn "$REVIEW_PROVIDER"
+  fi
 
   # Delivery authority per mode. GH_HOST/proxy mode keeps the registered
   # `github` connection (resolved at submit into the run env — stable for the
@@ -987,7 +1136,13 @@ Environment:
                          a GHES/proxy host (e.g. github.int.exe.xyz) = ambient gh auth mode
   FACTORY_STATE_DIR      job receipts + active marker (~/.local/state/factory)
   FACTORY_WORK_ROOT      job checkouts (~/factory-work)
-  FACTORY_PI_{PROVIDER,MODEL,EFFORT}   model lane (openai, openai-codex/gpt-6-luna, high)
+  FACTORY_PI_{PROVIDER,MODEL,EFFORT}   worker model lane (openai, openai-codex/gpt-6-luna, high)
+  FACTORY_REVIEW_{PROVIDER,MODEL,EFFORT}   acceptance+code review lane; unset
+                         = worker lane. A different provider needs its own
+                         model id (cross-vendor review)
+  FACTORY_REVIEW_GATEWAY_{BASE_URL,API_KEY,API}   review 'gateway' endpoint;
+                         defaults to the worker gateway settings — registered
+                         as the 'review-gateway' connection on reviewer nodes
   FACTORY_RUN_SIZE       runtime plan size (medium) — zeroshot <=11 only;
                          ignored on >=12 (sizes are target-owned; local = host)
   FACTORY_DEADLINE_MINUTES             recorded stop deadline (45)

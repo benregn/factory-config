@@ -111,12 +111,12 @@ can take several minutes before the first agent starts. Two shortcuts:
 ## Model provider (pi lanes)
 
 Worker/acceptance/code run on pi under a **private agent dir** — the
-operator's own `~/.pi` credentials are invisible to them. The lane is selected
-by config or env (`~/.config/factory/config`):
+operator's own `~/.pi` credentials are invisible to them. The worker lane is
+selected by config or env (`~/.config/factory/config`):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `FACTORY_PI_PROVIDER` | `openai` | zeroshot provider id: `openai`, `anthropic`, `gateway`, `openrouter`, `github`, `bedrock`, `foundry`, `opencode` |
+| `FACTORY_PI_PROVIDER` | `openai` | zeroshot provider id for the worker lane: `openai`, `anthropic`, `gateway`, `openrouter`, `github`, `bedrock` |
 | `FACTORY_PI_MODEL` | `openai-codex/gpt-6-luna` | model id as the provider knows it |
 | `FACTORY_PI_EFFORT` | `high` | pi thinking level |
 
@@ -134,6 +134,36 @@ by config or env (`~/.config/factory/config`):
   synced from the matching env var (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
   `OPENROUTER_API_KEY`, `COPILOT_GITHUB_TOKEN`, …) when present, or left to a
   connection you registered yourself (`zeroshot connection set <key>`).
+
+### Review lane (cross-vendor review)
+
+The `acceptance` and `code` verifiers inherit the worker lane by default. Set
+a different provider to put reviewers outside the implementer model family's
+blind spots — zeroshot per-node lanes carry the reviewer nodes on their own
+`pi/<provider>` lane while the worker stays on `FACTORY_PI_*`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_REVIEW_PROVIDER` | `FACTORY_PI_PROVIDER` | reviewer provider id (same pi-supported set) |
+| `FACTORY_REVIEW_MODEL` | `FACTORY_PI_MODEL` | reviewer model id — **required** when the provider differs |
+| `FACTORY_REVIEW_EFFORT` | `FACTORY_PI_EFFORT` | reviewer pi thinking level |
+| `FACTORY_REVIEW_GATEWAY_{BASE_URL,API_KEY,API}` | worker's gateway settings | reviewer gateway endpoint — registered as the `review-gateway` connection declared on the reviewer nodes |
+
+Example — worker on the exe.dev gateway, reviewers on Anthropic:
+
+```sh
+FACTORY_PI_PROVIDER=gateway
+FACTORY_PI_MODEL=openai-codex/gpt-6-luna
+FACTORY_REVIEW_PROVIDER=anthropic
+FACTORY_REVIEW_MODEL=claude-sonnet-4-5
+# ANTHROPIC_API_KEY exported (or `zeroshot connection set anthropic` once)
+```
+
+Same provider with a different model needs only `FACTORY_REVIEW_MODEL` — no
+`lane` is emitted and the shared connection serves both. A review `gateway`
+lane always gets its own `review-gateway` connection so its endpoint/protocol
+can differ from the worker's. `meta.json` records the effective lanes under
+`runtime.review`.
 
 ## VM operation (exe.dev)
 

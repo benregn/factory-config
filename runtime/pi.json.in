@@ -23,8 +23,8 @@
     },
     "acceptance": {
       "kind": "agent",
-      "model": "__PI_MODEL__",
-      "effort": "__PI_EFFORT__",
+      "model": "__REVIEW_MODEL__",
+      "effort": "__REVIEW_EFFORT__",
       "sessionScope": "execution",
       "harnessConfig": {
         "args": [
@@ -41,8 +41,8 @@
     },
     "code": {
       "kind": "agent",
-      "model": "__PI_MODEL__",
-      "effort": "__PI_EFFORT__",
+      "model": "__REVIEW_MODEL__",
+      "effort": "__REVIEW_EFFORT__",
       "sessionScope": "execution",
       "harnessConfig": {
         "args": [
