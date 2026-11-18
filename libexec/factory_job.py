@@ -370,6 +370,49 @@ def get_lineage(st: Any) -> dict[str, Any]:
             "successorRunId": wr.get("successorRunId")}
 
 
+# A resume chain longer than this means something is wrong with the local
+# run table — `done` treats it as inconclusive rather than walking forever.
+LINEAGE_MAX = 32
+
+
+def _zeroshot_runs() -> dict[str, Any] | None:
+    """The local controller's run table (`zeroshot list`), keyed by run id —
+    one call carries every run's status and workspaceRecovery, which is all
+    a lineage walk needs. None when the call or its payload is unreadable."""
+    p = _run(["zeroshot", "list"])
+    data = _json_maybe(p.stdout) if p.returncode == 0 else None
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list):
+        return None
+    return {r["runId"]: r for r in runs
+            if isinstance(r, dict) and isinstance(r.get("runId"), str)}
+
+
+def _resume_chain(run_id: str, runs: dict[str, Any]) -> list[str]:
+    """Every run id in run_id's resume lineage, in `zeroshot list` order.
+    Children always record workspaceRecovery.resumedFrom, so this closure
+    reaches every descendant branch even though successorRunId holds only
+    the latest successor. Ids named by lineage but absent from the run
+    table stay in the result — callers must treat them as unaccounted."""
+    members = {run_id}
+    grew = True
+    while grew and len(members) <= LINEAGE_MAX:
+        grew = False
+        for rid, rec in runs.items():
+            lin = get_lineage(rec)
+            refs = {r for r in (lin.get("resumedFrom"),
+                                lin.get("successorRunId")) if r}
+            if rid in members:
+                if refs - members:
+                    members |= refs
+                    grew = True
+            elif lin.get("resumedFrom") in members:
+                members.add(rid)
+                grew = True
+    ordered = [rid for rid in runs if rid in members]
+    return ordered + sorted(members - set(ordered))
+
+
 # ------------------------------------------------------------- reconcile --
 
 class Ctx:
@@ -863,25 +906,68 @@ def cmd_done(args: list[str], out: Out) -> int:
     # checked anyway.
     pr_url = pr_num = pr_state = pr_head = ""
     pr_json: dict[str, Any] | None = None
+    runs: dict[str, Any] | None = None
+    chain: list[str] = []
     if not run_id and state != "submitting":
         out.note("job never submitted (no run id) — no delivered PR possible")
     else:
         if st is None and run_id:
             st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
         if st is not None:
-            # Resume lineage (workspaceRecovery.resumedFrom /
-            # successorRunId) makes this receipt unsafe to sweep either way:
-            # resumedFrom means the delivery head derives from the
-            # predecessor, not this run id; successorRunId means a child run
-            # still shares this workspace. The factory does not walk lineage
-            # — resumed jobs stay manual.
+            # Resume lineage: every run in the chain shares this checkout,
+            # so the sweep must account for all of them — the receipt only
+            # tracks the bound one. `zeroshot list` gives the whole local
+            # run table in one call; the closure over resumedFrom /
+            # successorRunId reaches every descendant branch. Runs that
+            # cannot be accounted for keep the sweep fail-closed.
             lin = get_lineage(st)
             if lin.get("resumedFrom") or lin.get("successorRunId"):
-                out.fail(
-                    f"done: run {run_id} has resume lineage "
-                    f"(resumedFrom={lin.get('resumedFrom')}, "
-                    f"successorRunId={lin.get('successorRunId')}) — resumed "
-                    "jobs are manual-only; reconcile the PR and sweep by hand")
+                runs = _zeroshot_runs()
+                if runs is None:
+                    msg = (f"done: run {run_id} has resume lineage "
+                           f"(resumedFrom={lin.get('resumedFrom')}, "
+                           f"successorRunId={lin.get('successorRunId')}) but "
+                           "`zeroshot list` is unreadable — the chain cannot "
+                           "be proven terminal; refusing to sweep")
+                    if force:
+                        out.warn(msg + " — --force proceeding anyway")
+                    else:
+                        out.fail(msg + " (retry, or --force)")
+                else:
+                    # The bound run's own links come from its (fresher)
+                    # status observation — inject it so a run absent from
+                    # `zeroshot list` still expands the chain.
+                    chain = _resume_chain(run_id, {**runs, run_id: st})
+                    live, dangling = [], []
+                    for rid in chain:
+                        if rid == run_id:
+                            continue  # gate 1 proved the bound run
+                        rec = runs.get(rid)
+                        if rec is None:
+                            dangling.append(rid)
+                        elif not run_terminal(rec):
+                            live.append(rid)
+                    if live or dangling:
+                        bits = []
+                        if live:
+                            bits.append(
+                                "non-terminal runs: " + ", ".join(live))
+                        if dangling:
+                            bits.append("lineage runs missing from "
+                                        "`zeroshot list`: "
+                                        + ", ".join(dangling))
+                        msg = (f"done: run {run_id} has resume lineage; "
+                               + "; ".join(bits)
+                               + " — sweeping could delete a workspace in "
+                                 "use or archive incomplete evidence; "
+                                 "refusing")
+                        if force:
+                            out.warn(msg + " — --force proceeding anyway")
+                        else:
+                            out.fail(msg + " (settle the chain, or --force)")
+                    elif len(chain) > 1:
+                        out.note(f"resume lineage terminal "
+                                 f"({len(chain)} runs): {', '.join(chain)}")
             pr_url = next(
                 (u for u in collect_urls(st) if _PR_URL_RE.search(u)), "")
             if pr_url:
@@ -992,8 +1078,24 @@ def cmd_done(args: list[str], out: Out) -> int:
             (job / "done").mkdir(exist_ok=True)
             (job / "done" / "pr.json").write_text(
                 json.dumps(pr_json or {}) + "\n")
+            if len(chain) > 1:
+                # Durable record of why the sweep was allowed: the whole
+                # resume chain, each run's observed terminal status, and
+                # its lineage links as `zeroshot list` reported them.
+                rr = runs or {}
+                (job / "done" / "lineage.json").write_text(json.dumps({
+                    "runId": run_id,
+                    "sweptAt": utcnow(),
+                    "chain": [{
+                        "runId": rid,
+                        "phase": extract_phase(rr.get(rid)) or None,
+                        "terminal": run_terminal(rr.get(rid)),
+                        **get_lineage(rr.get(rid) or {}),
+                    } for rid in chain],
+                }, indent=2) + "\n")
             # Logs for EVERY round the job ran — runs.jsonl holds the
-            # superseded receipts verbatim; the live receipt covers the last.
+            # superseded receipts verbatim; the live receipt covers the
+            # last; the resume chain covers rebids the ledger never saw.
             log_ids: list[str] = []
             ledger = job / "runs.jsonl"
             if ledger.exists():
@@ -1006,6 +1108,9 @@ def cmd_done(args: list[str], out: Out) -> int:
                         log_ids.append(rid)
             if run_id and run_id not in log_ids:
                 log_ids.append(run_id)
+            for rid in chain:
+                if rid not in log_ids:
+                    log_ids.append(rid)
             if log_ids:
                 (job / "done" / "zeroshot-logs.txt").write_text(
                     "\n\n".join(

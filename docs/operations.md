@@ -168,16 +168,23 @@ GC root). Zeroshot run history stays — it's the memory substrate, and
 zeroshot owns its retention. A run that never submitted has no PR to check
 and sweeps directly.
 
-**Resumed runs are manual-only.** `factory` never resumes; if you run
-`zeroshot resume` yourself, the successor gets a new run id but keeps the
-ORIGINAL delivery head (`zeroshot/v2-<sha256(original run id)[:20]>`).
-`zeroshot status` does expose lineage (`workspaceRecovery.resumedFrom` /
-`successorRunId`), but the factory doesn't walk the chain yet — `done`
-refuses when **either** field is present. `resumedFrom` means the recorded
-run is a successor and the head derivation would mis-bind; `successorRunId`
-means a child run still shares this workspace and the parent being terminal
-proves nothing about the child — sweeping could delete a live run's
-checkout. Reconcile the PR and sweep by hand instead.
+**Resumed runs sweep like normal jobs — once the whole chain is
+terminal.** `factory` never resumes; if you run `zeroshot resume`
+yourself, the successor shares the original checkout and gets a new run
+id (under zeroshot ≥16 the delivery head is still the checked-out
+branch, so PR ownership is unaffected). When the bound run's status
+shows `workspaceRecovery.resumedFrom`/`successorRunId`, `done` walks the
+entire resume chain via `zeroshot list` — children always name their
+predecessor, so every descendant branch is reached even though
+`successorRunId` records only the latest. The sweep proceeds only when
+every run in the chain is positively terminal: a live sibling would lose
+its checkout to `rm -rf`, and a lineage ref missing from the run table
+is unaccounted-for liveness — both refuse (`--force` overrides, same as
+the non-terminal gate). The archive records the verdict in
+`done/lineage.json` and pulls `zeroshot logs` for every run in the
+chain. One blind spot is accepted: a run sharing the workspace with NO
+resume linkage (a manual `zeroshot run --cwd`) isn't observable as
+kinship — don't do that on a factory VM.
 
 ## Disk tracking
 

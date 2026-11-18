@@ -283,5 +283,199 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertEqual(obs["pr"]["state"], "MERGED")
 
 
+def _run_entry(rid: str, phase: str = "finished",
+               terminal: str | None = "succeeded", **lin: str) -> dict:
+    """One `zeroshot list` record — same nesting a real run carries.
+    terminal=None models a live run (no terminalResult yet)."""
+    st = {"phase": phase}
+    if terminal:
+        st["terminalResult"] = {"status": terminal}
+    rec = {"runId": rid, "status": st, "workspaceRecovery": {}}
+    rec["workspaceRecovery"].update({k: v for k, v in lin.items() if v})
+    return rec
+
+
+class FactoryJobDoneTest(unittest.TestCase):
+    """`factory done` sweeps resumed jobs by proving the whole resume
+    chain terminal — the receipt only tracks the bound run, but every
+    run in the lineage shared the same checkout."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.state = root / "state"
+        self.work = root / "work"
+        self.zsdb = root / "zsdb"
+        for d in (self.state, self.work, self.zsdb):
+            d.mkdir(parents=True)
+        bins = root / "bin"
+        bins.mkdir()
+        write_exe(bins / "zeroshot", FAKE_ZEROSHOT)
+        write_exe(bins / "gh", FAKE_GH_DONE)
+        (self.state / "secrets").mkdir()
+        (self.state / "secrets" / "github-token").write_text("fake-token")
+        self.env = {
+            "PATH": f"{bins}:{os.environ['PATH']}",
+            "HOME": str(root / "nohome"),
+            "FACTORY_STATE_DIR": str(self.state),
+            "FACTORY_WORK_ROOT": str(self.work),
+            "ZS_DB": str(self.zsdb),
+            "FAKE_ZS_VERSION": "16.0.0",
+            # PR #42 merged, head = the job's recorded delivery head.
+            "GH_PR_STATE": "MERGED",
+            "GH_PR_HEAD": "factory/issue-5-a1",
+        }
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _job(self, name: str = "o-r-issue-5-a1") -> Path:
+        job = self.state / "jobs" / name
+        job.mkdir(parents=True)
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "terminal", "submissionKey": name,
+             "runId": "run-7", "note": "terminal: succeeded"}))
+        ws = self.work / "r-issue-5-a1"
+        ws.mkdir(parents=True)
+        (job / "meta.json").write_text(json.dumps({
+            "repository": "o/r",
+            "issue": {"number": 5,
+                      "url": "https://github.com/o/r/issues/5",
+                      "title": "t"},
+            "attempt": 1,
+            "featureBranch": "factory/issue-5-a1",
+            "deliveryHead": "factory/issue-5-a1",
+            "baseBranch": "main",
+            "baseSha": "deadbeef",
+            "workspace": str(ws),
+            "submissionKey": name,
+            "createdAt": "2024-06-01T12:00:00Z",
+            "stopDeadlineMinutesFromSubmit": 45}))
+        return job
+
+    def _done(self, job: Path, *args: str,
+              **extra_env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(IMPL), "done", str(job), *args],
+            capture_output=True, text=True,
+            env={**self.env, **extra_env})
+
+    def _list_file(self, *runs: dict) -> str:
+        f = Path(self.tmp.name) / "zs-list.json"
+        f.write_text(json.dumps({"runs": list(runs)}))
+        return str(f)
+
+    # ------------------------------------------------------------ tests --
+    def test_done_sweeps_all_terminal_lineage(self):
+        # Bound run resumed from a dead predecessor: chain [orig, run-7]
+        # all terminal -> normal sweep, and the archive records it.
+        job = self._job()
+        ws = self.work / "r-issue-5-a1"
+        p = self._done(
+            job,
+            ZS_STATUS_FILE=str(fixture("resumed-from.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("orig-run-1", successorRunId="run-7"),
+                _run_entry("run-7", resumedFrom="orig-run-1")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("resume lineage terminal", p.stdout + p.stderr)
+        self.assertFalse(job.exists())
+        self.assertFalse(ws.exists())
+        archives = list((self.state / "archive").glob("*.tgz"))
+        self.assertEqual(len(archives), 1)
+        import tarfile
+        names = tarfile.open(archives[0]).getnames()
+        self.assertIn("o-r-issue-5-a1/done/lineage.json", names)
+        logs = (tarfile.open(archives[0])
+                .extractfile("o-r-issue-5-a1/done/zeroshot-logs.txt")
+                .read().decode())
+        self.assertIn("===== run orig-run-1 =====", logs)
+        self.assertIn("===== run run-7 =====", logs)
+
+    def test_done_refuses_live_sibling(self):
+        # The bound run's successor is still running in the shared
+        # checkout — sweeping would rm -rf a live run's workspace.
+        job = self._job()
+        p = self._done(
+            job,
+            ZS_STATUS_FILE=str(fixture("has-successor.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("run-7", successorRunId="run-child-1"),
+                _run_entry("run-child-1", phase="running",
+                           terminal=None, resumedFrom="run-7")))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("run-child-1", p.stderr)
+        self.assertIn("non-terminal", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())
+        self.assertTrue((self.work / "r-issue-5-a1").exists())
+
+    def test_done_refuses_dangling_lineage_ref(self):
+        # The bound run names a successor `zeroshot list` has no record
+        # of — its liveness is unobservable, so fail closed.
+        job = self._job()
+        p = self._done(
+            job,
+            ZS_STATUS_FILE=str(fixture("has-successor.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("run-7", successorRunId="run-child-1")))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("run-child-1", p.stderr)
+        self.assertIn("missing", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())
+
+    def test_done_refuses_unreadable_run_table(self):
+        # `zeroshot list` produced garbage and the bound run has lineage:
+        # the chain cannot be proven terminal -> refuse (not silent).
+        job = self._job()
+        bad = Path(self.tmp.name) / "bad-list.json"
+        bad.write_text("{not json")
+        p = self._done(job,
+                       ZS_STATUS_FILE=str(fixture("resumed-from.json")),
+                       ZS_LIST_FILE=str(bad))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("unreadable", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())
+
+    def test_done_force_sweeps_live_sibling(self):
+        job = self._job()
+        p = self._done(
+            job, "--force",
+            ZS_STATUS_FILE=str(fixture("has-successor.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("run-7", successorRunId="run-child-1"),
+                _run_entry("run-child-1", phase="running",
+                           terminal=None, resumedFrom="run-7")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("--force proceeding", p.stderr)
+        self.assertFalse(job.exists())
+
+    def test_done_catches_branched_successor(self):
+        # Two resumes of the same predecessor: successorRunId records
+        # only the latest, but the sibling child names its predecessor —
+        # the walk must still find (and refuse on) the live branch.
+        job = self._job()
+        p = self._done(
+            job,
+            ZS_STATUS_FILE=str(fixture("resumed-from.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("orig-run-1", successorRunId="run-7"),
+                _run_entry("run-7", resumedFrom="orig-run-1"),
+                _run_entry("sib-run", phase="running", terminal=None,
+                           resumedFrom="orig-run-1")))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("sib-run", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())
+
+    def test_done_no_lineage_behaves_as_before(self):
+        # No lineage fields on the bound status: the run table is never
+        # consulted and the plain sweep is unchanged.
+        job = self._job()
+        p = self._done(
+            job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertNotIn("resume lineage", p.stdout + p.stderr)
+        self.assertFalse(job.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

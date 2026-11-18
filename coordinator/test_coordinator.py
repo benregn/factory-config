@@ -245,6 +245,14 @@ case "$1" in
       *)        echo '{"status":{"phase":"running","activeExecutions":[]}}' ;;
     esac
     exit 0 ;;
+  list)
+    # ZS_LIST_FILE serves a raw `zeroshot list` payload ({"runs":[...]}) —
+    # the run table `done`'s resume-lineage walk enumerates.
+    if [ -n "${ZS_LIST_FILE:-}" ] && [ -f "$ZS_LIST_FILE" ]; then
+      cat "$ZS_LIST_FILE"
+      exit 0
+    fi
+    echo '{"runs":[]}'; exit 0 ;;
   --version) echo "zeroshot ${FAKE_ZS_VERSION:-11.1.0}"; exit 0 ;;
   run)
     case " $* " in
@@ -1321,23 +1329,24 @@ class FactoryStatusReplayTest(unittest.TestCase):
 
     def test_done_refuses_resume_successor(self):
         # status.workspaceRecovery.resumedFrom means the recorded run is a
-        # successor: the delivery head derives from the predecessor, not
-        # this run id — `done` must refuse instead of mis-binding.
+        # successor: the sweep must prove the WHOLE chain terminal. With an
+        # empty `zeroshot list` the predecessor is unaccounted for, so
+        # `done` fails closed instead of sweeping blind.
         job = self._active_job("o-r-issue-7-a3", "run-7")
         p = self._verb("done", job, ZS_STATUS="resumed")
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("resumedFrom", p.stderr)
+        self.assertIn("orig-run-1", p.stderr)
         self.assertTrue((job / "receipt.json").exists())  # nothing swept
 
     def test_done_refuses_parent_with_successor(self):
         # workspaceRecovery.successorRunId means a child run was admitted
         # against this workspace. The parent being terminal proves nothing
-        # about the child — sweeping would delete a live successor's
-        # checkout, so `done` must refuse on this lineage direction too.
+        # about the child — absent from `zeroshot list`, the child is
+        # unaccounted for and `done` must refuse on this direction too.
         job = self._active_job("o-r-issue-7-a4", "run-parent")
         p = self._verb("done", job, ZS_STATUS="succeeded")
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("successorRunId", p.stderr)
+        self.assertIn("run-child-1", p.stderr)
         self.assertTrue((job / "receipt.json").exists())  # nothing swept
 
     def _done_job(self, name: str, run_id: str, branch: str) -> Path:
