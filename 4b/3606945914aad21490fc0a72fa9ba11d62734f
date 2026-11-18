@@ -1,0 +1,30 @@
+docs/coordinator.md
+  s_821ed625ac8b4a::t_72356cbf3dc0fb 261-284
+update-vms.sh
+  s_821ed625ac8b4a::t_2d20e7b0a200be 185-190,194-196
+  s_821ed625ac8b4a::t_486c8b1017a024 27-34
+  s_821ed625ac8b4a::t_625ada3b234165 105-119
+  s_821ed625ac8b4a::t_b48d4941a8ddcb 151-165
+  s_821ed625ac8b4a::t_37b6bf908c249a 82-88,94
+  s_821ed625ac8b4a::t_b6e5c7c5f2eb1e 95-96
+  s_821ed625ac8b4a::t_de131439b34566 133
+  s_821ed625ac8b4a::t_97aa7e40ad1025 90
+  s_821ed625ac8b4a::t_17d11b80762864 50
+  s_821ed625ac8b4a::t_81703579d761ad 1-26,35-49,51-81,89,91-93,97-104,120-132,134-150,166-184,191-193,197-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b3606945914aad21490fc0a72fa9ba11d62734f",
+  "prompts": {},
+  "sessions": {
+    "s_821ed625ac8b4a": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "rune-baseball",
+        "model": "unknown"
+      },
+      "human_author": null
+    }
+  }
+}
