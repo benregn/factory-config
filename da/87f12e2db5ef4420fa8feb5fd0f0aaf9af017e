@@ -1,0 +1,26 @@
+update-vms.sh
+  s_821ed625ac8b4a::t_486c8b1017a024 27-34
+  s_821ed625ac8b4a::t_17d11b80762864 50
+  s_821ed625ac8b4a::t_81703579d761ad 1-26,35-49,51-82,84-94,110-122,124-177
+  s_821ed625ac8b4a::t_625ada3b234165 95-109
+  s_821ed625ac8b4a::t_de131439b34566 123
+  s_821ed625ac8b4a::t_97aa7e40ad1025 83
+docs/coordinator.md
+  s_821ed625ac8b4a::t_72356cbf3dc0fb 261-284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da87f12e2db5ef4420fa8feb5fd0f0aaf9af017e",
+  "prompts": {},
+  "sessions": {
+    "s_821ed625ac8b4a": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "rune-baseball",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
