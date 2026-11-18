@@ -1,0 +1,19 @@
+update-vms.sh
+  s_821ed625ac8b4a::t_ccf8bd761b596d 82-88,95-97,151-165,185-190,194-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e01f5028be3884854ec241f663dfee419add4dd9",
+  "prompts": {},
+  "sessions": {
+    "s_821ed625ac8b4a": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "rune-baseball",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
