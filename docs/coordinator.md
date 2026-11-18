@@ -258,6 +258,30 @@ Every worker effect is one ssh argv carrying a quoted remote command;
 tokens travel only on ssh stdin. No secret reaches the DB, logs,
 comments, or argv.
 
+## Updating
+
+`./update-vms.sh` deploys in the right order — worker first (new worker
+verbs are backward-compatible for an old coordinator, not the reverse),
+then control:
+
+```sh
+# full deploy: push factory-config, bump the target repo's
+# software-factory pin, pull the worker driver, restart the coordinator
+./update-vms.sh --control factory-operator.exe.xyz \
+                --worker factory-runner.exe.xyz \
+                --push --bump ~/projects/sound-shelf
+
+# or hosts via env: FACTORY_CONTROL_HOST / FACTORY_WORKER_HOST
+# --dry-run prints every remote command; --rev pins the control checkout
+```
+
+The worker's `factory` binary is the `software-factory` input pinned in
+`_driver`'s `devenv.lock` — a plain `_driver` pull is a no-op for factory
+code until the target repo's pin is bumped and pushed (`--bump` runs
+`devenv update software-factory` + commit + push for you). The control
+clone is a direct `git pull` plus `systemctl --user restart
+factory-coordinator`.
+
 ## Smoke checks
 
 ```sh
