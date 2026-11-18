@@ -1,0 +1,54 @@
+README.md
+  s_a56b48f72440e9::t_0ac092b63886c1 44-45
+coordinator/test_coordinator.py
+  s_a56b48f72440e9::t_36f6b55be49e7d 449-457
+  s_a56b48f72440e9::t_d50f0281225aa5 418-419
+  s_a56b48f72440e9::t_41ffe3286e3518 711-712,714,728-732,738-739
+  s_a56b48f72440e9::t_45dd88a55da6dd 748
+  s_a56b48f72440e9::t_0c37b752da1530 188-194
+  s_a56b48f72440e9::t_7011e65ef623b8 587-598,605-610
+  s_a56b48f72440e9::t_87e3b0fb53b8ec 612-654
+  s_a56b48f72440e9::t_11fc7ee5aa58a8 611
+coordinator/coordinator.py
+  s_a56b48f72440e9::t_dd5cc0b54d443b 880
+  s_a56b48f72440e9::t_1db021b1f26b57 989-990
+  s_a56b48f72440e9::t_26a987083e2cbc 534
+  s_a56b48f72440e9::t_748897fc2a0a69 823-825,827-832,835-850
+  s_a56b48f72440e9::t_d48b9f94e17bf5 1013-1014
+  s_a56b48f72440e9::t_31b5b306c07702 252
+  s_a56b48f72440e9::t_aef84ed3f84795 9-11
+  s_a56b48f72440e9::t_e6cad9a1aa9df2 100-107
+  s_a56b48f72440e9::t_d59fc9ac61c8e9 904
+  s_a56b48f72440e9::t_00b4ace355e62e 186-187
+  s_a56b48f72440e9::t_cea66bc9e01bf0 1037-1073
+  s_a56b48f72440e9::t_154cf230c14290 200
+  s_a56b48f72440e9::t_16c447e0e20d3f 966
+  s_a56b48f72440e9::t_8c339df3f26ce4 679-688,690-697
+  s_a56b48f72440e9::t_c4c781f26b0034 1074
+docs/coordinator.md
+  s_a56b48f72440e9::t_f92da04cbda0c2 317-319
+  s_a56b48f72440e9::t_e3dc0aa4d1474e 259
+  s_a56b48f72440e9::t_b7c0bd93ef3626 145,147
+  s_a56b48f72440e9::t_544ca9d917e8a6 219-223
+  s_a56b48f72440e9::t_030eb50097faae 75
+  s_a56b48f72440e9::t_3830f88097d965 268
+  s_a56b48f72440e9::t_807f3f26dd3ee4 251
+  s_a56b48f72440e9::t_aa69efb36489b3 200,203-211
+  s_a56b48f72440e9::t_2e599c6baabf41 212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7c82a62c6f2a0ba416c9860db07a1b38ad029aa6",
+  "prompts": {},
+  "sessions": {
+    "s_a56b48f72440e9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "innovative-memory",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
