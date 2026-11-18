@@ -989,9 +989,8 @@ run() {
           "$full_repo" "$number" "$issue_title" "$pr_num" "$pr_url" "$branch" \
           "$round" "$created_at" "$fb_digest" "$number" "$issue_title" "$issue_body"
       )" \
-      --arg issueNumber "$number" --arg prNumber "$pr_num" \
-      '{task: $task, issueNumber: ($issueNumber|tonumber),
-        prNumber: ($prNumber|tonumber)}' >"$input_file"
+      --arg issueNumber "$number" \
+      '{task: $task, issueNumber: $issueNumber}' >"$input_file"
   fi
 
   # 4. Render the role runtime plan (immutable resource paths, no issue text).

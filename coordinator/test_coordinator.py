@@ -1777,7 +1777,10 @@ class FactoryReworkEnvTest(unittest.TestCase):
         fb = json.loads((job / "feedback-r1.json").read_text())
         self.assertEqual(fb["issueComments"][0]["id"], 7)
         inp = json.loads((job / "input-r1.json").read_text())
-        self.assertEqual(inp["prNumber"], 9)
+        # The graph's initialInput is a closed record — {task, issueNumber?
+        # (string)} only; prNumber lives in meta.rework, not the run input.
+        self.assertEqual(inp["issueNumber"], "5")
+        self.assertNotIn("prNumber", inp)
         self.assertIn("rename the parser", inp["task"])
         self.assertIn("Pull request: #9", inp["task"])
         # meta gained the round record; identity fields are untouched.
