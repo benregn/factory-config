@@ -1172,6 +1172,189 @@ def cmd_done(args: list[str], out: Out) -> int:
     return 0
 
 
+# ------------------------------------------------------ repo resources --
+#
+# `.factory/` in a target repo supplies pi `--skill`/`--extension` paths
+# merged into the rendered runtime plan (devenv-factory-mvp phase 7).
+# Audiences are graph node names — exact (worker/acceptance/code) or
+# alias (reviewers -> acceptance+code, all -> all agent nodes) — declared
+# by `.factory/factory.json` manifest entries or a skill's own
+# `metadata.factory.nodes` frontmatter. Resolution: manifest > frontmatter
+# > all. `.agents/skills/` is never bulk-loaded; the manifest names what
+# the factory takes (audited-bundle rule, same as resources/).
+
+AGENT_NODES = ("worker", "acceptance", "code")
+NODE_ALIASES = {"reviewers": ("acceptance", "code"), "all": AGENT_NODES}
+
+
+class RepoResourceError(Exception):
+    pass
+
+
+def _node_set(value: Any, where: str) -> tuple[str, ...]:
+    """Expand a nodes declaration (list or CSV) to exact node names."""
+    names = ([str(v).strip() for v in value] if isinstance(value, list)
+             else [v.strip() for v in str(value).split(",")])
+    out: list[str] = []
+    for name in names:
+        name = name.strip().strip("'\"")
+        if not name:
+            continue
+        for node in NODE_ALIASES.get(name, (name,)):
+            if node not in AGENT_NODES:
+                raise RepoResourceError(
+                    f"{where}: unknown node target {name!r} — want "
+                    f"{', '.join((*AGENT_NODES, *NODE_ALIASES))}")
+            if node not in out:
+                out.append(node)
+    if not out:
+        raise RepoResourceError(f"{where}: nodes resolves to no nodes")
+    return tuple(out)
+
+
+_FM_KEY = re.compile(r"^\s*factory\.nodes\s*:\s*(?P<val>.*)$")
+
+
+def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
+    """`metadata.factory.nodes` from a SKILL.md's frontmatter, or None.
+
+    Deliberately small parser: the key may sit at any depth (the
+    agentskills `metadata` map is the documented home); the value may be
+    a flow list `[a, b]`, a CSV scalar, or a `- item` block list.
+    """
+    try:
+        lines = skill_md.read_text(errors="replace").splitlines()
+    except OSError as e:
+        raise RepoResourceError(f"{skill_md}: {e}")
+    if not lines or lines[0].strip() != "---":
+        return None
+    end = next((i for i, line in enumerate(lines[1:], 1)
+                if line.strip() == "---"), None)
+    if end is None:
+        raise RepoResourceError(f"{skill_md}: unterminated frontmatter")
+    fm = lines[1:end]
+    for i, line in enumerate(fm):
+        m = _FM_KEY.match(line)
+        if m is None:
+            continue
+        val = m.group("val").strip()
+        if val.startswith("["):
+            if not val.endswith("]"):
+                raise RepoResourceError(
+                    f"{skill_md}: malformed factory.nodes {val!r}")
+            return _node_set(val[1:-1].split(","), str(skill_md))
+        if val:
+            return _node_set(val, str(skill_md))
+        indent = len(line) - len(line.lstrip())
+        items: list[str] = []
+        for nxt in fm[i + 1:]:
+            stripped = nxt.lstrip()
+            nindent = len(nxt) - len(stripped)
+            if stripped.startswith("- ") and nindent > indent:
+                items.append(stripped[2:])
+            elif stripped:
+                break
+        return _node_set(items, str(skill_md))
+    return None
+
+
+def repo_resources(workspace: Path) -> dict[str, list[str]]:
+    """Resolve a checkout's `.factory/` into per-node resource paths.
+
+    Returns {"worker", "acceptance", "code": [skill dirs],
+    "extensions": [.ts files]} — absolute, sorted, deduplicated. Raises
+    RepoResourceError on anything malformed; callers fail closed.
+    """
+    ws = workspace.resolve()
+    out: dict[str, list[str]] = {n: [] for n in AGENT_NODES}
+    out["extensions"] = []
+    fd = ws / ".factory"
+    if not fd.is_dir():
+        return out
+
+    def _inside(resolved: Path, where: str) -> Path:
+        if resolved != ws and ws not in resolved.parents:
+            raise RepoResourceError(f"{where}: {resolved} escapes the checkout")
+        return resolved
+
+    def add_skill(path: Path, nodes: tuple[str, ...] | None,
+                  where: str) -> Path:
+        resolved = _inside(path.resolve(), where)
+        md = resolved / "SKILL.md"
+        if not resolved.is_dir() or not md.is_file():
+            raise RepoResourceError(f"{where}: no SKILL.md at {path}")
+        for node in (nodes if nodes is not None
+                     else _skill_frontmatter_nodes(md) or AGENT_NODES):
+            entry = str(resolved)
+            if entry not in out[node]:
+                out[node].append(entry)
+        return resolved
+
+    def add_extension(path: Path, where: str) -> None:
+        resolved = _inside(path.resolve(), where)
+        if resolved.suffix != ".ts" or not resolved.is_file():
+            raise RepoResourceError(f"{where}: expected a .ts file at {path}")
+        entry = str(resolved)
+        if entry not in out["extensions"]:
+            out["extensions"].append(entry)
+
+    manifest_named: set[Path] = set()
+    manifest = fd / "factory.json"
+    if manifest.is_file():
+        try:
+            data = json.loads(manifest.read_text())
+        except (OSError, json.JSONDecodeError) as e:
+            raise RepoResourceError(f"{manifest}: {e}")
+        if not isinstance(data, dict):
+            raise RepoResourceError(f"{manifest}: expected a JSON object")
+        for i, entry in enumerate(data.get("skills") or []):
+            where = f"{manifest.name} skills[{i}]"
+            if not isinstance(entry, dict) or not isinstance(
+                    entry.get("path"), str):
+                raise RepoResourceError(
+                    f"{where}: expected an object with a \"path\" string")
+            manifest_named.add(add_skill(
+                ws / entry["path"],
+                _node_set(entry["nodes"], where) if "nodes" in entry else None,
+                where))
+        for i, ext in enumerate(data.get("extensions") or []):
+            where = f"{manifest.name} extensions[{i}]"
+            if not isinstance(ext, str):
+                raise RepoResourceError(f"{where}: expected a path string")
+            add_extension(ws / ext, where)
+
+    skills_dir = fd / "skills"
+    if skills_dir.is_dir():
+        for child in sorted(skills_dir.iterdir()):
+            if child.resolve() in manifest_named:
+                continue
+            if not child.is_dir():
+                raise RepoResourceError(
+                    f"{child}: stray file under skills/ — "
+                    "only <name>/SKILL.md directories")
+            add_skill(child, None, str(child))
+    ext_dir = fd / "extensions"
+    if ext_dir.is_dir():
+        for child in sorted(ext_dir.iterdir()):
+            add_extension(child, str(ext_dir))
+
+    for key in out:
+        out[key].sort()
+    return out
+
+
+def cmd_repo_resources(args: list[str]) -> int:
+    if not args:
+        print("repo-resources: workspace path required", file=sys.stderr)
+        return 2
+    try:
+        print(json.dumps(repo_resources(Path(args[0])), indent=2))
+    except RepoResourceError as e:
+        print(f"repo-resources: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str]) -> int:
     verb = argv[0] if argv else ""
     args = argv[1:]
@@ -1207,6 +1390,8 @@ def main(argv: list[str]) -> int:
     if verb == "extract-run-id":
         print(extract_run_id(args[0] if args else ""))
         return 0
+    if verb == "repo-resources":
+        return cmd_repo_resources(args)
     print(f"factory_job: unknown verb {verb!r}", file=sys.stderr)
     return 2
 

@@ -352,6 +352,17 @@ doctor() {
       pass "checkout clean"
     fi
     pass "base SHA $(git rev-parse HEAD)"
+    local repo_top rr_err
+    repo_top="$(git rev-parse --show-toplevel)"
+    if [ -d "$repo_top/.factory" ]; then
+      if rr_err="$(fjob repo-resources "$repo_top" 2>&1 >/dev/null)"; then
+        pass "repo .factory/ resources resolve"
+      else
+        printf 'FAIL .factory/ resources do not resolve:\n' >&2
+        printf '%s\n' "$rr_err" | sed 's/^/     /' >&2
+        problems=$((problems + 1))
+      fi
+    fi
   else
     warn "not inside a git work tree; checkout checks skipped"
   fi
@@ -1017,13 +1028,24 @@ run() {
     [ -n "${FACTORY_RUN_SIZE:-}" ] \
       && warn "FACTORY_RUN_SIZE ignored on zeroshot >=12 — sizes are target-owned; local runs take the host default"
   fi
+  # Repo-supplied resources (spec phase 7): `.factory/` in the checkout adds
+  # pi --skill/--extension paths to the nodes their audience declares —
+  # manifest > SKILL.md frontmatter > all. Resolution is fail-closed: a
+  # malformed .factory/ stops the submit before any spend.
+  local repo_res='{"worker":[],"acceptance":[],"code":[],"extensions":[]}'
+  if [ -d "$workspace/.factory" ]; then
+    repo_res="$(fjob repo-resources "$workspace")" \
+      || { receipt_state "$job" failed "repo resource resolution failed"; rm -f "$ACTIVE_MARKER"; fail "run: could not resolve $workspace/.factory"; }
+    note "repo resources: $(jq -r '[.worker,.acceptance,.code,.extensions|length]|add // 0' <<<"$repo_res") resource(s) from .factory/"
+  fi
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
     --arg effort "$PI_EFFORT" --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" \
     --arg reffort "$REVIEW_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
     --argjson checkpoints "$checkpoints_json" \
     --argjson strip_github_conn "$delivery_conns_json" \
-    --argjson omit_size "$omit_size" \
+    --argjson omit_size "$omit_size" --argjson repo_res "$repo_res" \
     --argjson review_lane "$review_lane" --argjson review_gw "$review_gw" '
+      def argpairs($flag): map([$flag, .]) | add // [];
       walk(if type == "string" then
         gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
         gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
@@ -1032,6 +1054,15 @@ run() {
       else . end)
       | .workspaceCheckpoints = $checkpoints
       | if $omit_size then del(.size) else . end
+      | .nodes.worker.harnessConfig.args +=
+          ($repo_res.worker | argpairs("--skill"))
+          + ($repo_res.extensions | argpairs("--extension"))
+      | .nodes.acceptance.harnessConfig.args +=
+          ($repo_res.acceptance | argpairs("--skill"))
+          + ($repo_res.extensions | argpairs("--extension"))
+      | .nodes.code.harnessConfig.args +=
+          ($repo_res.code | argpairs("--skill"))
+          + ($repo_res.extensions | argpairs("--extension"))
       | if $conns != {} then .nodes |= with_entries(
           if .value.kind == "agent" then .value.connections = $conns else . end)
         else . end
@@ -1067,6 +1098,7 @@ run() {
       --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
       --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" --arg reffort "$REVIEW_EFFORT" \
       --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" \
+      --argjson repoRes "$repo_res" \
       '{repository:$repo, issue:{number:$issue, url:$issueUrl, title:$title},
         attempt:$attempt, baseSha:$baseSha, baseBranch:$baseBranch, featureBranch:$branch,
         workspace:$workspace, submissionKey:$key, createdAt:$created,
@@ -1074,7 +1106,8 @@ run() {
         factoryInputRev:$factoryRev, toolVersions:$tools, factoryHome:$home,
         runtime:{provider:$provider, model:$model, effort:$effort,
                  review:{provider:$rprov, model:$rmodel, effort:$reffort},
-                 size:(if $omit_size then null else $size end)}}' \
+                 size:(if $omit_size then null else $size end),
+                 repoResources:$repoRes}}' \
       >"$job/meta.json"
   else
     # Update the submission record in place — the runs ledger already holds
@@ -1087,7 +1120,8 @@ run() {
       --arg deadlineMin "$DEADLINE_MINUTES" \
       --arg provider "$PI_PROVIDER" --arg model "$PI_MODEL" --arg effort "$PI_EFFORT" \
       --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" --arg reffort "$REVIEW_EFFORT" \
-      --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" '
+      --arg size "$RUN_SIZE" --argjson omit_size "$omit_size" \
+      --argjson repoRes "$repo_res" '
       .rework = {round:$round, frozenAt:$frozen, prNumber:$pr, prUrl:$url,
                  submissionKey:$key}
       | .workspace = $ws
@@ -1095,7 +1129,8 @@ run() {
       | .stopDeadlineMinutesFromSubmit = ($deadlineMin|tonumber)
       | .runtime = {provider:$provider, model:$model, effort:$effort,
                     review:{provider:$rprov, model:$rmodel, effort:$reffort},
-                    size:(if $omit_size then null else $size end)}' \
+                    size:(if $omit_size then null else $size end),
+                    repoResources:$repoRes}' \
       "$job/meta.json" >"$job/meta.json.tmp" \
       && mv "$job/meta.json.tmp" "$job/meta.json" \
       || { receipt_state "$job" failed "meta update failed"

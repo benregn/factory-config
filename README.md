@@ -166,6 +166,48 @@ lane always gets its own `review-gateway` connection so its endpoint/protocol
 can differ from the worker's. `meta.json` records the effective lanes under
 `runtime.review`.
 
+## Repo-supplied resources (.factory/)
+
+The target repository can add pi skills/extensions to the agent nodes without
+touching the graph. At submit time `factory run`/`rework` resolves
+`.factory/` in the job checkout and appends `--skill`/`--extension` paths to
+the runtime plan:
+
+```text
+.factory/
+  factory.json              # optional manifest: path -> audience
+  skills/<name>/SKILL.md    # factory-owned skills, auto-discovered
+  extensions/<name>.ts      # auto-discovered, all agent nodes
+```
+
+Audiences are assigned in `factory.json` — it can point at skills anywhere in
+the repo (including `.agents/skills/` and vendored trees), so nothing is
+copied and third-party skills need no edits:
+
+```json
+{
+  "skills": [
+    {"path": ".agents/skills/extraction-rules", "nodes": ["worker", "reviewers"]},
+    {"path": "vendor/upstream-skill", "nodes": ["acceptance"]}
+  ],
+  "extensions": ["tools/factory/checks-helper.ts"]
+}
+```
+
+Valid targets are the exact node names `worker`, `acceptance`, `code`, plus
+the aliases `reviewers` (both verifiers) and `all`. Manifest entries override
+a skill's own `metadata.factory.nodes` frontmatter, which remains the
+self-declaration for repo-owned skills; neither present means `all`.
+`.agents/skills/` is only used when the manifest names it — nothing is
+bulk-loaded. All extension paths must end in `.ts` and every path must stay
+inside the checkout; `../` escapes, absolute paths, missing `SKILL.md`, and
+unknown targets fail the run before any spend. `factory doctor` validates
+`.factory/` the same way inside a checkout.
+
+Rework resolves from the delivery-branch checkout, so a PR can update its own
+skills for the next round. The resolved set is recorded per run in
+`meta.json` under `runtime.repoResources`.
+
 ## VM operation (exe.dev)
 
 ```sh

@@ -1655,6 +1655,74 @@ class FactoryRunEnvTest(unittest.TestCase):
             (self.state / "jobs/o-r-issue-5-a1/runtime.json").read_text())
         self.assertNotIn("size", runtime)
 
+    def _commit_factory_dir(self) -> None:
+        ws = self.checkout
+        (ws / ".agents/skills/bar").mkdir(parents=True)
+        (ws / ".agents/skills/bar/SKILL.md").write_text(
+            "---\nmetadata:\n  factory.nodes: reviewers\n---\n")
+        (ws / ".factory/skills/foo").mkdir(parents=True)
+        (ws / ".factory/skills/foo/SKILL.md").write_text(
+            "---\nmetadata:\n  factory.nodes: [worker, reviewers]\n---\n")
+        (ws / ".factory/extensions").mkdir(parents=True)
+        (ws / ".factory/extensions/x.ts").write_text("// ext")
+        (ws / ".factory/factory.json").write_text(json.dumps({
+            "skills": [{"path": ".agents/skills/bar", "nodes": ["worker"]}]}))
+        subprocess.run(
+            ["git", "-C", str(ws), "add", "-A"], check=True,
+            capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+             "-C", str(ws), "commit", "-m", "factory resources"],
+            check=True, capture_output=True)
+
+    def test_repo_resources_merge_into_rendered_runtime(self):
+        self._commit_factory_dir()
+        p = self._run(1, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        runtime = json.loads((job / "runtime.json").read_text())
+        args = {n: runtime["nodes"][n]["harnessConfig"]["args"]
+                for n in ("worker", "acceptance", "code")}
+        bar = str((self.checkout / ".agents/skills/bar").resolve())
+        foo = str((self.checkout / ".factory/skills/foo").resolve())
+        ext = str((self.checkout / ".factory/extensions/x.ts").resolve())
+        # The manifest pins bar to worker only (its own frontmatter's
+        # `reviewers` loses); foo's [worker, reviewers] spans all three.
+        self.assertIn(bar, args["worker"])
+        self.assertNotIn(bar, args["acceptance"])
+        self.assertIn(foo, args["worker"])
+        self.assertIn(foo, args["acceptance"])
+        self.assertIn(foo, args["code"])
+        self.assertIn(ext, args["worker"])
+        self.assertIn(ext, args["acceptance"])
+        self.assertIn(ext, args["code"])
+        # Each lands as a --skill/--extension pair, not a bare token.
+        pairs = list(zip(args["worker"], args["worker"][1:]))
+        self.assertIn(("--skill", bar), pairs)
+        self.assertIn(("--extension", ext), pairs)
+        # Evidence: meta records the resolved sets verbatim.
+        meta = json.loads((job / "meta.json").read_text())
+        rr = meta["runtime"]["repoResources"]
+        self.assertEqual(rr["worker"], [bar, foo])
+        self.assertEqual(rr["extensions"], [ext])
+
+    def test_malformed_repo_resources_fail_closed(self):
+        (self.checkout / ".factory/skills").mkdir(parents=True)
+        (self.checkout / ".factory/skills/loose.txt").write_text("x")
+        subprocess.run(
+            ["git", "-C", str(self.checkout), "add", "-A"], check=True,
+            capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+             "-C", str(self.checkout), "commit", "-m", "bad"],
+            check=True, capture_output=True)
+        p = self._run(1, self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("loose.txt", p.stderr)
+        job = self.state / "jobs" / "o-r-issue-5-a1"
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "failed")
+
 
 class FactoryReworkEnvTest(unittest.TestCase):
     """Real `bin/factory rework` against the same stub env FactoryRunEnvTest

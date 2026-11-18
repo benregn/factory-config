@@ -477,5 +477,144 @@ class FactoryJobDoneTest(unittest.TestCase):
         self.assertFalse(job.exists())
 
 
+class RepoResourcesTest(unittest.TestCase):
+    """`fjob repo-resources` resolves .factory/ into per-node arg paths."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self.tmp.name) / "ws"
+        self.ws.mkdir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _resolve(self):
+        return subprocess.run(
+            [sys.executable, str(IMPL), "repo-resources", str(self.ws)],
+            capture_output=True, text=True)
+
+    def _skill(self, rel: str, frontmatter: str = "") -> Path:
+        d = self.ws / rel
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(frontmatter or "---\nname: x\n---\n")
+        return d
+
+    def _manifest(self, data: dict) -> None:
+        (self.ws / ".factory").mkdir(exist_ok=True)
+        (self.ws / ".factory" / "factory.json").write_text(
+            json.dumps(data))
+
+    def test_no_factory_dir_empty(self):
+        p = self._resolve()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out, {"worker": [], "acceptance": [],
+                               "code": [], "extensions": []})
+
+    def test_auto_skill_defaults_to_all(self):
+        skill = self._skill(".factory/skills/foo")
+        out = json.loads(self._resolve().stdout)
+        for node in ("worker", "acceptance", "code"):
+            self.assertEqual(out[node], [str(skill.resolve())])
+
+    def test_frontmatter_flow_list_targets(self):
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nmetadata:\n  factory.nodes: [worker, reviewers]\n---\n")
+        out = json.loads(self._resolve().stdout)
+        s = str(skill.resolve())
+        self.assertEqual(out["worker"], [s])
+        self.assertEqual(out["acceptance"], [s])
+        self.assertEqual(out["code"], [s])
+
+    def test_frontmatter_csv_and_block_list(self):
+        a = self._skill(
+            ".factory/skills/a",
+            "---\nmetadata:\n  factory.nodes: acceptance, code\n---\n")
+        b = self._skill(
+            ".factory/skills/b",
+            "---\nmetadata:\n  factory.nodes:\n    - worker\n---\n")
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["acceptance"], [str(a.resolve())])
+        self.assertEqual(out["code"], [str(a.resolve())])
+        self.assertEqual(out["worker"], [str(b.resolve())])
+
+    def test_manifest_targets_any_path_and_wins(self):
+        # A skill under .agents/skills named by the manifest: no copy into
+        # .factory/, no frontmatter edits (bar's own frontmatter says
+        # reviewers but the manifest pins it to worker).
+        skill = self._skill(
+            ".agents/skills/bar",
+            "---\nmetadata:\n  factory.nodes: reviewers\n---\n")
+        self._manifest({"skills": [
+            {"path": ".agents/skills/bar", "nodes": ["worker"]}]})
+        out = json.loads(self._resolve().stdout)
+        s = str(skill.resolve())
+        self.assertEqual(out["worker"], [s])
+        self.assertEqual(out["acceptance"], [])
+        self.assertEqual(out["code"], [])
+
+    def test_manifest_and_discovery_dedupe(self):
+        skill = self._skill(".factory/skills/foo")
+        self._manifest({"skills": [
+            {"path": ".factory/skills/foo", "nodes": ["worker"]}]})
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["worker"], [str(skill.resolve())])
+        self.assertEqual(out["acceptance"], [])
+
+    def test_manifest_extension_and_auto_extensions(self):
+        ext = self.ws / "tools" / "x.ts"
+        ext.parent.mkdir(parents=True)
+        ext.write_text("// ext")
+        auto = self.ws / ".factory" / "extensions"
+        auto.mkdir(parents=True)
+        (auto / "y.ts").write_text("// auto")
+        self._manifest({"extensions": ["tools/x.ts"]})
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["extensions"],
+                         sorted([str(ext.resolve()),
+                                 str((auto / "y.ts").resolve())]))
+
+    def test_unknown_target_fails_naming_path(self):
+        self._skill(
+            ".factory/skills/foo",
+            "---\nmetadata:\n  factory.nodes: [worker, bogus]\n---\n")
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("bogus", p.stderr)
+        self.assertIn("SKILL.md", p.stderr)
+
+    def test_path_escape_fails(self):
+        outside = self.ws.parent / "outside"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("---\nname: x\n---\n")
+        self._manifest({"skills": [{"path": "../outside"}]})
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("escapes", p.stderr)
+
+    def test_manifest_missing_path_fails(self):
+        self._manifest({"skills": [{"path": ".agents/skills/ghost"}]})
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("SKILL.md", p.stderr)
+
+    def test_stray_file_in_skills_fails(self):
+        d = self.ws / ".factory" / "skills"
+        d.mkdir(parents=True)
+        (d / "loose.txt").write_text("x")
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("loose.txt", p.stderr)
+
+    def test_non_ts_extension_fails(self):
+        d = self.ws / ".factory" / "extensions"
+        d.mkdir(parents=True)
+        (d / "x.js").write_text("// no")
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("x.js", p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
