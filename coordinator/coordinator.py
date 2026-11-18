@@ -6,8 +6,9 @@ worker's audited `factory` verbs over SSH argv (never a shell, never zeroshot,
 never issue text on a command line), persists every transition in SQLite, and
 reconciles job rows to worker truth after restarts.
 
-Scope (devenv-factory-mvp 04): one worker, one job per repository, no agent
-judgment. needs-decision is a comment for the person, not LLM triage.
+Scope (devenv-factory-mvp 04): one worker, bounded in-flight concurrency
+(max_running), no agent judgment. needs-decision is a comment for the
+person, not LLM triage.
 
 Worker contracts this file relies on (bin/factory + libexec/factory_job.py):
   job name       OWNER-REPO-issue-N-aM       == submission key
@@ -96,6 +97,14 @@ TERMINAL_STATES = frozenset(
     {State.MERGED, State.CLOSED, State.FAILED, State.CANCELLED, State.NEEDS_DECISION}
 )
 
+# States holding (or about to hold) a live run — claim_queued admits new
+# work only while fewer than max_running jobs occupy these. STOPPING and
+# REWORKING count: an unconfirmed stop may still be mutating the tree, and
+# a dispatched rework is already a submitted run. The job's own state is
+# the reservation — there is no separate lock row.
+IN_FLIGHT_STATES = (State.CLAIMED, State.PREPARING, State.RUNNING,
+                    State.STOPPING, State.REWORKING)
+
 # The versioned worker observation contract `factory observe` emits.
 JOB_CONTRACT = "factory.job/v1"
 
@@ -141,11 +150,6 @@ CREATE TABLE IF NOT EXISTS jobs (
   updated_at        TEXT NOT NULL,
   UNIQUE (repo, issue_number, attempt)
 );
-CREATE TABLE IF NOT EXISTS repo_leases (
-  repo       TEXT PRIMARY KEY,
-  job_id     INTEGER NOT NULL REFERENCES jobs(id),
-  expires_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS outbox (
   id           INTEGER PRIMARY KEY,
   job_id       INTEGER NOT NULL REFERENCES jobs(id),
@@ -179,7 +183,8 @@ class Config:
     deadline_minutes: int = 240            # pure runaway guard — mid-run
                                            # token refresh removes the 1h
                                            # installation-token ceiling
-    lease_minutes: int = 360
+    max_running: int = 3                 # in-flight jobs admitted at once;
+                                         # states holding a live run count
     tick_seconds: int = 30
     poll_seconds: int = 60
     ready_label: str = "factory:ready"
@@ -192,7 +197,7 @@ class Config:
     pr_feedback: bool = True               # PR feedback -> rework dispatch;
                                            # 0/false kills the whole loop
     max_rework: int = 3                    # rework rounds per job, then
-                                           # needs-decision (lease held)
+                                           # needs-decision
     rework_submit_seconds: int = 600       # REWORKING with no new run id after
                                            # this long -> needs-decision
 
@@ -244,7 +249,7 @@ class Config:
             app_key=env.get("FACTORY_APP_KEY", ""),
             gh_token=env.get("FACTORY_CONTROL_GH_TOKEN", ""),
             deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "240")),
-            lease_minutes=int(env.get("FACTORY_CONTROL_LEASE_MINUTES", "360")),
+            max_running=int(env.get("FACTORY_CONTROL_MAX_RUNNING", "3")),
             tick_seconds=int(env.get("FACTORY_CONTROL_TICK_SECONDS", "30")),
             poll_seconds=int(env.get("FACTORY_CONTROL_POLL_SECONDS", "60")),
             ready_label=env.get("FACTORY_CONTROL_READY_LABEL", "factory:ready"),
@@ -526,6 +531,7 @@ class Coordinator:
         self.runner = Runner(cfg)
         self.log = log
         self._last_poll = 0.0
+        self._last_blocked: list[str] = []
 
     # ------------------------------------------------------------- intake --
     def enqueue(self, issue_url: str, attempt: int | None = None) -> Job:
@@ -650,7 +656,6 @@ class Coordinator:
     # --------------------------------------------------------------- tick --
     def tick(self) -> None:
         self.poll_intake()
-        self.release_expired_leases()
         self.claim_queued()
         self.advance()
         self.refresh_worker_tokens()
@@ -669,36 +674,27 @@ class Coordinator:
                 self.log(f"tick error: {e}")
             time.sleep(self.cfg.tick_seconds)
 
-    # -------------------------------------------------------------- lease --
-    def release_expired_leases(self) -> None:
-        self.db.conn.execute(
-            "DELETE FROM repo_leases WHERE expires_at < ?", (iso(utcnow()),))
-        self.db.conn.commit()
-
-    def _lease(self, job: Job) -> None:
-        expires = iso(utcnow() + timedelta(minutes=self.cfg.lease_minutes))
-        self.db.conn.execute(
-            "INSERT OR REPLACE INTO repo_leases (repo, job_id, expires_at) VALUES (?,?,?)",
-            (job.repo, job.id, expires))
-        self.db.conn.commit()
-
-    def _release_lease(self, job: Job) -> None:
-        self.db.conn.execute(
-            "DELETE FROM repo_leases WHERE repo = ? AND job_id = ?",
-            (job.repo, job.id))
-        self.db.conn.commit()
-
     # --------------------------------------------------------------- claim --
     def claim_queued(self) -> None:
-        for job in self.db.jobs_in(State.QUEUED):
-            held = self.db.conn.execute(
-                "SELECT job_id FROM repo_leases WHERE repo = ?", (job.repo,)
-            ).fetchone()
-            if held:
-                continue
-            self._lease(job)
+        """Admit queued jobs while in-flight slots remain. Claiming is FIFO
+        by id; blocked jobs log once per change of the blocked set — a full
+        cap is steady-state, not a per-tick event."""
+        queued = self.db.jobs_in(State.QUEUED)
+        if not queued:
+            self._last_blocked = []
+            return
+        in_flight = len(self.db.jobs_in(*IN_FLIGHT_STATES))
+        free = max(self.cfg.max_running - in_flight, 0)
+        for job in queued[:free]:
             self.db.transition(job, State.CLAIMED)
-            self.log(f"job {job.submission_key}: claimed (repo lease held)")
+            self.log(f"job {job.submission_key}: claimed")
+        blocked = [j.submission_key for j in queued[free:]]
+        if blocked and blocked != self._last_blocked:
+            self.log(
+                f"claim deferred: {len(blocked)} job(s) — "
+                f"{in_flight + min(len(queued), free)}/{self.cfg.max_running}"
+                f" slots in use ({', '.join(blocked)})")
+        self._last_blocked = blocked
 
     # ------------------------------------------------------------- advance --
     def advance(self) -> None:
@@ -711,7 +707,6 @@ class Coordinator:
                 self.db.transition(job, State.FAILED, fail_reason=f"advance: {e}")
                 self.queue_comment(
                     job.id, f"factory: failed during preparation — {e}")
-                self._release_lease(job)
                 self.log(f"job {job.submission_key}: FAILED in advance: {e}")
 
     def _advance_one(self, job: Job) -> None:
@@ -725,7 +720,6 @@ class Coordinator:
                 self.cfg.driver_dir, "stage", job.issue_url,
                 "--attempt", str(job.attempt),
                 timeout=self.cfg.ssh_timeout)
-            self._lease(job)
             # stage is rerunnable; reaching PREPARING means it completed once.
             self.db.transition(job, State.PREPARING)
             self.log(f"job {job.submission_key}: staged at {job.workspace}")
@@ -760,7 +754,6 @@ class Coordinator:
         deadline = (obs.get("deadline")
                     or iso(utcnow()
                            + timedelta(minutes=self.cfg.deadline_minutes)))
-        self._lease(job)
         self.db.transition(
             job, State.RUNNING, run_id=run_id,
             workspace=obs.get("workspace") or job.workspace,
@@ -827,25 +820,34 @@ class Coordinator:
 
     # --------------------------------------------------- token refresh --
     def refresh_worker_tokens(self) -> None:
-        """App installation tokens live one hour; a RUNNING job may outlive
-        one. Re-mint on control (the App key never leaves) and push the file
-        to the worker — git transport picks it up on the next credential
+        """App installation tokens live one hour; a run may outlive one.
+        Re-mint on control (the App key never leaves) and push the file to
+        the worker — git transport picks it up on the next credential
         request, and the following `factory status` re-syncs the deliver
-        node's connection binding. Proxy mode needs nothing: the worker's
-        gh credential rotates on exe.dev's side."""
+        node's connection binding. The pushed file is WORKER-GLOBAL: every
+        live job shares it, so freshness is the newest stamp across
+        in-flight jobs — push once when that goes stale and stamp them
+        all. Per-job bookkeeping would just lie about a shared file.
+        Proxy mode needs nothing: the worker's gh credential rotates on
+        exe.dev's side."""
         if not self.cfg.app_id:
             return
-        for job in self.db.jobs_in(State.RUNNING):
-            pushed = parse_iso(job.token_pushed_at) if job.token_pushed_at else None
-            if pushed and utcnow() - pushed < timedelta(
-                    seconds=self.cfg.token_refresh_seconds):
-                continue
-            try:
-                self.runner.install_token(self.runner.mint())
-            except TransientError:
-                continue  # worker unreachable — retry next tick
-            self.db.update(job, token_pushed_at=iso(utcnow()))
-            self.log(f"job {job.submission_key}: worker token refreshed")
+        jobs = self.db.jobs_in(*IN_FLIGHT_STATES)
+        if not jobs:
+            return
+        stamps = [parse_iso(j.token_pushed_at)
+                  for j in jobs if j.token_pushed_at]
+        if stamps and utcnow() - max(stamps) < timedelta(
+                seconds=self.cfg.token_refresh_seconds):
+            return
+        try:
+            self.runner.install_token(self.runner.mint())
+        except TransientError:
+            return  # worker unreachable — retry next tick
+        now = iso(utcnow())
+        for job in jobs:
+            self.db.update(job, token_pushed_at=now)
+        self.log(f"worker token refreshed ({len(jobs)} in-flight job(s))")
 
     # ----------------------------------------------------------- reconcile --
     def reconcile(self) -> None:
@@ -875,13 +877,11 @@ class Coordinator:
 
         if phase == "submitting":
             # Submission outcome unknown: reconcile by key only. Never
-            # resubmit — but keep the lease: this job still owns the repo.
-            self._lease(job)
+            # resubmit — the RUNNING row still occupies its slot.
             self.log(f"job {job.submission_key}: receipt 'submitting' — waiting on key reconciliation")
             return
         if phase == "aborted":
             self.db.transition(job, State.CANCELLED, fail_reason=note or "aborted by operator")
-            self._release_lease(job)
             return
         if phase == "failed" or (
                 phase == "terminal" and terminal is not None
@@ -891,7 +891,6 @@ class Coordinator:
                 reason = f"{job.fail_reason} → {reason}"
             self.db.transition(job, State.FAILED, fail_reason=reason)
             self.queue_comment(job.id, f"factory: run failed — {note or 'see job receipt'}")
-            self._release_lease(job)
             return
         if phase == "terminal":
             # Graph terminal-success. A successful graph is not a PR — even a
@@ -902,7 +901,7 @@ class Coordinator:
             return
         # active/validated: still live. A STOPPING job gets its stop re-issued
         # on a throttle — force-stop is asynchronous and the first request may
-        # not have landed; the lease stays held either way.
+        # not have landed; the slot stays occupied either way.
         if job.state == State.STOPPING:
             requested = (parse_iso(job.stop_requested_at)
                          if job.stop_requested_at else None)
@@ -915,7 +914,6 @@ class Coordinator:
                     self.db.update(job, stop_requested_at=iso(utcnow()))
                 except (FactoryError, TransientError) as e:
                     self.log(f"job {job.submission_key}: stop re-issue deferred ({e})")
-        self._lease(job)
 
     def _discover_pr(self, job: Job) -> None:
         """Issue -> linked PR via GitHub's closing-references graph (same path
@@ -965,7 +963,7 @@ class Coordinator:
         # already terminal — there is nothing left to stop. A stop request is
         # not a stop confirmation: reaching the worker at all moves the job to
         # STOPPING, where reconcile owns it until the executor is positively
-        # terminal. The lease is NEVER released on an unconfirmed stop.
+        # terminal. The slot is NEVER freed on an unconfirmed stop.
         for job in self.db.jobs_in(State.RUNNING):
             deadline = parse_iso(job.deadline_at)
             if not deadline or utcnow() < deadline:
@@ -988,9 +986,8 @@ class Coordinator:
             self.queue_comment(
                 job.id,
                 f"factory: deadline {job.deadline_at[:16]}Z exceeded — stop "
-                "requested; awaiting terminal confirmation. The lease stays "
-                "held; manual inspection needed before any new attempt.")
-            self._lease(job)
+                "requested; awaiting terminal confirmation. The job's slot "
+                "stays held; manual inspection needed before any new attempt.")
             self.log(f"job {job.submission_key}: deadline exceeded, stop requested")
 
     # -------------------------------------------------------------- review --
@@ -1013,10 +1010,10 @@ class Coordinator:
                 self.db.transition(job, State.AWAITING_REVIEW)
                 self.queue_comment(
                     job.id,
-                    f"factory: awaiting review — {job.pr_url}")
+                    f"factory: awaiting review — {job.pr_url}"
+                    + self._overlap_note(job))
             else:
                 self._maybe_rework(job)
-            self._lease(job)
             return
         if state not in ("MERGED", "CLOSED"):
             raise TransientError(f"unrecognized pr state {state!r}")
@@ -1035,8 +1032,45 @@ class Coordinator:
         self.db.transition(job, State.MERGED if state == "MERGED" else State.CLOSED)
         self.queue_comment(
             job.id, f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}")
-        self._release_lease(job)
         self.log(f"job {job.submission_key}: PR {state}, swept")
+
+    def _pr_paths(self, repo: str, pr_number: int) -> set[str]:
+        out = self.runner.gh(
+            "pr", "view", str(pr_number), "--repo", repo,
+            "--json", "files")
+        return {f["path"] for f in json.loads(out).get("files") or []}
+
+    def _overlap_note(self, job: Job) -> str:
+        """Advisory, once per PR discovery: other open factory PRs on the
+        repo touching the same paths. Never blocks — merge order is the
+        reviewer's call; the note just makes interference visible. Any
+        failure downgrades to silence: the note must not gate the
+        transition."""
+        try:
+            siblings = self.db.conn.execute(
+                "SELECT pr_number FROM jobs"
+                " WHERE repo = ? AND id != ? AND pr_number IS NOT NULL"
+                "   AND state IN (?, ?)",
+                (job.repo, job.id,
+                 str(State.PUBLISHING), str(State.AWAITING_REVIEW)),
+            ).fetchall()
+            if not siblings:
+                return ""
+            mine = self._pr_paths(job.repo, job.pr_number)
+            hits = []
+            for s in siblings:
+                common = sorted(mine & self._pr_paths(job.repo, s["pr_number"]))
+                if common:
+                    hits.append((s["pr_number"], common))
+            if not hits:
+                return ""
+            parts = "; ".join(
+                f"#{n}: " + ", ".join(paths[:5])
+                + ("…" if len(paths) > 5 else "")
+                for n, paths in hits)
+            return f" — overlaps {parts}; merge order matters"
+        except (TransientError, json.JSONDecodeError, KeyError, TypeError):
+            return ""
 
     # -------------------------------------------------------------- rework --
     # The `--pr` run hands off at technical readiness, so essentially all
@@ -1191,7 +1225,6 @@ class Coordinator:
             job.id,
             f"factory: rework round {job.rework_count} — run `{new_rid}` · "
             f"deadline {deadline[:16]}Z")
-        self._lease(job)
         self.log(f"job {job.submission_key}: rework round {job.rework_count} running ({new_rid})")
 
     def advance_reworks(self) -> None:
@@ -1219,8 +1252,6 @@ class Coordinator:
                     f"factory: needs-decision — rework on {job.pr_url} never "
                     "bound a run id; manual inspection needed on the worker.")
                 self.log(f"job {job.submission_key}: rework bind timeout — needs-decision")
-            else:
-                self._lease(job)
 
     # -------------------------------------------------------------- outbox --
     def queue_comment(self, job_id: int, body: str) -> None:

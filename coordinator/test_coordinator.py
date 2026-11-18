@@ -185,7 +185,13 @@ case "$1" in
       list) cat "$GH_FIXTURES/issue_list.json" ;;
       *)    cat "$GH_FIXTURES/issue.json" ;;
     esac ;;
-  pr)    cat "$GH_FIXTURES/pr.json" ;;
+  pr)
+    # `pr view N` prefers a per-number fixture (overlap tests give each PR
+    # its own file list); everything else falls back to pr.json.
+    num="$(printf '%s' "$*" | grep -oE 'view [0-9]+' | awk '{print $2}')"
+    f="$GH_FIXTURES/pr-$num.json"
+    { [ -n "$num" ] && [ -f "$f" ]; } || f="$GH_FIXTURES/pr.json"
+    cat "$f" ;;
   api)
     case "$*" in
       *PATCH*)            echo '{}' ;;
@@ -409,7 +415,8 @@ class CoordinatorTest(unittest.TestCase):
             gh_token="tok",       # preseeded: control's gh never mints in tests
             deadline_minutes=45,
         )
-        self.coord = Coordinator(cfg, log=lambda *_: None)
+        self.logs: list[str] = []
+        self.coord = Coordinator(cfg, log=self.logs.append)
 
         os.environ["REMOTE_ROOT"] = str(self.remote)
         os.environ["SSH_LOG"] = str(self.ssh_log)
@@ -439,8 +446,15 @@ class CoordinatorTest(unittest.TestCase):
             {"data": {"repository": {"issue": {
                 "closedByPullRequestsReferences": {"nodes": list(prs)}}}}}))
 
-    def set_pr(self, state: str) -> None:
-        (self.fixtures / "pr.json").write_text(json.dumps({"state": state}))
+    def set_pr(self, state: str, files=()) -> None:
+        (self.fixtures / "pr.json").write_text(json.dumps(
+            {"state": state, "files": [{"path": p} for p in files]}))
+
+    def set_pr_files(self, num: int, paths=()) -> None:
+        """Per-PR fixture for `pr view <num>` — overlap detection diffs
+        each open factory PR's touched paths."""
+        (self.fixtures / f"pr-{num}.json").write_text(json.dumps(
+            {"state": "OPEN", "files": [{"path": p} for p in paths]}))
 
     def set_issue_list(self, issues=()) -> None:
         (self.fixtures / "issue_list.json").write_text(json.dumps(list(issues)))
@@ -570,13 +584,74 @@ class CoordinatorTest(unittest.TestCase):
         self.assertTrue(self.ssh_calls("factory done"))
         self.assertFalse(self.remote_job(job).exists())
 
-    def test_lease_blocks_second_job_same_repo(self):
+    def test_cap_allows_same_repo_concurrency(self):
+        # The cap bounds job COUNT, not repo: unrelated issues on one repo
+        # run concurrently — the repo lease that serialized them is gone.
+        j1 = self.enqueue()
+        self.set_issue()
+        j2 = self.enqueue(url="https://github.com/o/r/issues/6")
+        self.coord.tick()
+        self.assertEqual(self.refresh(j1).state, State.RUNNING)
+        self.assertEqual(self.refresh(j2).state, State.RUNNING)
+
+    def test_cap_defers_over_limit_with_log(self):
+        self.coord.cfg.max_running = 1
         j1 = self.enqueue()
         self.set_issue()
         j2 = self.enqueue(url="https://github.com/o/r/issues/6")
         self.coord.tick()
         self.assertEqual(self.refresh(j1).state, State.RUNNING)
         self.assertEqual(self.refresh(j2).state, State.QUEUED)
+        deferred = [m for m in self.logs if "claim deferred" in m]
+        self.assertEqual(len(deferred), 1)
+        self.assertIn("issue-6", deferred[0])
+        self.coord.tick()   # same blocked set -> no repeat log
+        self.assertEqual(
+            1, len([m for m in self.logs if "claim deferred" in m]))
+
+    def test_token_refresh_is_one_push_for_all_in_flight(self):
+        # secrets/github-token is worker-global: two live jobs share it, so
+        # refresh pushes once and stamps every covered row.
+        j1 = self.enqueue()
+        self.set_issue()
+        j2 = self.enqueue(url="https://github.com/o/r/issues/6")
+        self.coord.tick()
+        self.assertEqual(self.refresh(j1).state, State.RUNNING)
+        self.assertEqual(self.refresh(j2).state, State.RUNNING)
+        pushes = len(self.ssh_calls("github-token"))
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z'")
+        self.coord.db.conn.commit()
+        self.coord.tick()
+        self.assertEqual(
+            len(self.ssh_calls("github-token")), pushes + 1)
+        for j in (j1, j2):
+            self.assertNotEqual(
+                self.refresh(j).token_pushed_at, "2000-01-01T00:00:00Z")
+
+    def test_overlap_note_names_shared_paths(self):
+        # Two same-repo PRs touching the same file: the second discovery's
+        # comment names the overlap — advisory, never blocking.
+        os.environ["STUB_ZS_MAJOR"] = "16"
+        j1 = self.drive_to_review(pr_num=9, head="factory/issue-5-a1")
+        j2 = self.enqueue(url="https://github.com/o/r/issues/6")
+        self.coord.tick()
+        self.assertEqual(self.refresh(j2).state, State.RUNNING)
+        (self.remote_job(j2) / ".terminal").write_text("finished")
+        self.set_pr_files(9, ["src/shared.py", "README.md"])
+        self.set_pr_files(10, ["src/shared.py", "docs/x.md"])
+        self.set_graphql(prs=[{"number": 10,
+                               "url": "https://github.com/o/r/pull/10",
+                               "state": "OPEN",
+                               "headRefName": "factory/issue-6-a1"}])
+        self.coord.tick()
+        self.assertEqual(self.refresh(j2).state, State.AWAITING_REVIEW)
+        bodies = [r[0] for r in self.coord.db.conn.execute(
+            "SELECT comment_body FROM outbox WHERE job_id = ? ORDER BY id",
+            (j2.id,)).fetchall()]
+        self.assertIn("overlaps #9", bodies[-1])
+        self.assertIn("src/shared.py", bodies[-1])
+        self.assertNotIn("docs/x.md", bodies[-1])
 
     def test_stage_failure_marks_failed(self):
         os.environ["STUB_FAIL"] = "stage"
@@ -633,9 +708,10 @@ class CoordinatorTest(unittest.TestCase):
     def test_stop_unconfirmed_keeps_ownership(self):
         # force-stop accepted but the run stays live (ZS_STOP_LANDS=0: the
         # stub controller never reports it stopped): park in STOPPING with
-        # the lease held — never FAILED, never released — until the executor
-        # is positively terminal.
+        # its slot held — never FAILED, never freed — until the executor is
+        # positively terminal.
         os.environ["ZS_STOP_LANDS"] = "0"
+        self.coord.cfg.max_running = 1
         job = self.enqueue()
         self.coord.tick()
         self.coord.db.conn.execute(
@@ -647,16 +723,20 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(job.state, State.STOPPING)
         self.assertIsNotNone(job.stop_requested_at)
         self.assertTrue(self.ssh_calls("factory stop"))
-        self.assertIsNotNone(self.coord.db.conn.execute(
-            "SELECT job_id FROM repo_leases WHERE job_id = ?",
-            (job.id,)).fetchone())
         self.coord.tick()  # still live -> still STOPPING (re-stop throttled)
         self.assertEqual(self.refresh(job).state, State.STOPPING)
+        # The occupied slot is the ownership proof: a queued job cannot
+        # claim while the stop is unconfirmed.
+        j2 = self.enqueue(url="https://github.com/o/r/issues/6")
+        self.coord.tick()
+        self.assertEqual(self.refresh(j2).state, State.QUEUED)
         (self.remote_job(job) / ".terminal").write_text("stopped")
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.FAILED)
         self.assertIn("deadline", job.fail_reason)
+        self.coord.tick()   # freed slot -> the queued job claims and runs
+        self.assertEqual(self.refresh(j2).state, State.RUNNING)
 
     def test_ssh_transport_drop_is_transient_not_failed(self):
         # ssh exit 255 is a transport failure — the remote verb may have run;
@@ -665,7 +745,7 @@ class CoordinatorTest(unittest.TestCase):
         job = self.enqueue()
         self.coord.tick()
         job = self.refresh(job)
-        self.assertEqual(job.state, State.CLAIMED)  # token push dropped; lease held
+        self.assertEqual(job.state, State.CLAIMED)  # token push dropped; claim stands
         os.environ["STUB_FAIL"] = ""
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.RUNNING)

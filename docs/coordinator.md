@@ -72,7 +72,7 @@ config blocks.
 | `~/factory-control/factory-config/`                  | Control's clone of this repo, pinned rev.                  |
 | `~/.config/factory-control/env`                      | Coordinator configuration (`systemd EnvironmentFile`).     |
 | `~/.config/factory-control/app.private-key.pem`      | GitHub App private key, 0600.                              |
-| `~/.local/state/factory-control/coordinator.db`      | Jobs, repo leases, comment outbox (SQLite WAL).            |
+| `~/.local/state/factory-control/coordinator.db`      | Jobs, comment outbox (SQLite WAL).                         |
 | `~/.local/state/factory-control/secrets/`            | 0700 dir; holds the re-clone token if token auth was used. |
 | `~/.ssh/factory-control{,.pub}`                      | Dedicated worker keypair; `Host` block in `~/.ssh/config`. |
 | `~/.config/systemd/user/factory-coordinator.service` | The unit.                                                  |
@@ -142,9 +142,9 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs. Propagated into `factory run` (frozen into `meta.json`) — control is authoritative, the worker default never wins |
 | `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
 | `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
-| `FACTORY_CONTROL_LEASE_MINUTES`     | `360` — one active job per repo; leases expire                    |
+| `FACTORY_CONTROL_MAX_RUNNING`       | `3` — in-flight jobs admitted at once (see Admission below)       |
 | `FACTORY_CONTROL_PR_FEEDBACK`       | `1` — `0`/`false` disables the feedback → rework loop entirely    |
-| `FACTORY_CONTROL_MAX_REWORK`        | `3` — rework rounds per job, then `needs-decision` (lease held)   |
+| `FACTORY_CONTROL_MAX_REWORK`        | `3` — rework rounds per job, then `needs-decision`                |
 | `FACTORY_CONTROL_REWORK_SUBMIT_SECONDS` | `600` — `reworking` with no new run id after this long → `needs-decision` |
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
 | `FACTORY_CONTROL_{GH,SSH,DEVENV,MINT}_BIN` | `gh` / `ssh` / `~/.nix-profile/bin/devenv` / `contrib/mint-app-token.sh` |
@@ -197,14 +197,29 @@ Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 `queued → claimed → preparing → running → verified → publishing →
 awaiting-review → merged`. Side states: `reworking` (rework submitted,
 new run id not yet bound), `stopping` (stop requested, confirmation
-pending — lease held), `closed` (PR closed without merge), `failed`,
+pending — slot held), `closed` (PR closed without merge), `failed`,
 `cancelled`, and `needs-decision` (one comment, never retried).
+
+**Admission** — `claimed` is the only reservation: there is no lock row.
+`claim_queued` admits queued jobs FIFO while fewer than `MAX_RUNNING`
+jobs sit in *in-flight* states (`claimed`, `preparing`, `running`,
+`stopping`, `reworking` — anything that holds or is about to hold a
+live run). Jobs on the same repo run concurrently; overlapping work is
+flagged, not prevented. Blocked claims log once per change of the
+blocked set (`claim deferred: …`), not per tick. Rework dispatches are
+not admission-gated — a rework continues an already-open PR — so a
+burst can briefly exceed `MAX_RUNNING`.
 
 Awaiting-review watches the PR *and* its feedback: `MERGED`/`CLOSED` →
 `factory done`; `OPEN` with new authorized review activity →
 `factory rework` (below); `OPEN` otherwise → holds. `reworking` returns
 to `running` the moment a new run id binds in the receipt, and the job
 re-climbs the normal ladder back to `awaiting-review`.
+
+When a PR is first discovered `OPEN`, the comment also notes any other
+open factory PR on the repo sharing a touched path
+(`overlaps #N: path, …; merge order matters`) — advisory only; it never
+blocks, and a failed lookup quietly produces the plain comment.
 
 ## Review feedback → rework
 
@@ -233,7 +248,7 @@ id binds (`reworking` → `running`), so a crash or lost ssh ack between
 dispatch and bind re-detects and re-dispatches the same batch — and the
 worker's live-receipt refusal resolves the race anyway (the refusal
 probe binds whatever actually landed). `MAX_REWORK` rounds per job,
-then `needs-decision` with the lease held.
+then `needs-decision`.
 
 ## Failure & recovery semantics
 
@@ -241,7 +256,7 @@ then `needs-decision` with the lease held.
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Service restart / `kill -9`               | Reconciles from DB + worker receipts; no job is resubmitted. `run` is only invoked while `receipt.json` is provably absent. |
 | Lost submit reply (ssh died during `run`) | Receipt reads `submitting`; the `observe`/`status` reconcile replays the frozen `zeroshot.argv0` — zeroshot dedups by submission key, so at most one run exists. Never a second `run` invocation. |
-| Deadline exceeded (RUNNING)               | `factory stop` → `stopping` + one escalation comment, lease held. Reconcile owns it: terminal receipt → `failed` (deadline context kept); still live → `factory stop` re-issued every `STOP_RETRY_SECONDS`. A stop request is never treated as a stop confirmation. |
+| Deadline exceeded (RUNNING)               | `factory stop` → `stopping` + one escalation comment, slot held. Reconcile owns it: terminal receipt → `failed` (deadline context kept); still live → `factory stop` re-issued every `STOP_RETRY_SECONDS`. A stop request is never treated as a stop confirmation. |
 | Worker unreachable                        | `TransientError` → job stays put, retried next tick. ssh exit 255 (transport failure) counts as unreachable — the remote verb may have run. |
 | Token expiry mid-run                      | Re-mint on control + push `secrets/github-token` every `TOKEN_REFRESH_SECONDS`. App-mode submits bind `ZEROSHOT_GITHUB_TOKEN_FILE` (no static `GH_TOKEN`, no `github` connection): the delivery adapter re-opens the file per issuance, so pushes land on a live run. Runs may exceed one hour. |
 | Merged/closed PR                          | `factory done` (self-gating — open PRs are never swept) → `merged` or `closed`. |
@@ -250,7 +265,7 @@ then `needs-decision` with the lease held.
 | Rework dispatch lost (ssh died mid-verb)  | `TransientError` → the batch cursor stays uncommitted; next tick re-detects and re-dispatches. If the first call did land a run, the retry hits the worker's live-receipt refusal — the refusal probe observes the new run id and binds it. Never two runs over one checkout. |
 | `rework` refuses (guard tripped)          | Not a failure — the refusal is the dedup/guard. Deferred and retried; 5 persistent refusals → `needs-decision` + comment. |
 | `reworking` but no run binds              | `REWORK_SUBMIT_SECONDS` with no new run id → `needs-decision` + comment; inspect the job dir on the worker. |
-| Rework round bound (`MAX_REWORK`)         | `needs-decision` + comment, lease held — a human resolves the review. |
+| Rework round bound (`MAX_REWORK`)         | `needs-decision` + comment — a human resolves the review. |
 | meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |
 
@@ -299,5 +314,6 @@ devenv --profile control shell -- python3 coordinator/coordinator.py list
 ## Deliberately absent (phase fence)
 
 No webhooks, no orchestrator/LLM triage, no multi-worker scheduling, no
-auto-merge, no dashboard, no budgets, no VM provisioning. One repo
-lease, one control service, one worker. See spec `04-coordinator.md` §7.
+auto-merge, no dashboard, no budgets, no VM provisioning. One control
+service, one worker, bounded concurrency. See spec `04-coordinator.md`
+§7.
