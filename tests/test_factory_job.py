@@ -607,6 +607,134 @@ class RepoResourcesTest(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         self.assertIn("loose.txt", p.stderr)
 
+    def test_manifest_without_nodes_falls_to_frontmatter(self):
+        # Middle precedence tier: a manifest entry naming the path but
+        # omitting `nodes` must let the skill's own frontmatter decide.
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nmetadata:\n  factory.nodes: [acceptance]\n---\n")
+        self._manifest({"skills": [{"path": ".factory/skills/foo"}]})
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["acceptance"], [str(skill.resolve())])
+        self.assertEqual(out["worker"], [])
+
+    def test_manifest_null_nodes_falls_to_frontmatter(self):
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nmetadata:\n  factory.nodes: [code]\n---\n")
+        self._manifest({"skills": [
+            {"path": ".factory/skills/foo", "nodes": None}]})
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["code"], [str(skill.resolve())])
+        self.assertEqual(out["worker"], [])
+
+    def test_nested_metadata_factory_nodes_yaml(self):
+        # The natural YAML spelling — nested maps, not a dotted literal.
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nname: x\nmetadata:\n  factory:\n    nodes: [worker]\n---\n")
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["worker"], [str(skill.resolve())])
+        self.assertEqual(out["acceptance"], [])
+
+    def test_block_scalar_text_cannot_self_declare(self):
+        # A `factory.nodes:` example inside a literal block scalar is
+        # documentation, not a declaration — the skill stays at `all`.
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nname: x\ndescription: |\n  usage example:\n"
+            "    factory.nodes: [worker]\n---\nbody\n")
+        out = json.loads(self._resolve().stdout)
+        for node in ("worker", "acceptance", "code"):
+            self.assertEqual(out[node], [str(skill.resolve())])
+
+    def test_same_indent_block_list_and_comment(self):
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nmetadata:\n  factory.nodes:  # scoped\n"
+            "  - worker  # why\n  - reviewers\n---\n")
+        out = json.loads(self._resolve().stdout)
+        s = str(skill.resolve())
+        self.assertEqual([s], out["worker"])
+        self.assertEqual([s], out["acceptance"])
+        self.assertEqual([s], out["code"])
+
+    def test_bom_and_trailing_comment_tolerated(self):
+        skill = self._skill(
+            ".factory/skills/foo",
+            "﻿---\nmetadata:\n  factory.nodes: [worker] # note\n---\n")
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["worker"], [str(skill.resolve())])
+        self.assertEqual(out["acceptance"], [])
+
+    def test_unterminated_frontmatter_fails(self):
+        self._skill(".factory/skills/foo",
+                    "---\nmetadata:\n  factory.nodes: [worker]\n")
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("unterminated", p.stderr)
+
+    def test_falsy_nonlist_manifest_keys_fail(self):
+        for bad in ({"skills": False}, {"skills": 0}, {"skills": "x"},
+                    {"extensions": True}, {"extensions": {}}, [1, 2]):
+            self._manifest(bad)
+            p = self._resolve()
+            self.assertEqual(p.returncode, 1, bad)
+            self.assertIn("factory.json", p.stderr, bad)
+            self.assertNotIn("Traceback", p.stderr)
+            (self.ws / ".factory" / "factory.json").unlink()
+
+    def test_manifest_nodes_wrong_type_fails(self):
+        self._skill(".factory/skills/foo")
+        self._manifest({"skills": [
+            {"path": ".factory/skills/foo", "nodes": 5}]})
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("nodes", p.stderr)
+        self.assertIn("skills[0]", p.stderr)
+
+    def test_absolute_in_tree_path_fails(self):
+        self._skill(".factory/skills/foo")
+        self._manifest({"skills": [{"path": str(
+            (self.ws / ".factory/skills/foo").resolve())}]})
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("absolute path", p.stderr)
+
+    def test_root_resolving_path_fails(self):
+        (self.ws / "SKILL.md").write_text("---\nname: x\n---\n")
+        for bad in (".", ""):
+            self._manifest({"skills": [{"path": bad}]})
+            p = self._resolve()
+            self.assertEqual(p.returncode, 1, bad)
+            self.assertIn("checkout root", p.stderr)
+
+    def test_factory_dirs_as_files_fail(self):
+        (self.ws / ".factory").mkdir()
+        (self.ws / ".factory" / "skills").write_text("x")
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("skills", p.stderr)
+
+    def test_symlink_escape_fails(self):
+        outside = self.ws.parent / "outside-skill"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("---\nname: x\n---\n")
+        d = self.ws / ".factory" / "skills"
+        d.mkdir(parents=True)
+        (d / "evil").symlink_to(outside)
+        p = self._resolve()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("escapes", p.stderr)
+
+    def test_missing_workspace_fails(self):
+        p = subprocess.run(
+            [sys.executable, str(IMPL), "repo-resources",
+             str(self.ws / "gone")],
+            capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("not a directory", p.stderr)
+
     def test_non_ts_extension_fails(self):
         d = self.ws / ".factory" / "extensions"
         d.mkdir(parents=True)

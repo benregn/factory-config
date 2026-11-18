@@ -196,8 +196,9 @@ copied and third-party skills need no edits:
 
 Valid targets are the exact node names `worker`, `acceptance`, `code`, plus
 the aliases `reviewers` (both verifiers) and `all`. Manifest entries override
-a skill's own `metadata.factory.nodes` frontmatter, which remains the
-self-declaration for repo-owned skills; neither present means `all`.
+a skill's own frontmatter — either a literal `factory.nodes:` key or nested
+`metadata:` -> `factory:` -> `nodes:` — which remains the self-declaration
+for repo-owned skills; neither present means `all`.
 `.agents/skills/` is only used when the manifest names it — nothing is
 bulk-loaded. All extension paths must end in `.ts` and every path must stay
 inside the checkout; `../` escapes, absolute paths, missing `SKILL.md`, and

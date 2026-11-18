@@ -1213,31 +1213,36 @@ def _node_set(value: Any, where: str) -> tuple[str, ...]:
 
 
 _FM_KEY = re.compile(r"^\s*factory\.nodes\s*:\s*(?P<val>.*)$")
+_FM_CTX = re.compile(r"^(metadata|factory)\s*:\s*$")
+_FM_NODES = re.compile(r"^nodes\s*:\s*(?P<val>.*)$")
+_FM_SCALAR = re.compile(r":\s*[|>][-+0-9]*\s*(?:#.*)?$")
+_FM_DELIM = re.compile(r"^---\s*$")
 
 
 def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
     """`metadata.factory.nodes` from a SKILL.md's frontmatter, or None.
 
-    Deliberately small parser: the key may sit at any depth (the
-    agentskills `metadata` map is the documented home); the value may be
-    a flow list `[a, b]`, a CSV scalar, or a `- item` block list.
+    Deliberately small parser covering the two shapes a repo can write:
+    a literal `factory.nodes:` key at any depth, and nested maps
+    `metadata:` -> `factory:` -> `nodes:`. The value may be a flow list
+    `[a, b]`, a CSV scalar, or a `- item` block list. Lines inside
+    `key: |`/`>` block scalars (docs, examples) are skipped so example
+    text cannot self-declare an audience.
     """
     try:
         lines = skill_md.read_text(errors="replace").splitlines()
     except OSError as e:
         raise RepoResourceError(f"{skill_md}: {e}")
-    if not lines or lines[0].strip() != "---":
+    if not lines or not _FM_DELIM.match(lines[0].lstrip("\ufeff")):
         return None
     end = next((i for i, line in enumerate(lines[1:], 1)
-                if line.strip() == "---"), None)
+                if _FM_DELIM.match(line)), None)
     if end is None:
         raise RepoResourceError(f"{skill_md}: unterminated frontmatter")
     fm = lines[1:end]
-    for i, line in enumerate(fm):
-        m = _FM_KEY.match(line)
-        if m is None:
-            continue
-        val = m.group("val").strip()
+
+    def parse_value(val: str, i: int) -> tuple[str, ...]:
+        val = re.sub(r"(^|\s)#.*$", "", val).strip()
         if val.startswith("["):
             if not val.endswith("]"):
                 raise RepoResourceError(
@@ -1245,16 +1250,53 @@ def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
             return _node_set(val[1:-1].split(","), str(skill_md))
         if val:
             return _node_set(val, str(skill_md))
-        indent = len(line) - len(line.lstrip())
         items: list[str] = []
+        indent = len(fm[i]) - len(fm[i].lstrip())
         for nxt in fm[i + 1:]:
             stripped = nxt.lstrip()
             nindent = len(nxt) - len(stripped)
-            if stripped.startswith("- ") and nindent > indent:
-                items.append(stripped[2:])
-            elif stripped:
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("- ") and nindent >= indent:
+                items.append(
+                    re.sub(r"(^|\s)#.*$", "", stripped[2:]).strip())
+            else:
                 break
         return _node_set(items, str(skill_md))
+
+    metadata_indent: int | None = None
+    factory_indent: int | None = None
+    scalar_indent: int | None = None
+    for i, line in enumerate(fm):
+        stripped = line.lstrip()
+        nindent = len(line) - len(stripped)
+        if scalar_indent is not None:
+            if not stripped or nindent > scalar_indent:
+                continue
+            scalar_indent = None
+        if not stripped or stripped.startswith("#"):
+            continue
+        if metadata_indent is not None and nindent <= metadata_indent:
+            metadata_indent = None
+            factory_indent = None
+        if factory_indent is not None and nindent <= factory_indent:
+            factory_indent = None
+        m = _FM_KEY.match(line)
+        if m is not None:
+            return parse_value(m.group("val"), i)
+        if factory_indent is not None:
+            nm = _FM_NODES.match(stripped)
+            if nm is not None:
+                return parse_value(nm.group("val"), i)
+        if _FM_SCALAR.search(stripped):
+            scalar_indent = nindent
+            continue
+        cm = _FM_CTX.match(stripped)
+        if cm is not None:
+            if cm.group(1) == "metadata":
+                metadata_indent = nindent
+            elif metadata_indent is not None:
+                factory_indent = nindent
     return None
 
 
@@ -1265,6 +1307,8 @@ def repo_resources(workspace: Path) -> dict[str, list[str]]:
     "extensions": [.ts files]} — absolute, sorted, deduplicated. Raises
     RepoResourceError on anything malformed; callers fail closed.
     """
+    if not workspace.is_dir():
+        raise RepoResourceError(f"{workspace}: not a directory")
     ws = workspace.resolve()
     out: dict[str, list[str]] = {n: [] for n in AGENT_NODES}
     out["extensions"] = []
@@ -1277,22 +1321,29 @@ def repo_resources(workspace: Path) -> dict[str, list[str]]:
             raise RepoResourceError(f"{where}: {resolved} escapes the checkout")
         return resolved
 
-    def add_skill(path: Path, nodes: tuple[str, ...] | None,
-                  where: str) -> Path:
-        resolved = _inside(path.resolve(), where)
+    def _rel(path: Path, where: str) -> Path:
+        if path.is_absolute():
+            raise RepoResourceError(
+                f"{where}: absolute path {path} — use a repo-relative path")
+        resolved = _inside((ws / path).resolve(), where)
+        if resolved == ws:
+            raise RepoResourceError(
+                f"{where}: {path!r} resolves to the checkout root")
+        return resolved
+
+    def add_skill(resolved: Path, nodes: tuple[str, ...] | None,
+                  where: str) -> None:
         md = resolved / "SKILL.md"
         if not resolved.is_dir() or not md.is_file():
-            raise RepoResourceError(f"{where}: no SKILL.md at {path}")
+            raise RepoResourceError(f"{where}: no SKILL.md at {resolved}")
         for node in (nodes if nodes is not None
                      else _skill_frontmatter_nodes(md) or AGENT_NODES):
             entry = str(resolved)
             if entry not in out[node]:
                 out[node].append(entry)
-        return resolved
 
-    def add_extension(path: Path, where: str) -> None:
-        resolved = _inside(path.resolve(), where)
-        if resolved.suffix != ".ts" or not resolved.is_file():
+    def add_extension(path: Path, where: str, resolved: Path) -> None:
+        if path.suffix != ".ts" or not resolved.is_file():
             raise RepoResourceError(f"{where}: expected a .ts file at {path}")
         entry = str(resolved)
         if entry not in out["extensions"]:
@@ -1300,30 +1351,46 @@ def repo_resources(workspace: Path) -> dict[str, list[str]]:
 
     manifest_named: set[Path] = set()
     manifest = fd / "factory.json"
+    if manifest.exists() and not manifest.is_file():
+        raise RepoResourceError(f"{manifest}: expected a JSON file, "
+                                "not a directory")
     if manifest.is_file():
         try:
             data = json.loads(manifest.read_text())
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
             raise RepoResourceError(f"{manifest}: {e}")
         if not isinstance(data, dict):
             raise RepoResourceError(f"{manifest}: expected a JSON object")
+        for key in ("skills", "extensions"):
+            if data.get(key) is not None and not isinstance(
+                    data[key], list):
+                raise RepoResourceError(
+                    f"{manifest}: {key!r} must be a list")
         for i, entry in enumerate(data.get("skills") or []):
             where = f"{manifest.name} skills[{i}]"
             if not isinstance(entry, dict) or not isinstance(
                     entry.get("path"), str):
                 raise RepoResourceError(
                     f"{where}: expected an object with a \"path\" string")
-            manifest_named.add(add_skill(
-                ws / entry["path"],
-                _node_set(entry["nodes"], where) if "nodes" in entry else None,
-                where))
+            nodes = entry.get("nodes")
+            if nodes is not None and not isinstance(nodes, (list, str)):
+                raise RepoResourceError(
+                    f"{where}: \"nodes\" must be a list or CSV string")
+            resolved = _rel(Path(entry["path"]), where)
+            add_skill(resolved,
+                      _node_set(nodes, where) if nodes is not None else None,
+                      where)
+            manifest_named.add(resolved)
         for i, ext in enumerate(data.get("extensions") or []):
             where = f"{manifest.name} extensions[{i}]"
             if not isinstance(ext, str):
                 raise RepoResourceError(f"{where}: expected a path string")
-            add_extension(ws / ext, where)
+            add_extension(Path(ext), where, _rel(Path(ext), where))
 
     skills_dir = fd / "skills"
+    if skills_dir.exists() and not skills_dir.is_dir():
+        raise RepoResourceError(
+            f"{skills_dir}: expected a directory of <name>/SKILL.md skills")
     if skills_dir.is_dir():
         for child in sorted(skills_dir.iterdir()):
             if child.resolve() in manifest_named:
@@ -1332,11 +1399,16 @@ def repo_resources(workspace: Path) -> dict[str, list[str]]:
                 raise RepoResourceError(
                     f"{child}: stray file under skills/ — "
                     "only <name>/SKILL.md directories")
-            add_skill(child, None, str(child))
+            add_skill(_inside(child.resolve(), str(child)),
+                      None, str(child))
     ext_dir = fd / "extensions"
+    if ext_dir.exists() and not ext_dir.is_dir():
+        raise RepoResourceError(
+            f"{ext_dir}: expected a directory of .ts extensions")
     if ext_dir.is_dir():
         for child in sorted(ext_dir.iterdir()):
-            add_extension(child, str(ext_dir))
+            add_extension(child, str(child), _inside(child.resolve(),
+                                                   str(child)))
 
     for key in out:
         out[key].sort()
@@ -1344,13 +1416,16 @@ def repo_resources(workspace: Path) -> dict[str, list[str]]:
 
 
 def cmd_repo_resources(args: list[str]) -> int:
-    if not args:
+    if len(args) != 1:
         print("repo-resources: workspace path required", file=sys.stderr)
         return 2
     try:
         print(json.dumps(repo_resources(Path(args[0])), indent=2))
     except RepoResourceError as e:
         print(f"repo-resources: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # OSError/TypeError — still fail closed, not a traceback
+        print(f"repo-resources: {e!r}", file=sys.stderr)
         return 1
     return 0
 

@@ -1035,8 +1035,8 @@ run() {
   local repo_res='{"worker":[],"acceptance":[],"code":[],"extensions":[]}'
   if [ -d "$workspace/.factory" ]; then
     repo_res="$(fjob repo-resources "$workspace")" \
-      || { receipt_state "$job" failed "repo resource resolution failed"; rm -f "$ACTIVE_MARKER"; fail "run: could not resolve $workspace/.factory"; }
-    note "repo resources: $(jq -r '[.worker,.acceptance,.code,.extensions|length]|add // 0' <<<"$repo_res") resource(s) from .factory/"
+      || { receipt_state "$job" failed "repo resource resolution failed"; rm -f "$ACTIVE_MARKER"; fail "run${rework:+ --rework}: could not resolve $workspace/.factory"; }
+    note "repo resources: $(jq -r '[.worker[],.acceptance[],.code[],.extensions[]] | unique | length' <<<"$repo_res") resource(s) from .factory/"
   fi
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
     --arg effort "$PI_EFFORT" --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" \
@@ -1054,6 +1054,12 @@ run() {
       else . end)
       | .workspaceCheckpoints = $checkpoints
       | if $omit_size then del(.size) else . end
+      # Repo resources append to the template args — the arrays must
+      # already exist or += would silently create a guardrail-free node.
+      | if ([.nodes.worker, .nodes.acceptance, .nodes.code
+             | .harnessConfig.args | type] | all(. == "array")) | not
+        then error("runtime template: agent nodes need harnessConfig.args arrays")
+        else . end
       | .nodes.worker.harnessConfig.args +=
           ($repo_res.worker | argpairs("--skill"))
           + ($repo_res.extensions | argpairs("--extension"))
@@ -1108,12 +1114,16 @@ run() {
                  review:{provider:$rprov, model:$rmodel, effort:$reffort},
                  size:(if $omit_size then null else $size end),
                  repoResources:$repoRes}}' \
-      >"$job/meta.json"
+      >"$job/meta.json" \
+      || { receipt_state "$job" failed "meta write failed"
+           rm -f "$ACTIVE_MARKER"; fail "run: could not write meta.json"; }
   else
     # Update the submission record in place — the runs ledger already holds
     # the prior meta verbatim. rework.frozenAt is this round's input-freeze
     # time; the observe contract measures the run deadline from it, and the
     # re-rendered runtime/lane fields reflect this round's configuration.
+    # Keep .runtime in sync with the normal-run literal above — adding a
+    # field to only one silently drops it on rework rounds.
     jq --argjson round "$round" --arg frozen "$created_at" \
       --argjson pr "$pr_num" --arg url "$pr_url" --arg key "$sub_key" \
       --arg ws "$workspace" --arg factoryRev "$factory_rev" --arg tools "$tools_pin" \

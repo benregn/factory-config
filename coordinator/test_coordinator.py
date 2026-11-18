@@ -1566,6 +1566,16 @@ class FactoryRunEnvTest(unittest.TestCase):
         # connection resolves to a static env value that shadows the file.
         runtime = json.loads((job / "runtime.json").read_text())
         self.assertNotIn("connections", runtime["nodes"]["deliver"])
+        # No .factory/ in this checkout: nothing repo-supplied is injected
+        # and the evidence slot records the empty resolution.
+        for n in ("worker", "acceptance", "code"):
+            self.assertFalse(any(
+                str(self.checkout) in a
+                for a in runtime["nodes"][n]["harnessConfig"]["args"]))
+        meta = json.loads((job / "meta.json").read_text())
+        self.assertEqual(
+            meta["runtime"]["repoResources"],
+            {"worker": [], "acceptance": [], "code": [], "extensions": []})
 
     def _make_checkout(self, name: str) -> Path:
         checkout = self.root / name
@@ -1690,16 +1700,22 @@ class FactoryRunEnvTest(unittest.TestCase):
         # `reviewers` loses); foo's [worker, reviewers] spans all three.
         self.assertIn(bar, args["worker"])
         self.assertNotIn(bar, args["acceptance"])
+        self.assertNotIn(bar, args["code"])
         self.assertIn(foo, args["worker"])
         self.assertIn(foo, args["acceptance"])
         self.assertIn(foo, args["code"])
         self.assertIn(ext, args["worker"])
         self.assertIn(ext, args["acceptance"])
         self.assertIn(ext, args["code"])
-        # Each lands as a --skill/--extension pair, not a bare token.
+        # Each lands as a --skill/--extension pair, not a bare token,
+        # and every repo arg lands AFTER the template's own guardrail
+        # flags (additive append, never a replacement).
+        for node_args in args.values():
+            self.assertEqual(node_args[0], "--no-skills", node_args)
         pairs = list(zip(args["worker"], args["worker"][1:]))
         self.assertIn(("--skill", bar), pairs)
         self.assertIn(("--extension", ext), pairs)
+        self.assertIn("3 resource(s)", p.stdout + p.stderr)
         # Evidence: meta records the resolved sets verbatim.
         meta = json.loads((job / "meta.json").read_text())
         rr = meta["runtime"]["repoResources"]
@@ -1722,6 +1738,11 @@ class FactoryRunEnvTest(unittest.TestCase):
         job = self.state / "jobs" / "o-r-issue-5-a1"
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "failed")
+        # The failure aborts before any spend: the active marker is
+        # cleared and the zeroshot stub was never invoked.
+        self.assertFalse((self.state / "active").exists())
+        self.assertFalse(self.env_log.exists())
+        self.assertFalse((job / "runtime.json").exists())
 
 
 class FactoryReworkEnvTest(unittest.TestCase):
