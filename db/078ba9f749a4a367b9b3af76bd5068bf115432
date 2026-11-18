@@ -1,0 +1,42 @@
+bin/factory
+  s_821ed625ac8b4a::t_d5864ba54cf580 1117-1119
+  s_821ed625ac8b4a::t_3a1f363913f125 1039
+  s_821ed625ac8b4a::t_db795991d3bf46 1038
+  s_821ed625ac8b4a::t_e99ece3d407318 1125-1126
+  s_821ed625ac8b4a::t_e5e3506ffc2253 1057-1058
+  s_821ed625ac8b4a::t_7e13c18f71ecf8 1059-1062
+libexec/factory_job.py
+  s_821ed625ac8b4a::t_baad0c883e35c8 1236
+  s_821ed625ac8b4a::t_a1f9381e8a40a0 1245,1261-1262
+  s_821ed625ac8b4a::t_abfb10a3862e3f 1310-1311,1324-1333,1345-1346,1354-1356,1360,1364-1368,1375-1379,1388,1391-1393,1405-1407,1410-1411
+  s_821ed625ac8b4a::t_19559a69742b4f 1334-1335,1338
+  s_821ed625ac8b4a::t_41aef5a33dcdfb 1380-1383
+  s_821ed625ac8b4a::t_608a13917e688f 1402-1403
+  s_821ed625ac8b4a::t_bf5b0591639f75 1419,1427-1428
+  s_821ed625ac8b4a::t_40a94b69147028 1216-1219,1225-1230,1239,1243-1244,1254,1258-1260,1263,1266-1299
+  s_821ed625ac8b4a::t_d99b126ee8060a 1429
+README.md
+  s_821ed625ac8b4a::t_12c451e14bc1dd 199-201
+tests/test_factory_job.py
+  s_821ed625ac8b4a::t_b6bbc3a833c5a3 610-737
+coordinator/test_coordinator.py
+  s_821ed625ac8b4a::t_c5248f2b4b6bb5 1741-1745
+  s_821ed625ac8b4a::t_b8da1e9a4c2b7e 1569-1578
+  s_821ed625ac8b4a::t_94012ed12d5aa8 1703,1710-1714,1718
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "db078ba9f749a4a367b9b3af76bd5068bf115432",
+  "prompts": {},
+  "sessions": {
+    "s_821ed625ac8b4a": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "rune-baseball",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
