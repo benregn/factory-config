@@ -79,11 +79,21 @@ ssh_do() {
     ssh -o BatchMode=yes -o ConnectTimeout=15 "$host" "$remote"
   fi
 }
+ssh_out() { # like ssh_do but returns the remote stdout
+  if [ "$DRY" = 1 ]; then
+    note "+ ssh $1 '$2'"
+    return 0
+  fi
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$1" "$2"
+}
 remote_rev() { # prints `rev` inside a remote checkout's devenv.lock; best-effort
   [ "$DRY" = 1 ] && return 0
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$1" \
     "python3 -c 'import json;print(json.load(open(\"$2/devenv.lock\"))[\"nodes\"][\"software-factory\"][\"locked\"][\"rev\"])' 2>/dev/null" \
     || true
+}
+remote_dirty() { # tracked paths differing from HEAD in the remote checkout
+  ssh_out "$1" "cd $2 && git diff --name-only HEAD"
 }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -138,6 +148,21 @@ fi
 if [ "$SKIP_WORKER" = 0 ]; then
   [ -n "$WORKER_HOST" ] || fail "worker host unset — pass --worker HOST or export FACTORY_WORKER_HOST"
   say "== worker: $WORKER_HOST ($WORKER_DRIVER)"
+  DIRTY="$(remote_dirty "$WORKER_HOST" "$WORKER_DRIVER")"
+  if [ -n "$DIRTY" ]; then
+    if [ "$DIRTY" = "devenv.lock" ]; then
+      # The mechanically-generated lock is the one file whose local mod is
+      # always superseded by design: _driver tracks the pushed repo, and pin
+      # bumps belong in the target repo (--bump), never on the worker.
+      say "    _driver has a local devenv.lock change — discarding it"
+      say "    (the pushed lock is authoritative; bump pins via --bump, not on the worker)"
+      ssh_do "$WORKER_HOST" "cd $WORKER_DRIVER && git diff -- devenv.lock | grep -E 'rev|narHash' || true; git checkout HEAD -- devenv.lock"
+    else
+      say "FAIL _driver is dirty beyond devenv.lock — resolve on the worker first:"
+      printf '%s\n' "$DIRTY" >&2
+      exit 1
+    fi
+  fi
   OLD="$(remote_rev "$WORKER_HOST" "$WORKER_DRIVER")"
   ssh_do "$WORKER_HOST" "cd $WORKER_DRIVER && git pull --ff-only && git log -1 --oneline"
   # Force profile evaluation so the fetch/realise of the new pin happens now,
@@ -157,10 +182,18 @@ fi
 if [ "$SKIP_CONTROL" = 0 ]; then
   [ -n "$CONTROL_HOST" ] || fail "control host unset — pass --control HOST or export FACTORY_CONTROL_HOST"
   say "== control: $CONTROL_HOST ($CONTROL_REPO)"
+  DIRTY="$(remote_dirty "$CONTROL_HOST" "$CONTROL_REPO")"
+  if [ -n "$DIRTY" ]; then
+    say "FAIL control checkout is dirty — resolve on the control VM first:"
+    printf '%s\n' "$DIRTY" >&2
+    exit 1
+  fi
   if [ -n "$REV" ]; then
     ssh_do "$CONTROL_HOST" "cd $CONTROL_REPO && git fetch --quiet origin && git checkout --detach $REV && git log -1 --oneline"
   else
-    ssh_do "$CONTROL_HOST" "cd $CONTROL_REPO && git pull --ff-only && git log -1 --oneline"
+    # fetch+merge (not pull --ff-only): works on a branch and on a detached
+    # --rev pin alike — ff is refused either way when the pin diverges.
+    ssh_do "$CONTROL_HOST" "cd $CONTROL_REPO && git fetch --quiet origin && git merge --ff-only origin/main && git log -1 --oneline"
   fi
   ssh_do "$CONTROL_HOST" "systemctl --user restart factory-coordinator.service"
   ssh_do "$CONTROL_HOST" "sleep 2 && systemctl --user is-active --quiet factory-coordinator.service && echo service-active"
