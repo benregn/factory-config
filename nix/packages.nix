@@ -182,6 +182,8 @@ let
       test -f $out/share/factory/resources/extensions/common.ts
       test -f $out/share/factory/libexec/factory_job.py
       test -f $out/share/factory/libexec/factory_resources.py
+      test -f $out/share/factory/libexec/factory_locks.py
+      test -f $out/share/factory/libexec/factory_files.py
       # Run the installed worker from outside the source tree, including the
       # override path. A missing job is an expected application-level error.
       mkdir -p "$TMPDIR/override" "$TMPDIR/elsewhere"
