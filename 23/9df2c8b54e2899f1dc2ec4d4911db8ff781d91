@@ -1,0 +1,19 @@
+dashboard/dashboard.py
+  s_558ecc85584bb4::t_d5e59f90b8213e 515
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "239df2c8b54e2899f1dc2ec4d4911db8ff781d91",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
