@@ -130,13 +130,17 @@ if [ -n "$BUMP_DIR" ]; then
   if ! git -C "$BUMP_DIR" diff --quiet HEAD -- devenv.lock 2>/dev/null; then
     fail "--bump: $BUMP_DIR devenv.lock already modified; commit or revert it first"
   fi
+  # The bump commit must carry the lockfile alone: a staged anything-else
+  # would otherwise ride along into the pushed commit.
+  staged="$(git -C "$BUMP_DIR" diff --cached --name-only)"
+  [ -z "$staged" ] || fail "--bump: $BUMP_DIR has unrelated staged changes — commit or unstage them first"
   run bash -c "cd \"\$1\" && devenv update software-factory" _ "$BUMP_DIR"
   if git -C "$BUMP_DIR" diff --quiet -- devenv.lock; then
     say "    pin already current — nothing to commit"
   else
     NEW_REV="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["nodes"]["software-factory"]["locked"]["rev"])' "$BUMP_DIR/devenv.lock")"
-    run git -C "$BUMP_DIR" add devenv.lock
-    run git -C "$BUMP_DIR" commit -m "Bump software-factory input to ${NEW_REV:0:7}"
+    # Scoped pathspec: only the lockfile lands, whatever the index holds.
+    run git -C "$BUMP_DIR" commit -m "Bump software-factory input to ${NEW_REV:0:7}" -- devenv.lock
     run git -C "$BUMP_DIR" push
     say "    bumped to $NEW_REV and pushed"
   fi

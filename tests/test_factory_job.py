@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -476,6 +477,102 @@ class FactoryJobDoneTest(unittest.TestCase):
         self.assertNotIn("resume lineage", p.stdout + p.stderr)
         self.assertFalse(job.exists())
 
+    # ------------------------------------------- failed rework delivery --
+    def _rework_failed_job(self) -> Path:
+        """A rework round that died before it could bind a run: `failed`
+        receipt with no runId, and the delivered round's receipt preserved
+        in the runs ledger — the record `done` must consult."""
+        job = self._job()
+        meta = json.loads((job / "meta.json").read_text())
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "failed", "submissionKey": job.name + "-r1",
+             "note": "feedback fetch failed"}))
+        (job / "runs.jsonl").write_text(json.dumps({
+            "supersededAt": "2024-06-02T00:00:00Z",
+            "receipt": {"state": "terminal", "submissionKey": job.name,
+                        "runId": "run-7"},
+            "meta": meta}) + "\n")
+        return job
+
+    def test_done_failed_rework_still_guards_open_pr(self):
+        # The failed round's receipt names no run — but the ledger proves
+        # the previous round delivered, and its PR is still open. A sweep
+        # that only trusted the current receipt would remove the job while
+        # the PR waits: refuse on the OPEN guard instead.
+        job = self._rework_failed_job()
+        p = self._done(job, "--dry-run",
+                       ZS_STATUS="terminal", GH_PR_STATE="OPEN")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("still open", p.stderr)
+        self.assertIn("run-7", p.stdout + p.stderr)
+        self.assertNotIn("never submitted", p.stdout + p.stderr)
+        self.assertTrue(job.exists())
+
+    def test_done_refuses_live_recovered_run(self):
+        # A 'failed' superseded receipt does not prove its run died — when
+        # the recovered run still reads live, the checkout may be owned.
+        job = self._rework_failed_job()
+        p = self._done(job, "--dry-run", ZS_STATUS="live")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("not terminal", p.stderr)
+        self.assertTrue(job.exists())
+
+    def test_done_failed_round_without_ledger_is_pr_free(self):
+        # Control: the same failed receipt with NO ledger entry really did
+        # never submit — the dry-run sweep plans removal as before.
+        job = self._job()
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "failed", "submissionKey": job.name + "-r1"}))
+        p = self._done(job, "--dry-run", ZS_STATUS="terminal")
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("never submitted", p.stdout + p.stderr)
+        self.assertTrue(job.exists())
+
+    # ----------------------------------------------------- lineage-check --
+    def _lc(self, job: Path, *args: str,
+            **extra_env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(IMPL), "lineage-check", str(job), *args],
+            capture_output=True, text=True,
+            env={**self.env, **extra_env})
+
+    def test_lineage_check_refuses_live_successor(self):
+        # The rework gate: the bound run is terminal but a resumed child
+        # still owns the shared checkout — the same refusal `done` gives.
+        job = self._job()
+        p = self._lc(
+            job,
+            ZS_STATUS_FILE=str(fixture("has-successor.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("run-7", successorRunId="run-child-1"),
+                _run_entry("run-child-1", phase="running",
+                           terminal=None, resumedFrom="run-7")))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("run-child-1", p.stderr)
+        self.assertIn("non-terminal", p.stderr)
+
+    def test_lineage_check_passes_terminal_chain(self):
+        job = self._job()
+        p = self._lc(
+            job,
+            ZS_STATUS_FILE=str(fixture("resumed-from.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("orig-run-1", successorRunId="run-7"),
+                _run_entry("run-7", resumedFrom="orig-run-1")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
+    def test_lineage_check_passes_without_lineage(self):
+        job = self._job()
+        p = self._lc(job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
+    def test_lineage_check_passes_unsubmitted(self):
+        job = self._job()
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "failed", "submissionKey": job.name}))
+        p = self._lc(job)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
 
 class RepoResourcesTest(unittest.TestCase):
     """`fjob repo-resources` resolves .factory/ into per-node arg paths."""
@@ -742,6 +839,165 @@ class RepoResourcesTest(unittest.TestCase):
         p = self._resolve()
         self.assertEqual(p.returncode, 1)
         self.assertIn("x.js", p.stderr)
+
+    def test_commented_context_lines_still_scope(self):
+        # A trailing `# comment` on a context line is legal YAML — the
+        # nested declaration must still resolve, not widen to all nodes.
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nmetadata:  # provenance\n  factory:  # audience\n"
+            "    nodes: [worker]\n---\n")
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["worker"], [str(skill.resolve())])
+        self.assertEqual(out["acceptance"], [])
+        self.assertEqual(out["code"], [])
+
+    def test_bare_factory_map_scopes(self):
+        # `factory:` is the audience namespace wherever the map sits — a
+        # nested nodes under it resolves like the metadata-wrapped shape.
+        skill = self._skill(
+            ".factory/skills/foo",
+            "---\nfactory:\n  nodes: [acceptance]\n---\n")
+        out = json.loads(self._resolve().stdout)
+        self.assertEqual(out["acceptance"], [str(skill.resolve())])
+        self.assertEqual(out["worker"], [])
+        self.assertEqual(out["code"], [])
+
+    def test_inline_flow_audience_fails_closed(self):
+        # Flow maps are outside the small parser's grammar — a nodes-ish
+        # key hidden inside an inline value must fail loudly, never widen.
+        for body in ("metadata: {factory: {nodes: [worker]}}",
+                     "factory: {nodes: [worker]}"):
+            self._skill(".factory/skills/foo", f"---\n{body}\n---\n")
+            p = self._resolve()
+            self.assertEqual(p.returncode, 1, body)
+            self.assertIn("factory.nodes", p.stderr)
+            shutil.rmtree(self.ws / ".factory/skills/foo")
+
+    def test_stray_nodes_key_fails_closed(self):
+        # `nodes:` outside a `factory:` mapping looks like an audience
+        # declaration the parser cannot attribute — reject, never widen.
+        for body in ("nodes: [worker]",
+                     "metadata:\n  nodes: [worker]"):
+            self._skill(".factory/skills/foo", f"---\n{body}\n---\n")
+            p = self._resolve()
+            self.assertEqual(p.returncode, 1, body)
+            self.assertIn("factory:", p.stderr)
+            shutil.rmtree(self.ws / ".factory/skills/foo")
+
+
+class UpdateVmsBumpTest(unittest.TestCase):
+    """`update-vms.sh --bump` must never push unrelated index content: it
+    refuses a pre-staged index outright and pathspec-scopes the commit."""
+
+    SCRIPT = REPO / "update-vms.sh"
+
+    def setUp(self) -> None:
+        if not all(shutil.which(t) for t in ("git", "python3", "bash")):
+            self.skipTest("git/python3/bash required")
+        self.tmp = Path(tempfile.mkdtemp())
+        root = self.tmp
+        # The script deploys its own repo first and refuses a non-dry run
+        # when local HEAD is unpushed — run a copy parked in a scratch
+        # clone whose origin is a synced bare repo.
+        self.home = root / "deployrepo"
+        self.home.mkdir()
+        shutil.copy(self.SCRIPT, self.home / "update-vms.sh")
+        self._git(self.home, "init", "-b", "main")
+        self._git(self.home, "config", "gc.auto", "0")
+        self._git(self.home, "add", "update-vms.sh")
+        self._git(self.home, "commit", "-m", "x")
+        self.home_origin = root / "home-origin.git"
+        self._git(root, "init", "--bare", "-b", "main", str(self.home_origin))
+        self._git(self.home_origin, "config", "gc.auto", "0")
+        self._git(self.home, "remote", "add", "origin", str(self.home_origin))
+        self._git(self.home, "push", "-q", "-u", "origin", "main")
+        # The target checkout --bump operates on, also pushed to a bare.
+        self.bump = root / "target"
+        self.bump.mkdir()
+        self._git(self.bump, "init", "-b", "main")
+        self._git(self.bump, "config", "gc.auto", "0")
+        (self.bump / "devenv.lock").write_text(json.dumps(
+            {"nodes": {"software-factory":
+                       {"locked": {"rev": "aaaaaaaabbbbbbbb"}}}}))
+        self._git(self.bump, "add", "devenv.lock")
+        self._git(self.bump, "commit", "-m", "base")
+        self.bump_origin = root / "bump-origin.git"
+        self._git(root, "init", "--bare", "-b", "main", str(self.bump_origin))
+        self._git(self.bump_origin, "config", "gc.auto", "0")
+        self._git(self.bump, "remote", "add", "origin", str(self.bump_origin))
+        self._git(self.bump, "push", "-q", "-u", "origin", "main")
+        # A stub devenv whose `update software-factory` rewrites the pin.
+        bins = root / "bin"
+        bins.mkdir()
+        write_exe(bins / "devenv", """#!/usr/bin/env bash
+if [ "$1" = "update" ]; then
+  python3 -c 'import json; p="devenv.lock"; d=json.load(open(p)); \\
+  d["nodes"]["software-factory"]["locked"]["rev"]="ccccccccdddddddd"; \\
+  open(p,"w").write(json.dumps(d, indent=2)+"\\n")'
+fi
+""")
+        self.env = {**os.environ,
+                    "PATH": f"{bins}:{os.environ['PATH']}"}
+
+    def tearDown(self) -> None:
+        # A just-exited `git push`/`commit` can leave a detached gc or
+        # fsmonitor child still writing into .git for a beat — retry the
+        # sweep instead of dying on a transient "directory not empty".
+        for _ in range(20):
+            try:
+                shutil.rmtree(self.tmp)
+                return
+            except OSError:
+                time.sleep(0.15)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+             "-C", str(cwd), *args], check=True, capture_output=True)
+
+    @staticmethod
+    def _git_out(cwd: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True, capture_output=True, text=True).stdout.strip()
+
+    def _update(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.home / "update-vms.sh"),
+             "--skip-control", "--skip-worker",
+             "--bump", str(self.bump), *args],
+            capture_output=True, text=True, env=self.env)
+
+    def test_bump_refuses_unrelated_staged_changes(self):
+        # An index carrying anything but devenv.lock must abort before the
+        # update runs — never sweep a stranger's staged work into the push.
+        (self.bump / "unrelated.txt").write_text("x")
+        self._git(self.bump, "add", "unrelated.txt")
+        p = self._update()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("unrelated staged", p.stderr + p.stdout)
+        self.assertEqual(self._git_out(self.bump, "rev-parse", "HEAD"),
+                         self._git_out(self.bump_origin, "rev-parse", "main"))
+
+    def test_bump_commit_is_scoped_to_the_lockfile(self):
+        # A dirty-but-unstaged tree is fine — and the pathspec-scoped
+        # commit carries the lockfile alone even if the index drifts.
+        (self.bump / "unrelated.txt").write_text("x")
+        p = self._update()
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("bumped to cccccccc", p.stdout)
+        self.assertEqual(
+            self._git_out(self.bump, "diff", "--name-only", "HEAD~1", "HEAD"),
+            "devenv.lock")
+        pushed = self._git_out(self.bump_origin, "show", "main:devenv.lock")
+        self.assertIn("cccccccc", pushed)
+        p2 = subprocess.run(
+            ["git", "-C", str(self.bump_origin), "cat-file", "-e",
+             "main:unrelated.txt"], capture_output=True)
+        self.assertNotEqual(p2.returncode, 0)
 
 
 if __name__ == "__main__":

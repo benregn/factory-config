@@ -734,6 +734,11 @@ run() {
       terminal | failed | aborted) ;;
       *) fail "run --rework: job is '$receipt_state_now' — a run may still be live; reconcile with 'factory status $job' first" ;;
     esac
+    # A terminal bound run does not prove the checkout is free: a resumed
+    # successor in its lineage may still own it. Apply the same chain
+    # liveness walk `done` uses before sweeping — refuse while any member
+    # is live or unaccountable.
+    fjob lineage-check "$job"
   else
     [ -n "$issue_url" ] || fail "run: ISSUE_URL required"
     [[ "$attempt" =~ ^[0-9]+$ ]] || fail "run: --attempt N required (integer)"
@@ -943,6 +948,32 @@ run() {
     pr_num="$(jq -r '.[0].number' <<<"$prs_json")"
     pr_url="$(jq -r '.[0].url' <<<"$prs_json")"
 
+    # Batch scope: the coordinator hands over the authorized feedback ids
+    # that triggered this round via FACTORY_REWORK_FEEDBACK — only those
+    # may reach the agent. A manual rework sets no batch and falls back to
+    # the same authorization rule the coordinator applies. Validate before
+    # anything mutates: a malformed batch must not half-start a round.
+    local fb_batch="${FACTORY_REWORK_FEEDBACK:-}"
+    if [ -n "$fb_batch" ] && ! jq -e . >/dev/null 2>&1 <<<"$fb_batch"; then
+      rm -f "$ACTIVE_MARKER"
+      fail "run --rework: FACTORY_REWORK_FEEDBACK is not valid JSON"
+    fi
+
+    # Freeze the review verbatim — the task must never depend on mutable
+    # external state. The raw fetch preserves everything, authorized or
+    # not — it is the evidence record. Fetch BEFORE the receipt is moved
+    # to the ledger and re-initialized: a fetch failure here leaves the
+    # previous round's receipt (and the delivered run id it names)
+    # authoritative, so `done` still sees the open-PR evidence it guards.
+    note "freezing review feedback on PR #$pr_num..."
+    local fb_reviews fb_inline fb_convo
+    if ! fb_reviews="$(gh_authed api "repos/$full_repo/pulls/$pr_num/reviews?per_page=100")" \
+      || ! fb_inline="$(gh_authed api "repos/$full_repo/pulls/$pr_num/comments?per_page=100")" \
+      || ! fb_convo="$(gh_authed api "repos/$full_repo/issues/$pr_num/comments?per_page=100")"; then
+      rm -f "$ACTIVE_MARKER"
+      fail "run --rework: could not fetch PR #$pr_num feedback"
+    fi
+
     # The runs ledger is the job's round history — `done` archives every
     # round's logs from it. Snapshot the current receipt+meta before the
     # receipt is re-initialized, then re-key the submission (<key>-rN: the
@@ -954,19 +985,6 @@ run() {
     [ -f "$job/zeroshot.argv0" ] && cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))" || true
     sub_key="$sub_key-r$round"
     fjob receipt-init "$job" "$sub_key"
-
-    # Freeze the review verbatim — the task must never depend on mutable
-    # external state. The graph's feedback step re-verifies authorship, so
-    # the raw fetch preserves everything, authorized or not.
-    note "freezing review feedback on PR #$pr_num..."
-    local fb_reviews fb_inline fb_convo
-    if ! fb_reviews="$(gh_authed api "repos/$full_repo/pulls/$pr_num/reviews?per_page=100")" \
-      || ! fb_inline="$(gh_authed api "repos/$full_repo/pulls/$pr_num/comments?per_page=100")" \
-      || ! fb_convo="$(gh_authed api "repos/$full_repo/issues/$pr_num/comments?per_page=100")"; then
-      receipt_state "$job" failed "feedback fetch failed"
-      rm -f "$ACTIVE_MARKER"
-      fail "run --rework: could not fetch PR #$pr_num feedback"
-    fi
     created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     jq -n --arg fetched "$created_at" --argjson pr "$pr_num" --arg url "$pr_url" \
       --argjson reviews "$fb_reviews" --argjson inline "$fb_inline" \
@@ -978,21 +996,37 @@ run() {
 
     local fb_digest issue_body
     issue_body="$(jq -r '.body // ""' "$job/issue.json" 2>/dev/null || echo "(issue snapshot missing)")"
-    fb_digest="$(jq -r '
+    # Only the batch reaches the agent; the fetch stays whole as evidence.
+    # With no coordinator batch (manual rework) the same authorization
+    # rule decides: OWNER / MEMBER / COLLABORATOR, never bots.
+    fb_digest="$(jq -r --argjson batch "${fb_batch:-null}" '
       def trunc(n): if (.|length) > n then .[:n] + "…[truncated]" else . end;
       def fmt($who; $when; $what; $id; $body):
         "### \($what) · @\($who // "?") · \($when // "?") · id \($id)\n\($body | trunc(4000))";
-      ([ .reviews[] | {t:(.submitted_at // .created_at // ""),
+      def authz:
+        (.user // {}) as $u
+        | ($u.type // "") != "Bot"
+          and (($u.login // "") | endswith("[bot]") | not)
+          and ((.author_association // "")
+               | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR");
+      # Batch present -> the ids are authoritative per stream (an absent
+      # key scopes that stream to nothing); no batch -> the authz rule.
+      def scope($key):
+        if $batch == null then null else ($batch[$key] // []) end;
+      def pick($ids):
+        if $ids == null then select(authz)
+        else select(.id as $i | $ids | index($i) != null) end;
+      ([ .reviews[] | pick(scope("reviews")) | {t:(.submitted_at // .created_at // ""),
            s:fmt(.user.login; .submitted_at // .created_at;
                  "review: \(.state)"; .id; .body // "")} ]
-       + [ .reviewComments[] | {t:(.created_at // ""),
+       + [ .reviewComments[] | pick(scope("pull")) | {t:(.created_at // ""),
            s:fmt(.user.login; .created_at;
                  "inline comment on \(.path):\(.line // .original_line // "?")";
                  .id; .body // "")} ]
-       + [ .issueComments[] | {t:(.created_at // ""),
+       + [ .issueComments[] | pick(scope("issue")) | {t:(.created_at // ""),
            s:fmt(.user.login; .created_at; "comment"; .id; .body // "")} ])
       | sort_by(.t) | map(.s) | join("\n\n")' "$job/feedback-r$round.json")"
-    [ -n "$fb_digest" ] || fb_digest="(no feedback items in the frozen fetch — inspect the PR conversation directly if unsure what to address)"
+    [ -n "$fb_digest" ] || fb_digest="(no feedback items in this round's authorized batch — the frozen fetch holds the full record; inspect the PR directly if unsure what to address)"
 
     jq -n \
       --arg task "$(

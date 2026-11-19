@@ -142,7 +142,7 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs. Propagated into `factory run` (frozen into `meta.json`) — control is authoritative, the worker default never wins |
 | `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
 | `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
-| `FACTORY_CONTROL_MAX_RUNNING`       | `3` — in-flight jobs admitted at once (see Admission below)       |
+| `FACTORY_CONTROL_MAX_RUNNING`       | `1` — in-flight jobs admitted at once; keep 1 until worker locking is job-scoped (see Admission below) |
 | `FACTORY_CONTROL_PR_FEEDBACK`       | `1` — `0`/`false` disables the feedback → rework loop entirely    |
 | `FACTORY_CONTROL_MAX_REWORK`        | `3` — rework rounds per job, then `needs-decision`                |
 | `FACTORY_CONTROL_REWORK_SUBMIT_SECONDS` | `600` — `reworking` with no new run id after this long → `needs-decision` |
@@ -204,11 +204,14 @@ pending — slot held), `closed` (PR closed without merge), `failed`,
 `claim_queued` admits queued jobs FIFO while fewer than `MAX_RUNNING`
 jobs sit in *in-flight* states (`claimed`, `preparing`, `running`,
 `stopping`, `reworking` — anything that holds or is about to hold a
-live run). Jobs on the same repo run concurrently; overlapping work is
-flagged, not prevented. Blocked claims log once per change of the
-blocked set (`claim deferred: …`), not per tick. Rework dispatches are
-not admission-gated — a rework continues an already-open PR — so a
-burst can briefly exceed `MAX_RUNNING`.
+live run). The default of 1 is a safety property, not a throughput
+choice: the worker's `active` marker is machine-wide and refuses a
+second submission before any receipt exists — which the coordinator
+can only record as a failure, not a deferral. Raise `MAX_RUNNING`
+only once worker locking is job-scoped. Blocked claims log once per
+change of the blocked set (`claim deferred: …`), not per tick. Rework
+dispatches are not admission-gated — a rework continues an
+already-open PR — so a burst can briefly exceed `MAX_RUNNING`.
 
 Awaiting-review watches the PR *and* its feedback: `MERGED`/`CLOSED` →
 `factory done`; `OPEN` with new authorized review activity →
@@ -235,13 +238,20 @@ everything already on the PR belongs to the run that delivered it.
 
 Authorized new items dispatch `factory rework JOB_DIR` on the worker —
 a fresh run on the same checkout, branch, and PR (delivery rediscovers
-the open PR; nothing new is created). The worker verb refuses when the
-prior receipt isn't provably terminal, the checkout is dirty or
-diverged from `origin/<branch>`, or no single open PR exists on the
-delivery branch. Inside the rework run, zeroshot delivery's `consider`
-loop owns dispositions, replies ("addressed in <sha>"), and thread
-resolution — the worker model is explicitly told not to touch
-conversations.
+the open PR; nothing new is created). The dispatch hands the worker the
+authorized batch ids (`FACTORY_REWORK_FEEDBACK`): the worker freezes
+the full feedback fetch as evidence but digests only the batch into the
+run's task, so one authorized comment cannot turn unrelated,
+unauthorized comments into agent instructions (a manual rework with no
+batch applies the same authorization rule). The worker verb refuses
+when the prior receipt isn't provably terminal, the bound run's resume
+lineage has a live or unaccounted-for member (the same chain walk
+`done` applies — a resumed successor may still own the checkout), the
+checkout is dirty or diverged from `origin/<branch>`, or no single open
+PR exists on the delivery branch. Inside the rework run, zeroshot
+delivery's `consider` loop owns dispositions, replies ("addressed in
+<sha>"), and thread resolution — the worker model is explicitly told
+not to touch conversations.
 
 Dedup is cursor-based: `feedback_cursor` commits only when the new run
 id binds (`reworking` → `running`), so a crash or lost ssh ack between
@@ -265,6 +275,7 @@ then `needs-decision`.
 | Rework dispatch lost (ssh died mid-verb)  | `TransientError` → the batch cursor stays uncommitted; next tick re-detects and re-dispatches. If the first call did land a run, the retry hits the worker's live-receipt refusal — the refusal probe observes the new run id and binds it. Never two runs over one checkout. |
 | `rework` refuses (guard tripped)          | Not a failure — the refusal is the dedup/guard. Deferred and retried; 5 persistent refusals → `needs-decision` + comment. |
 | `reworking` but no run binds              | `REWORK_SUBMIT_SECONDS` with no new run id → `needs-decision` + comment; inspect the job dir on the worker. |
+| Rework round dies before binding a run    | The new round's receipt has no runId, but `done` recovers the previous delivery identity from the runs ledger — the open-PR guard still verifies the delivered PR and refuses while it is open. |
 | Rework round bound (`MAX_REWORK`)         | `needs-decision` + comment — a human resolves the review. |
 | meta.json unreadable at submit            | `TransientError` → advance defers; the RUNNING transition never invents workspace/deadline fallbacks. |
 | Ineligible labeled issue                  | one `needs-decision` comment; never retried.                                                                                |

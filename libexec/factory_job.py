@@ -413,6 +413,86 @@ def _resume_chain(run_id: str, runs: dict[str, Any]) -> list[str]:
     return ordered + sorted(members - set(ordered))
 
 
+def lineage_obstruction(out: Out, verb: str, run_id: str,
+                        st: dict[str, Any], force: bool = False
+                        ) -> tuple[list[str], dict[str, Any] | None]:
+    """The resume-lineage liveness gate shared by `done` (before the sweep)
+    and `lineage-check` (before a rework round takes the checkout).
+
+    Every run in the bound run's chain shares the one checkout — the
+    receipt tracks the bound run only, so a terminal bound run does not
+    prove the workspace is free. Returns (chain, runs) for the caller's
+    evidence record; exits via out.fail — or warns under --force — while
+    any member beyond the bound run is live or unaccountable."""
+    lin = get_lineage(st)
+    if not (lin.get("resumedFrom") or lin.get("successorRunId")):
+        return [], None
+    runs = _zeroshot_runs()
+    if runs is None:
+        msg = (f"{verb}: run {run_id} has resume lineage "
+               f"(resumedFrom={lin.get('resumedFrom')}, "
+               f"successorRunId={lin.get('successorRunId')}) but "
+               "`zeroshot list` is unreadable — the chain cannot be "
+               "proven terminal; refusing")
+        if force:
+            out.warn(msg + " — --force proceeding anyway")
+            return [], None
+        out.fail(msg + (" (retry, or --force)" if verb == "done"
+                        else " (retry)"))
+    # The bound run's own links come from its (fresher) status observation
+    # — inject it so a run absent from `zeroshot list` still expands the
+    # chain.
+    chain = _resume_chain(run_id, {**runs, run_id: st})
+    live, dangling = [], []
+    for rid in chain:
+        if rid == run_id:
+            continue  # the bound run's terminality is the caller's gate
+        rec = runs.get(rid)
+        if rec is None:
+            dangling.append(rid)
+        elif not run_terminal(rec):
+            live.append(rid)
+    if live or dangling:
+        bits = []
+        if live:
+            bits.append("non-terminal runs: " + ", ".join(live))
+        if dangling:
+            bits.append("lineage runs missing from `zeroshot list`: "
+                        + ", ".join(dangling))
+        msg = (f"{verb}: run {run_id} has resume lineage; "
+               + "; ".join(bits)
+               + " — another run may still own this checkout; refusing")
+        if force:
+            out.warn(msg + " — --force proceeding anyway")
+        else:
+            out.fail(msg + (" (settle the chain, or --force)"
+                            if verb == "done" else " (settle the chain)"))
+    elif len(chain) > 1:
+        out.note(f"resume lineage terminal "
+                 f"({len(chain)} runs): {', '.join(chain)}")
+    return chain, runs
+
+
+def _ledger_run_id(job: Path) -> str:
+    """The newest runId in the job's runs ledger — the delivery identity
+    of the last round that actually bound a run. Receipts are per-round:
+    a rework round that dies before submitting leaves a receipt with no
+    runId, and must not erase the evidence that an earlier round
+    delivered."""
+    try:
+        lines = (job / "runs.jsonl").read_text().splitlines()
+    except OSError:
+        return ""
+    run_id = ""
+    for line in lines:
+        rec = _json_maybe(line)
+        rid = ((rec.get("receipt") or {}).get("runId")
+               if isinstance(rec, dict) else None)
+        if rid:
+            run_id = rid
+    return run_id
+
+
 # ------------------------------------------------------------- reconcile --
 
 class Ctx:
@@ -833,6 +913,27 @@ def cmd_stop(args: list[str], out: Out) -> int:
     return 2
 
 
+def cmd_lineage_check(args: list[str], out: Out) -> int:
+    """`lineage-check JOB_DIR` — nonzero while the bound run's resume chain
+    has a live or unaccountable member. `run --rework` gates on it: a
+    terminal receipt proves only that the bound run finished, not that a
+    resumed successor released the shared checkout."""
+    arg = args[0] if args else None
+    job = _resolve_job(arg, out, "lineage-check", list_jobs=False)
+    if job is None:
+        return 1
+    if not (job / "receipt.json").exists():
+        out.fail(f"lineage-check: {job} is not a factory job directory")
+    receipt = _json_file(job / "receipt.json") or {}
+    run_id = receipt.get("runId") or ""
+    if not run_id:
+        return 0   # never submitted — no run can hold the checkout
+    st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
+    if st is not None:
+        lineage_obstruction(out, "lineage-check", run_id, st)
+    return 0
+
+
 def cmd_done(args: list[str], out: Out) -> int:
     force = 0
     archive = 1
@@ -909,6 +1010,24 @@ def cmd_done(args: list[str], out: Out) -> int:
     runs: dict[str, Any] | None = None
     chain: list[str] = []
     if not run_id and state != "submitting":
+        # The receipt records the CURRENT round only — a rework round that
+        # failed before binding a run leaves no runId even though the round
+        # it superseded did deliver. Recover that delivery identity from
+        # the runs ledger so the open-PR guard cannot be bypassed.
+        run_id = _ledger_run_id(job)
+        if run_id:
+            st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
+            if st is not None and not run_terminal(st):
+                msg = (f"done: prior round's run {run_id} (recovered from "
+                       "the runs ledger) is not terminal — it may still own "
+                       "the checkout; refusing to sweep")
+                if force:
+                    out.warn(msg + " — --force proceeding anyway")
+                else:
+                    out.fail(msg + " (settle it, or --force)")
+            out.note(f"current round bound no run — recovered prior "
+                     f"delivered run {run_id} from the runs ledger")
+    if not run_id and state != "submitting":
         out.note("job never submitted (no run id) — no delivered PR possible")
     else:
         if st is None and run_id:
@@ -920,54 +1039,8 @@ def cmd_done(args: list[str], out: Out) -> int:
             # run table in one call; the closure over resumedFrom /
             # successorRunId reaches every descendant branch. Runs that
             # cannot be accounted for keep the sweep fail-closed.
-            lin = get_lineage(st)
-            if lin.get("resumedFrom") or lin.get("successorRunId"):
-                runs = _zeroshot_runs()
-                if runs is None:
-                    msg = (f"done: run {run_id} has resume lineage "
-                           f"(resumedFrom={lin.get('resumedFrom')}, "
-                           f"successorRunId={lin.get('successorRunId')}) but "
-                           "`zeroshot list` is unreadable — the chain cannot "
-                           "be proven terminal; refusing to sweep")
-                    if force:
-                        out.warn(msg + " — --force proceeding anyway")
-                    else:
-                        out.fail(msg + " (retry, or --force)")
-                else:
-                    # The bound run's own links come from its (fresher)
-                    # status observation — inject it so a run absent from
-                    # `zeroshot list` still expands the chain.
-                    chain = _resume_chain(run_id, {**runs, run_id: st})
-                    live, dangling = [], []
-                    for rid in chain:
-                        if rid == run_id:
-                            continue  # gate 1 proved the bound run
-                        rec = runs.get(rid)
-                        if rec is None:
-                            dangling.append(rid)
-                        elif not run_terminal(rec):
-                            live.append(rid)
-                    if live or dangling:
-                        bits = []
-                        if live:
-                            bits.append(
-                                "non-terminal runs: " + ", ".join(live))
-                        if dangling:
-                            bits.append("lineage runs missing from "
-                                        "`zeroshot list`: "
-                                        + ", ".join(dangling))
-                        msg = (f"done: run {run_id} has resume lineage; "
-                               + "; ".join(bits)
-                               + " — sweeping could delete a workspace in "
-                                 "use or archive incomplete evidence; "
-                                 "refusing")
-                        if force:
-                            out.warn(msg + " — --force proceeding anyway")
-                        else:
-                            out.fail(msg + " (settle the chain, or --force)")
-                    elif len(chain) > 1:
-                        out.note(f"resume lineage terminal "
-                                 f"({len(chain)} runs): {', '.join(chain)}")
+            chain, runs = lineage_obstruction(
+                out, "done", run_id, st, force=bool(force))
             pr_url = next(
                 (u for u in collect_urls(st) if _PR_URL_RE.search(u)), "")
             if pr_url:
@@ -1213,7 +1286,14 @@ def _node_set(value: Any, where: str) -> tuple[str, ...]:
 
 
 _FM_KEY = re.compile(r"^\s*factory\.nodes\s*:\s*(?P<val>.*)$")
-_FM_CTX = re.compile(r"^(metadata|factory)\s*:\s*$")
+# A context line ends after the colon — a trailing `# comment` is valid
+# YAML and must still open the nested mapping.
+_FM_CTX = re.compile(r"^(metadata|factory)\s*:\s*(?:#.*)?$")
+# The same keys carrying an inline value: a flow map the small parser
+# cannot see into.
+_FM_CTX_INLINE = re.compile(r"^(metadata|factory)\s*:\s*(?P<val>\S.*)$")
+# A nested key inside an inline value — the value may hide an audience.
+_FM_NESTED = re.compile(r"\b(?:nodes|factory)\s*:")
 _FM_NODES = re.compile(r"^nodes\s*:\s*(?P<val>.*)$")
 _FM_SCALAR = re.compile(r":\s*[|>][-+0-9]*\s*(?:#.*)?$")
 _FM_DELIM = re.compile(r"^---\s*$")
@@ -1222,12 +1302,19 @@ _FM_DELIM = re.compile(r"^---\s*$")
 def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
     """`metadata.factory.nodes` from a SKILL.md's frontmatter, or None.
 
-    Deliberately small parser covering the two shapes a repo can write:
-    a literal `factory.nodes:` key at any depth, and nested maps
-    `metadata:` -> `factory:` -> `nodes:`. The value may be a flow list
-    `[a, b]`, a CSV scalar, or a `- item` block list. Lines inside
+    Deliberately small parser covering the shapes a repo can write: a
+    literal `factory.nodes:` key at any depth, and `nodes:` nested under
+    a `factory:` mapping wherever that mapping sits (the documented
+    `metadata:` -> `factory:` -> `nodes:` shape, or a bare/deeper
+    `factory:` map — `factory` is the audience namespace). The value may
+    be a flow list `[a, b]`, a CSV scalar, or a `- item` block list, and
+    context lines tolerate trailing `# comments`. Lines inside
     `key: |`/`>` block scalars (docs, examples) are skipped so example
-    text cannot self-declare an audience.
+    text cannot self-declare an audience. Anything that LOOKS like an
+    audience declaration the parser cannot see into — a `nodes:` key
+    outside a `factory:` mapping, or `nodes:`/`factory:` hidden inside an
+    inline `metadata:`/`factory:` value — is rejected, never silently
+    defaulted to all nodes.
     """
     try:
         lines = skill_md.read_text(errors="replace").splitlines()
@@ -1264,7 +1351,6 @@ def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
                 break
         return _node_set(items, str(skill_md))
 
-    metadata_indent: int | None = None
     factory_indent: int | None = None
     scalar_indent: int | None = None
     for i, line in enumerate(fm):
@@ -1276,27 +1362,38 @@ def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
             scalar_indent = None
         if not stripped or stripped.startswith("#"):
             continue
-        if metadata_indent is not None and nindent <= metadata_indent:
-            metadata_indent = None
-            factory_indent = None
         if factory_indent is not None and nindent <= factory_indent:
             factory_indent = None
         m = _FM_KEY.match(line)
         if m is not None:
             return parse_value(m.group("val"), i)
-        if factory_indent is not None:
-            nm = _FM_NODES.match(stripped)
-            if nm is not None:
-                return parse_value(nm.group("val"), i)
+        nm = _FM_NODES.match(stripped)
+        if nm is not None:
+            if factory_indent is None:
+                raise RepoResourceError(
+                    f"{skill_md}: `nodes:` outside a `factory:` mapping — "
+                    "cannot tell whether it declares an audience; write "
+                    "`metadata.factory.nodes` or a literal `factory.nodes:` "
+                    "key")
+            return parse_value(nm.group("val"), i)
         if _FM_SCALAR.search(stripped):
             scalar_indent = nindent
             continue
         cm = _FM_CTX.match(stripped)
         if cm is not None:
-            if cm.group(1) == "metadata":
-                metadata_indent = nindent
-            elif metadata_indent is not None:
+            # `factory:` opens the audience mapping at any depth;
+            # `metadata:` needs no tracking — its nested `factory:` is
+            # found on the way down.
+            if cm.group(1) == "factory":
                 factory_indent = nindent
+            continue
+        im = _FM_CTX_INLINE.match(stripped)
+        if im is not None and _FM_NESTED.search(im.group("val")):
+            raise RepoResourceError(
+                f"{skill_md}: `{stripped.strip()}` hides a nested "
+                "nodes/factory key in an inline value the small parser "
+                "cannot read — write nested maps or a literal "
+                "`factory.nodes:` key")
     return None
 
 
@@ -1442,6 +1539,8 @@ def main(argv: list[str]) -> int:
         return cmd_status(args, Out())
     if verb == "stop":
         return cmd_stop(args, Out())
+    if verb == "lineage-check":
+        return cmd_lineage_check(args, Out())
     if verb == "done":
         return cmd_done(args, Out())
     # Contract plumbing for bin/factory's run verb — the module owns every

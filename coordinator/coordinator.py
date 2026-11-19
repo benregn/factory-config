@@ -183,8 +183,15 @@ class Config:
     deadline_minutes: int = 240            # pure runaway guard — mid-run
                                            # token refresh removes the 1h
                                            # installation-token ceiling
-    max_running: int = 3                 # in-flight jobs admitted at once;
-                                         # states holding a live run count
+    max_running: int = 1                 # in-flight jobs admitted at once.
+                                         # Keep at 1: the worker's
+                                         # machine-wide `active` marker
+                                         # refuses a second submission
+                                         # (before any receipt exists, so a
+                                         # refused job reads as FAILED, not
+                                         # deferred) — raise this only once
+                                         # worker locking is job-scoped.
+                                         # States holding a live run count.
     tick_seconds: int = 30
     poll_seconds: int = 60
     ready_label: str = "factory:ready"
@@ -249,7 +256,7 @@ class Config:
             app_key=env.get("FACTORY_APP_KEY", ""),
             gh_token=env.get("FACTORY_CONTROL_GH_TOKEN", ""),
             deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "240")),
-            max_running=int(env.get("FACTORY_CONTROL_MAX_RUNNING", "3")),
+            max_running=int(env.get("FACTORY_CONTROL_MAX_RUNNING", "1")),
             tick_seconds=int(env.get("FACTORY_CONTROL_TICK_SECONDS", "30")),
             poll_seconds=int(env.get("FACTORY_CONTROL_POLL_SECONDS", "60")),
             ready_label=env.get("FACTORY_CONTROL_READY_LABEL", "factory:ready"),
@@ -1091,8 +1098,12 @@ class Coordinator:
                 f"repos/{job.repo}/pulls/{job.pr_number}/comments",
                 f"repos/{job.repo}/issues/{job.pr_number}/comments"):
             try:
+                # `--method GET` is load-bearing: `gh api` defaults to POST
+                # whenever -f/-F fields are passed, so a bare `-f per_page`
+                # would POST these read endpoints (a mutation attempt, not a
+                # fetch) and the read would fail — or worse, create.
                 payload = json.loads(self.runner.gh(
-                    "api", endpoint, "-f", "per_page=100"))
+                    "api", "--method", "GET", endpoint, "-f", "per_page=100"))
             except json.JSONDecodeError as e:
                 raise TransientError(
                     f"feedback fetch unparsable ({endpoint}): {e}") from e
@@ -1110,28 +1121,34 @@ class Coordinator:
         return (item.get("author_association") or "") in \
             Coordinator._FEEDBACK_OK_ASSOC
 
-    def _new_feedback(self, job: Job) -> tuple[str, int]:
-        """(cursor_json, actionable_count): authorized non-bot items above
-        the committed watermark. The first sighting baselines — everything
-        already on the PR when AWAITING_REVIEW was entered belongs to the
-        run that delivered it (its own in-window loop), not to us."""
+    def _new_feedback(self, job: Job) -> tuple[str, dict[str, list[int]]]:
+        """(cursor_json, batch): the committed watermark and, keyed by
+        stream, the ids of the authorized non-bot items above it. The batch
+        is the ONLY feedback a rework run may act on — the frozen fetch
+        keeps every comment as evidence, but one authorized item must not
+        turn unrelated, unauthorized comments into agent instructions. The
+        first sighting baselines — everything already on the PR when
+        AWAITING_REVIEW was entered belongs to the run that delivered it
+        (its own in-window loop), not to us."""
         reviews, inline, convo = self._feedback_streams(job)
         cur = json.loads(job.feedback_cursor) if job.feedback_cursor else {}
         first = job.feedback_cursor is None
-        n_reviews = sum(
-            1 for r in reviews
-            if (r.get("id") or 0) > cur.get("reviews", 0)
-            and r.get("submitted_at")   # submitted review, not a draft
-            and r.get("state") in ("CHANGES_REQUESTED", "COMMENTED")
-            and self._authorized(r))
-        n_inline = sum(
-            1 for c in inline
-            if (c.get("id") or 0) > cur.get("pull", 0)
-            and self._authorized(c))
-        n_convo = sum(
-            1 for c in convo
-            if (c.get("id") or 0) > cur.get("issue", 0)
-            and self._authorized(c))
+        batch = {
+            "reviews": [
+                r["id"] for r in reviews
+                if (r.get("id") or 0) > cur.get("reviews", 0)
+                and r.get("submitted_at")   # submitted review, not a draft
+                and r.get("state") in ("CHANGES_REQUESTED", "COMMENTED")
+                and self._authorized(r)],
+            "pull": [
+                c["id"] for c in inline
+                if (c.get("id") or 0) > cur.get("pull", 0)
+                and self._authorized(c)],
+            "issue": [
+                c["id"] for c in convo
+                if (c.get("id") or 0) > cur.get("issue", 0)
+                and self._authorized(c)],
+        }
         new_cur = json.dumps({
             "reviews": max(
                 [cur.get("reviews", 0)] + [r.get("id") or 0 for r in reviews]),
@@ -1140,12 +1157,15 @@ class Coordinator:
             "issue": max(
                 [cur.get("issue", 0)] + [c.get("id") or 0 for c in convo]),
         })
-        return new_cur, 0 if first else n_reviews + n_inline + n_convo
+        if first:
+            batch = {"reviews": [], "pull": [], "issue": []}
+        return new_cur, batch
 
     def _maybe_rework(self, job: Job) -> None:
         if not self.cfg.pr_feedback or not job.job_dir:
             return
-        cursor, items = self._new_feedback(job)
+        cursor, batch = self._new_feedback(job)
+        items = sum(len(v) for v in batch.values())
         if not items:
             if cursor != job.feedback_cursor:
                 self.db.update(job, feedback_cursor=cursor)
@@ -1159,9 +1179,10 @@ class Coordinator:
                 f"factory: needs-decision — new authorized feedback on {job.pr_url} but all {self.cfg.max_rework} rework rounds are used; a human must resolve the review.")
             self.log(f"job {job.submission_key}: rework bound reached — needs-decision")
             return
-        self._dispatch_rework(job, cursor, items)
+        self._dispatch_rework(job, cursor, items, batch)
 
-    def _dispatch_rework(self, job: Job, cursor: str, items: int) -> None:
+    def _dispatch_rework(self, job: Job, cursor: str, items: int,
+                         batch: dict[str, list[int]]) -> None:
         # Persist the in-flight batch cursor BEFORE the remote call: a crash
         # between worker submit and this transition must not lose which batch
         # went out. It commits to feedback_cursor only when the new run id
@@ -1171,9 +1192,13 @@ class Coordinator:
         try:
             if self.cfg.app_id:  # the PR may have sat for days — fresh token
                 self.runner.install_token(self.runner.mint())
+            # The batch ids scope the rework task: the worker freezes the
+            # full feedback fetch as evidence but digests only this
+            # authorized set into the agent's instructions.
             self.runner.factory(
                 self.cfg.driver_dir, "rework", job.job_dir or "",
-                timeout=self.cfg.ssh_timeout)
+                timeout=self.cfg.ssh_timeout,
+                env={"FACTORY_REWORK_FEEDBACK": json.dumps(batch)})
         except TransientError:
             raise   # outcome unknown — next tick re-detects the same batch
         except FactoryError as e:

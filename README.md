@@ -41,7 +41,8 @@ factory-config/
 - Native delivery is the only PR publisher: `--template software-change --pr`
   under a GitHub App identity, with PR feedback mode `consider` on every run.
   The person reviews and merges; no auto-merge, no personal-identity
-  fallback, bounded concurrent jobs per machine (`FACTORY_CONTROL_MAX_RUNNING`).
+  fallback, one job at a time per machine (`FACTORY_CONTROL_MAX_RUNNING`
+  stays 1 while the worker's `active` marker is machine-wide).
   Review feedback splits at the run
   boundary: inside a run, zeroshot delivery's `consider` loop routes
   authorized findings through worker+reviewers and posts/resolves threads
