@@ -68,14 +68,14 @@ whose truth is merely unclear. `status --json` is an alias.
 from __future__ import annotations
 
 if __package__:
-    from .factory_observation import CONTRACT, build_observation
+    from .factory_observation import CONTRACT, build_observation as _build_observation
     from .factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
                                  run_terminal, terminal_result, term_text)
     from .factory_resources import cmd_repo_resources
     from .factory_files import _atomic_json, _json_file, parse_iso, utcnow
     from .factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 else:
-    from factory_observation import CONTRACT, build_observation
+    from factory_observation import CONTRACT, build_observation as _build_observation
     from factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
                                 run_terminal, terminal_result, term_text)
     from factory_resources import cmd_repo_resources
@@ -742,6 +742,11 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
 
 # ------------------------------------------------------------ contract ----
 
+def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
+    """Project reconciled state using the worker's lazy version probe."""
+    return _build_observation(job, ctx, zs_major)
+
+
 # ----------------------------------------------------------------- verbs --
 
 def _list_known_jobs(print_fn=print) -> None:
@@ -787,7 +792,7 @@ def cmd_status(args: list[str], out: Out) -> int:
         return 0
     ctx = reconcile(job, out)
     if json_mode:
-        print(json.dumps(build_observation(job, ctx, zs_major), indent=2))
+        print(json.dumps(build_observation(job, ctx), indent=2))
         return 0
     return ctx.rc
 
@@ -805,7 +810,7 @@ def cmd_observe(args: list[str], out: Out) -> int:
     if job is None:
         return 1
     ctx = reconcile(job, out)
-    print(json.dumps(build_observation(job, ctx, zs_major), indent=2))
+    print(json.dumps(build_observation(job, ctx), indent=2))
     return 0
 
 
