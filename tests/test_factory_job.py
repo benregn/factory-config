@@ -254,6 +254,24 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertRaises(json.JSONDecodeError, json.loads, p.stdout)
 
+    def test_stop_expect_run_mismatch_refuses(self):
+        # --expect-run binds the previewed run; a re-bound receipt
+        # refuses before zeroshot is ever invoked.
+        job = self._job(run_id="run-7")
+        p = self._verb("stop", str(job), "--expect-run=run-OTHER",
+                       ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("refusing", p.stderr)
+        self.assertIn("run-7", p.stderr)
+        self.assertNotIn("force-stopping", p.stderr)
+
+    def test_stop_expect_run_match_proceeds(self):
+        job = self._job(run_id="run-7")
+        p = self._verb("stop", str(job), "--expect-run=run-7",
+                       ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertNotIn("refusing", p.stderr)
+        self.assertIn("force-stopping run run-7", p.stdout)
+
     def test_status_human_render_is_not_json(self):
         job = self._job()
         p = self._verb("status", str(job),
@@ -391,6 +409,26 @@ class FactoryJobDoneTest(unittest.TestCase):
                 .read().decode())
         self.assertIn("===== run orig-run-1 =====", logs)
         self.assertIn("===== run run-7 =====", logs)
+
+    def test_done_expect_run_mismatch_refuses(self):
+        job = self._job()
+        p = self._done(job, "--expect-run=run-OTHER",
+                       ZS_STATUS_FILE=str(fixture("resumed-from.json")))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("refusing", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())
+
+    def test_done_expect_run_match_sweeps(self):
+        job = self._job()
+        p = self._done(
+            job, "--expect-run=run-7", "--dry-run",
+            ZS_STATUS_FILE=str(fixture("resumed-from.json")),
+            ZS_LIST_FILE=self._list_file(
+                _run_entry("orig-run-1", successorRunId="run-7"),
+                _run_entry("run-7", resumedFrom="orig-run-1")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertNotIn("refusing", p.stderr)
+        self.assertTrue((job / "receipt.json").exists())  # dry-run
 
     def test_done_refuses_live_sibling(self):
         # The bound run's successor is still running in the shared

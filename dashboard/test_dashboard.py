@@ -69,6 +69,7 @@ JSON
   *"zeroshot checkpoints"*)
     echo '{"checkpoints":[{"id":"cp-1"},{"id":"cp-2"}]}' ;;
   *run-fail*) printf 'boom: no such run\n__FACTORY_RC__1\n' ;;
+  *run-hang*) printf 'tail kept\n__FACTORY_RC__137\n' ;;
   *"zeroshot logs"*)
     printf 'line one\nline two\nSummary: all good\n__FACTORY_RC__0\n' ;;
   *"zeroshot resume"*) echo '{"runId":"run-43"}' ;;
@@ -309,6 +310,13 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("exited 1", str(ctx.exception))
         self.assertIn("boom", str(ctx.exception))
 
+    def test_logs_forced_cutoff_keeps_tail(self):
+        """A producer SIGKILL'd at the -k deadline (rc 137) is a forced
+        cutoff, not a failure — the collected tail is returned, labeled."""
+        out = self.srv.dash.logs_tail("run-hang")
+        self.assertIn("tail kept", out)
+        self.assertIn("cut off", out)
+
     def test_run_id_drift_disables_resume(self):
         code, body = self.srv.get("/job/5")
         self.assertEqual(code, 200)
@@ -349,7 +357,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(code, 200)                  # confirm page
         self.assertIn("factory stop", body)
         self.assertIn("~/fake/job", body)
-        self.assertIn("expects run", body)           # bound expected run
+        self.assertIn("--expect-run=", body)         # bound expected run
         self.assertIn("run-42", body)
         self.assertIn('name="confirm_id"', body)     # server-issued token
 
@@ -358,11 +366,10 @@ class DashboardTest(unittest.TestCase):
         self.srv.wait_action(a.seq)
         self.assertEqual(a.status, "done")
         log = self.ssh_log().replace("'", "").replace('"', '')
-        self.assertIn("factory stop $HOME/fake/job", log)
-        # worker-side guard: the receipt's runId is re-checked in the
-        # same ssh call that runs the verb.
-        self.assertIn("receipt.json runId", log)
-        self.assertIn("stale: receipt binds", log)
+        # in-verb guard: the verb checks the previewed run id on the same
+        # receipt snapshot it acts on.
+        self.assertIn("factory stop $HOME/fake/job --expect-run=run-42",
+                      log)
 
     def test_confirm_single_use(self):
         """A confirm token executes once — replaying it is refused."""
@@ -451,11 +458,30 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("zeroshot resume run-42", log)
         self.assertIn("--from-checkpoint cp-2", log)
         self.assertIn("--discard-workspace-changes", log)
-        # the resume is guarded by the same expected-run check
+        # resume has no in-verb expect flag, so the shell guard carries
+        # the expected-run check in the same ssh call.
         self.assertIn("receipt.json runId", log)
         code, body = self.srv.get(f"/action/{a.seq}")
         self.assertIn("run-43", body)        # successor id surfaced
         self.assertIn("rebind", body)
+
+    def test_resume_refuses_db_drift_at_dequeue(self):
+        """The thunk rechecks BOTH bindings fresh: a coordinator-row run
+        id that drifts after confirmation must kill the queued resume —
+        the remote receipt guard alone can't see it."""
+        fields = {"action": "resume", "job_id": "1", "checkpoint": "cp-2"}
+        _, _, fn, _ = dashboard.build_action(self.srv.dash, fields, None)
+        conn = sqlite3.connect(self.srv.tmp / "coordinator.db")
+        try:
+            conn.execute("UPDATE jobs SET run_id='run-zz' WHERE id=1")
+            conn.commit()
+            with self.assertRaises(ValueError) as ctx:
+                fn()
+            self.assertIn("drift", str(ctx.exception))
+        finally:
+            conn.execute("UPDATE jobs SET run_id='run-42' WHERE id=1")
+            conn.commit()
+            conn.close()
 
     def test_resume_requires_checkpoint(self):
         code, _ = self.srv.post(

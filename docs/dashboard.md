@@ -39,9 +39,11 @@ adding auth — the actions mutate real state.
   deliveryHead, workspace), `zeroshot status` phase + lineage, a
   timeout-bounded tail of `zeroshot logs` (the verb follows the live
   stream on zeroshot 16, so the remote command is wrapped in
-  `timeout -k` — a still-running run yields its partial tail instead of
-  nothing), the checkpoint list, and the raw DB row. Snapshots cache
-  ~20 s; `?refresh=1` forces a fresh read.
+  `timeout -k` — a still-running run yields its partial tail labeled
+  "cut off … (still live)" instead of nothing, including when the
+  producer ignores TERM and is KILLed at the grace deadline), the
+  checkpoint list, and the raw DB row. Snapshots cache ~20 s;
+  `?refresh=1` forces a fresh read.
 - **Orphan runs** — `zeroshot list` entries no job row references
   (leftovers from manual experiments).
 
@@ -73,17 +75,20 @@ verb in flight, ever. The confirm token is **server-issued, opaque and
 single-use** — it expires after 5 minutes, and a confirmed POST carries
 nothing else: targets come from the stored preview, re-resolved uncached
 and rejected as stale on any drift, so client-supplied fields can never
-steer the action. `stop`/`done`/`resume` add a worker-side guard: the
-remote re-reads `receipt.json`'s `runId` in the *same* ssh call as the
-verb and exits unless it still equals the previewed run — check and act
-share one round trip, so a swapped binding can't slip in between. The
+steer the action. Worker verbs carry the expectation *into* the verb
+itself: `stop`/`done` take `--expect-run=RUN`, which compares the
+previewed run id against the same receipt snapshot the verb then acts
+on — no check-then-act gap. `resume` (no such zeroshot flag) keeps the
+closest approximation, a shell guard re-reading `receipt.json` in the
+same ssh call, plus a dequeue-time recheck of both bindings so a
+coordinator-row drift after confirmation kills the queued action. The
 result page shows the verb's stdout/stderr.
 
 | Button   | Runs                                                                    |
 | -------- | ----------------------------------------------------------------------- |
 | Resume   | `zeroshot resume RUN --from-checkpoint CP --discard-workspace-changes`  |
-| Stop     | `factory stop JOB_DIR` (worker)                                         |
-| Done     | `factory done JOB_DIR` (worker; self-gating)                            |
+| Stop     | `factory stop JOB_DIR --expect-run=RUN` (worker)                        |
+| Done     | `factory done JOB_DIR --expect-run=RUN` (worker; self-gating)           |
 | Observe  | `factory observe JOB_DIR` (worker — reconciles, may replay)             |
 | Enqueue  | `coordinator.py enqueue ISSUE_URL` (allowlisted repo only)              |
 

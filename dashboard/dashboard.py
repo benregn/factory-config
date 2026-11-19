@@ -354,7 +354,12 @@ class Dash:
                 f"logs rc={p.returncode}: {p.stderr.strip()[:300]}")
         rc = int(m.group(1))
         out = out[:m.start()].rstrip("\n")
-        if rc not in (0, 124):
+        if rc in (124, 137):
+            # timeout's own verdicts: TERM cutoff, or KILL at the -k
+            # deadline for a producer ignoring TERM — either way the
+            # collected tail is real data, labeled as truncated.
+            out += f"\n— stream cut off after {t}s (still live) —"
+        elif rc != 0:
             raise FactoryError(f"zeroshot logs exited {rc}: "
                                f"{out[-300:] or '(no output)'}")
         return out
@@ -362,10 +367,11 @@ class Dash:
     def guarded_remote(self, job_dir: str, expected_run: str,
                        exec_cmd: str) -> str:
         """One ssh round trip: refuse unless the worker receipt still
-        binds `expected_run`, then exec the worker verb. Check and verb
-        share the round trip — `factory stop` resolves its target run
-        from the receipt at exec time, and this keeps a swapped binding
-        from turning a previewed action into a shot at another run."""
+        binds `expected_run`, then exec the verb. For verbs without an
+        in-verb expectation check (zeroshot resume) this shell guard is
+        the closest available approximation — stop/done use
+        --expect-run instead, where the verb itself acts on the same
+        receipt snapshot it checked."""
         rp, arg = self.runner._rp, self.runner._arg
         jd = rp(job_dir)
         script = (
@@ -927,15 +933,15 @@ class Handler(BaseHTTPRequestHandler):
                                      "used — confirm again")
                 # Targets come from the stored preview, never from the
                 # client's POST — confirm_id is the only thing it sends.
-                label, command, fn, _ = self._build_action(
-                    pending["fields"], pending["resolved"])
+                label, command, fn, _ = build_action(
+                    self.d, pending["fields"], pending["resolved"])
                 a = self.d.actions.submit(Action(label, command, fn))
                 self._redirect(f"/action/{a.seq}")
                 return
             fields = {k: form[k] for k in
                       ("action", "job_id", "checkpoint", "issue_url")
                       if k in form}
-            label, command, fn, resolved = self._build_action(fields, None)
+            label, command, fn, resolved = build_action(self.d, fields, None)
             token = self.d.confirm_issue(
                 {"fields": fields, "resolved": resolved})
             self._html("confirm",
@@ -946,55 +952,67 @@ class Handler(BaseHTTPRequestHandler):
             self._html("rejected", f'<div class="err">{esc(e)}</div>',
                        status=400)
 
-    def _build_action(self, fields: dict,
-                      stored: dict | None) -> tuple[str, str, object, dict]:
-        """(label, shown command, thunk, resolved targets).
 
-        Preview (stored=None) resolves job_dir/run_id/checkpoint into
-        `resolved`, which confirm_issue stores server-side. A confirmed
-        call replays with the stored fields and re-resolves each target
-        FRESH (uncached); a mismatch means the state moved underneath the
-        preview and the action is rejected as stale.
-        """
-        d = self.d
-        action = fields.get("action") or ""
-        job_id = int(fields.get("job_id") or 0)
-        j = d.job(job_id) if job_id else None
-        resolved: dict[str, str] = {}
+def peek_run_id(d: Dash, j: dict, fresh: bool = False) -> str:
+    """Receipt runId if bound, else the coordinator row, else "" — no
+    drift check; used where "" is a valid expectation."""
+    rrid = ""
+    if j.get("job_dir"):
+        snap = d.job_snapshot(j["job_dir"], fresh=fresh)
+        rrid = (snap.get("receipt") or {}).get("runId") or ""
+    return rrid or j.get("run_id") or ""
 
-        def bind(name: str, val: str) -> str:
-            if stored is not None and stored.get(name) != val:
-                raise ValueError(
-                    f"stale: {name} changed ({stored.get(name)!r} → "
-                    f"{val!r}) — confirm again")
-            resolved[name] = val
-            return val
 
-        if action in ("stop", "done", "observe"):
-            if not j or not j["job_dir"]:
-                raise ValueError(f"{action}: no such job or no job_dir")
-            jd = bind("job_dir", j["job_dir"])
-            key = j["submission_key"]
-            if action == "observe":
-                cmd = (f"factory observe {jd}"
-                       "  # reconciles; may replay a frozen submission")
+def resolved_run_id(d: Dash, j: dict, fresh: bool = False) -> str:
+    """Same rule as the job page: receipt runId is worker truth, the
+    coordinator row is the fallback, disagreement is drift and blocks."""
+    rrid = ""
+    if j.get("job_dir"):
+        snap = d.job_snapshot(j["job_dir"], fresh=fresh)
+        rrid = (snap.get("receipt") or {}).get("runId") or ""
+    drid = j.get("run_id") or ""
+    if rrid and drid and rrid != drid:
+        raise ValueError(
+            f"run id drift: worker receipt {rrid} vs coordinator "
+            f"{drid} — resolve the drift first")
+    rid = rrid or drid
+    if not rid:
+        raise ValueError("job has no run id")
+    return rid
 
-                def run() -> str:
-                    fj = d.job(job_id) or {}
-                    if fj.get("job_dir") != jd:
-                        raise FactoryError(
-                            "stale: job_dir changed "
-                            f"({jd} → {fj.get('job_dir')})")
-                    return d.runner.factory(
-                        d.cfg.driver_dir, "observe", jd, timeout=300)
-                return (f"observe {key}", cmd, run, resolved)
-            # stop/done resolve their run from the receipt at exec time —
-            # bind the preview's expected run and let the remote guard
-            # refuse if the receipt was re-bound in between.
-            expected = bind(
-                "run_id",
-                self._peek_run_id(j, fresh=stored is not None))
-            cmd = f"factory {action} {jd}  # expects run {expected!r}"
+
+def build_action(d: Dash, fields: dict,
+                 stored: dict | None) -> tuple[str, str, object, dict]:
+    """(label, shown command, thunk, resolved targets).
+
+    Preview (stored=None) resolves job_dir/run_id/checkpoint into
+    `resolved`, which confirm_issue stores server-side. A confirmed call
+    replays with the stored fields and re-resolves each target FRESH
+    (uncached); a mismatch means the state moved underneath the preview
+    and the action is rejected as stale. Mutation checks never use the
+    20s snapshot cache.
+    """
+    action = fields.get("action") or ""
+    job_id = int(fields.get("job_id") or 0)
+    j = d.job(job_id) if job_id else None
+    resolved: dict[str, str] = {}
+
+    def bind(name: str, val: str) -> str:
+        if stored is not None and stored.get(name) != val:
+            raise ValueError(
+                f"stale: {name} changed ({stored.get(name)!r} → "
+                f"{val!r}) — confirm again")
+        resolved[name] = val
+        return val
+
+    if action in ("stop", "done", "observe"):
+        if not j or not j["job_dir"]:
+            raise ValueError(f"{action}: no such job or no job_dir")
+        jd = bind("job_dir", j["job_dir"])
+        key = j["submission_key"]
+        if action == "observe":
+            cmd = (f"factory observe {jd}"
+                   "  # reconciles; may replay a frozen submission")
 
             def run() -> str:
                 fj = d.job(job_id) or {}
@@ -1002,83 +1020,76 @@ class Handler(BaseHTTPRequestHandler):
                     raise FactoryError(
                         "stale: job_dir changed "
                         f"({jd} → {fj.get('job_dir')})")
-                return d.runner.ssh(d.guarded_remote(
-                    jd, expected,
-                    f"exec factory {action} {d.runner._rp(jd)}"),
-                    timeout=300)
-            return (f"{action} {key}", cmd, run, resolved)
+                return d.runner.factory(
+                    d.cfg.driver_dir, "observe", jd, timeout=300)
+            return (f"observe {key}", cmd, run, resolved)
+        # stop/done resolve their run from the receipt INSIDE the verb —
+        # --expect-run makes that same receipt snapshot the guard, so a
+        # re-bound receipt refuses rather than hitting the wrong run.
+        expected = bind("run_id",
+                        peek_run_id(d, j, fresh=stored is not None))
+        cmd = f"factory {action} {jd} --expect-run={expected}"
 
-        if action == "resume":
-            if not j or not j["job_dir"]:
-                raise ValueError("resume: no such job or no job_dir")
-            cp = (fields.get("checkpoint") or "").strip()
-            if not re.fullmatch(r"[A-Za-z0-9_.:-]+", cp):
-                raise ValueError("resume: checkpoint id required")
-            rid = bind(
-                "run_id",
-                self._resolved_run_id(j, fresh=stored is not None))
-            bind("job_dir", j["job_dir"])
-            bind("checkpoint", cp)
-            arg = d.runner._arg
-            cmd = (f"zeroshot resume {rid} --from-checkpoint {cp} "
-                   "--discard-workspace-changes")
+        def run() -> str:
+            fj = d.job(job_id) or {}
+            if fj.get("job_dir") != jd:
+                raise FactoryError(
+                    "stale: job_dir changed "
+                    f"({jd} → {fj.get('job_dir')})")
+            return d.runner.factory(
+                d.cfg.driver_dir, action, jd,
+                f"--expect-run={expected}", timeout=300)
+        return (f"{action} {key}", cmd, run, resolved)
 
-            def run() -> str:
-                fj = d.job(job_id) or {}
-                if fj.get("job_dir") != j["job_dir"]:
-                    raise FactoryError("stale: job_dir changed")
-                return d.runner.ssh(d.guarded_remote(
-                    j["job_dir"], rid,
-                    f"exec zeroshot resume {arg(rid)} "
-                    f"--from-checkpoint {arg(cp)} "
-                    "--discard-workspace-changes"), timeout=300)
-            return (f"resume {j['submission_key']}", cmd, run, resolved)
+    if action == "resume":
+        if not j or not j["job_dir"]:
+            raise ValueError("resume: no such job or no job_dir")
+        cp = (fields.get("checkpoint") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+", cp):
+            raise ValueError("resume: checkpoint id required")
+        rid = bind("run_id",
+                   resolved_run_id(d, j, fresh=stored is not None))
+        bind("job_dir", j["job_dir"])
+        bind("checkpoint", cp)
+        arg = d.runner._arg
+        cmd = (f"zeroshot resume {rid} --from-checkpoint {cp} "
+               "--discard-workspace-changes")
 
-        if action == "enqueue":
-            url = (fields.get("issue_url") or "").strip()
-            m = ISSUE_URL_RE.match(url)
-            if not m:
-                raise ValueError(
-                    "issue URL must be https://github.com/OWNER/REPO/issues/N")
-            if d.cfg.allowed_repo and f"{m.group(1)}/{m.group(2)}" != \
-                    d.cfg.allowed_repo:
-                raise ValueError(
-                    f"repo {m.group(1)}/{m.group(2)} is not the allowlisted "
-                    f"{d.cfg.allowed_repo}")
-            return ("enqueue " + url,
-                    f"coordinator.py enqueue {url}",
-                    lambda: d.control_verb("enqueue", url),
-                    resolved)
+        def run() -> str:
+            fj = d.job(job_id) or {}
+            if fj.get("job_dir") != j["job_dir"]:
+                raise FactoryError("stale: job_dir changed")
+            # Both bindings, fresh: the coordinator row can drift after
+            # confirmation while the receipt stays put — the documented
+            # drift rule refuses either way.
+            if resolved_run_id(d, fj, fresh=True) != rid:
+                raise FactoryError(f"stale: run id changed from {rid}")
+            return d.runner.ssh(d.guarded_remote(
+                j["job_dir"], rid,
+                f"exec zeroshot resume {arg(rid)} "
+                f"--from-checkpoint {arg(cp)} "
+                "--discard-workspace-changes"), timeout=300)
+        return (f"resume {j['submission_key']}", cmd, run, resolved)
 
-        raise ValueError(f"unknown action {action!r} — coordinator-owned "
-                         "verbs (tick, poll, flush, rework) are not "
-                         "offered by the dashboard")
-
-    def _peek_run_id(self, j: dict, fresh: bool = False) -> str:
-        """Receipt runId if bound, else the coordinator row, else "" —
-        no drift check; used where "" is a valid expectation."""
-        rrid = ""
-        if j.get("job_dir"):
-            snap = self.d.job_snapshot(j["job_dir"], fresh=fresh)
-            rrid = (snap.get("receipt") or {}).get("runId") or ""
-        return rrid or j.get("run_id") or ""
-
-    def _resolved_run_id(self, j: dict, fresh: bool = False) -> str:
-        """Same rule as the job page: receipt runId is worker truth, the
-        coordinator row is the fallback, disagreement is drift and blocks."""
-        rrid = ""
-        if j.get("job_dir"):
-            snap = self.d.job_snapshot(j["job_dir"], fresh=fresh)
-            rrid = (snap.get("receipt") or {}).get("runId") or ""
-        drid = j.get("run_id") or ""
-        if rrid and drid and rrid != drid:
+    if action == "enqueue":
+        url = (fields.get("issue_url") or "").strip()
+        m = ISSUE_URL_RE.match(url)
+        if not m:
             raise ValueError(
-                f"run id drift: worker receipt {rrid} vs coordinator "
-                f"{drid} — resolve the drift first")
-        rid = rrid or drid
-        if not rid:
-            raise ValueError("job has no run id")
-        return rid
+                "issue URL must be https://github.com/OWNER/REPO/issues/N")
+        if d.cfg.allowed_repo and f"{m.group(1)}/{m.group(2)}" != \
+                d.cfg.allowed_repo:
+            raise ValueError(
+                f"repo {m.group(1)}/{m.group(2)} is not the allowlisted "
+                f"{d.cfg.allowed_repo}")
+        return ("enqueue " + url,
+                f"coordinator.py enqueue {url}",
+                lambda: d.control_verb("enqueue", url),
+                resolved)
+
+    raise ValueError(f"unknown action {action!r} — coordinator-owned "
+                     "verbs (tick, poll, flush, rework) are not "
+                     "offered by the dashboard")
 
 
 # -------------------------------------------------------------------- main --

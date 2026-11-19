@@ -785,7 +785,17 @@ def cmd_observe(args: list[str], out: Out) -> int:
 
 
 def cmd_stop(args: list[str], out: Out) -> int:
-    arg = args[0] if args else None
+    expect: str | None = None
+    arg = None
+    for a in args:
+        if a.startswith("--expect-run="):
+            expect = a.split("=", 1)[1]
+        elif a.startswith("-"):
+            out.fail(f"stop: unknown flag {a}")
+        elif arg is None:
+            arg = a
+        else:
+            out.fail(f"stop: extra argument {a}")
     job = _resolve_job(arg, out, "stop", list_jobs=False)
     if job is None:
         return 1
@@ -794,6 +804,11 @@ def cmd_stop(args: list[str], out: Out) -> int:
 
     receipt = _json_file(job / "receipt.json") or {}
     run_id = receipt.get("runId") or ""
+    # --expect-run=N: the caller previewed run N; if the receipt was
+    # re-bound since, refuse rather than stop a run nobody confirmed.
+    if expect is not None and run_id != expect:
+        out.fail(f"stop: receipt binds run {run_id or 'none'}, expected "
+                 f"{expect or 'none'} — refusing")
     if not run_id:
         out.note("no run id recorded; nothing to force-stop — reconciling instead")
         return reconcile(job, out).rc
@@ -837,6 +852,7 @@ def cmd_done(args: list[str], out: Out) -> int:
     force = 0
     archive = 1
     keep_checkout = dry_run = False
+    expect: str | None = None
     arg = None
     for a in args:
         if a == "--force":
@@ -847,9 +863,12 @@ def cmd_done(args: list[str], out: Out) -> int:
             keep_checkout = True
         elif a == "--dry-run":
             dry_run = True
+        elif a.startswith("--expect-run="):
+            expect = a.split("=", 1)[1]
         elif a in ("-h", "--help"):
             print("factory done JOB_DIR [--force] [--no-archive] "
-                  "[--keep-checkout] [--dry-run]", file=sys.stderr)
+                  "[--keep-checkout] [--dry-run] [--expect-run=RUN]",
+                  file=sys.stderr)
             return 0
         elif a.startswith("-"):
             out.fail(f"done: unknown flag {a}")
@@ -881,6 +900,11 @@ def cmd_done(args: list[str], out: Out) -> int:
     meta = meta if isinstance(meta, dict) else {}
     state = receipt.get("state", "?")
     run_id = receipt.get("runId") or ""
+    # --expect-run=N: same snapshot guard as stop — refuse a swept job
+    # whose binding moved since the caller's preview.
+    if expect is not None and run_id != expect:
+        out.fail(f"done: receipt binds run {run_id or 'none'}, expected "
+                 f"{expect or 'none'} — refusing")
     repo = meta.get("repository") or ""
     issue_num = (meta.get("issue") or {}).get("number")
     workspace = meta.get("workspace") or ""
