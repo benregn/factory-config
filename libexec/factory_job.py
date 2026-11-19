@@ -68,6 +68,7 @@ whose truth is merely unclear. `status --json` is an alias.
 from __future__ import annotations
 
 if __package__:
+    from . import factory_liveness as _liveness
     from .factory_done import DoneDependencies, cmd_done as _cmd_done
     from .factory_observation import CONTRACT, build_observation as _build_observation
     from .factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
@@ -76,6 +77,7 @@ if __package__:
     from .factory_files import _atomic_json, _json_file, parse_iso, utcnow
     from .factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 else:
+    import factory_liveness as _liveness
     from factory_done import DoneDependencies, cmd_done as _cmd_done
     from factory_observation import CONTRACT, build_observation as _build_observation
     from factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
@@ -109,9 +111,8 @@ GH_HOST = os.environ.get("GH_HOST", "")
 
 # Receipt states that can hold (or be about to hold) a live run — the
 # liveness half of job enumeration; a held run.lock is the other half.
-LIVE_RECEIPT_STATES = frozenset(
-    {"active", "submitting", "validated", "prepared"})
-JOB_LOCK_NAME = "run.lock"             # per-job lock dir inside the job dir
+LIVE_RECEIPT_STATES = _liveness.LIVE_RECEIPT_STATES
+JOB_LOCK_NAME = _liveness.JOB_LOCK_NAME             # per-job lock dir inside the job dir
 
 class Out:
     """PASS/note go to stdout for operators, stderr in machine mode so the
@@ -434,45 +435,19 @@ class Ctx:
 # checkout against a second job.
 
 def _iter_jobs() -> list[Path]:
-    if not JOBS_ROOT.is_dir():
-        return []
-    return [j for j in sorted(JOBS_ROOT.iterdir()) if j.is_dir()]
+    return _liveness._iter_jobs(JOBS_ROOT)
 
 
 def _job_live_basis(job: Path) -> str:
-    """Why a job counts as live: its held lock, else its live receipt."""
-    if lock_held(job / JOB_LOCK_NAME):
-        st = (_json_file(job / "receipt.json") or {}).get("state") or "?"
-        return f"verb-locked ({st})"
-    st = (_json_file(job / "receipt.json") or {}).get("state") or ""
-    return st if st in LIVE_RECEIPT_STATES else ""
+    return _liveness._job_live_basis(job)
 
 
 def live_jobs() -> list[tuple[Path, str]]:
-    """Jobs that can hold a live run — the index the machine-wide marker
-    used to be, now computed by scanning receipts + lock holders."""
-    return [(j, basis) for j in _iter_jobs()
-            if (basis := _job_live_basis(j))]
+    return _liveness.live_jobs(JOBS_ROOT)
 
 
 def ws_conflicts(workspace: Path, exclude: Path | None) -> list[Path]:
-    """Live jobs whose meta.workspace resolves to this checkout. A second
-    job must never submit over a live run's working tree."""
-    try:
-        ws = str(workspace.resolve())
-    except OSError:
-        ws = str(workspace)
-    out: list[Path] = []
-    for j in _iter_jobs():
-        if exclude is not None and j.resolve() == exclude.resolve():
-            continue
-        if not _job_live_basis(j):
-            continue
-        meta = _json_file(j / "meta.json") or {}
-        jws = meta.get("workspace")
-        if jws and str(Path(str(jws)).resolve()) == ws:
-            out.append(j)
-    return out
+    return _liveness.ws_conflicts(JOBS_ROOT, workspace, exclude)
 
 
 def _cmd_lock(lock: Path, args: list[str], out: Out, label: str,
