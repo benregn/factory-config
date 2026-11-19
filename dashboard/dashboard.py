@@ -516,6 +516,13 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 .lfrag summary { color:#d29922; }
 .ljson pre { margin:4px 0 4px 10px; font-size:11px;
      white-space:pre-wrap; overflow-wrap:anywhere; overflow-x:hidden; }
+.jkv { list-style:none; margin:2px 0 2px 12px; padding-left:10px;
+     border-left:1px solid #21262d; white-space:normal; }
+.jkv li { margin:1px 0; }
+.jk { color:#79c0ff; }
+.jv { white-space:pre-wrap; overflow-wrap:anywhere; }
+.jv.js { color:#a5d6ff; }
+.jv.jn { color:#d2a8ff; }
 .lograwline { grid-column:1/-1; white-space:pre-wrap; word-break:break-word;
      color:#8b949e; }
 #lograw { white-space:pre-wrap; overflow-wrap:anywhere; overflow-x:hidden; }
@@ -584,15 +591,44 @@ function jsonSpan(s) {
   }
   return null;
 }
+function jnodes(v, ul, depth) {
+  var arr = Array.isArray(v);
+  var ks = arr ? v.map(function (_, i) { return i; }) : Object.keys(v);
+  ks.forEach(function (k) {
+    var val = v[k], li = document.createElement('li');
+    var kk = arr ? '[' + k + ']' : String(k);
+    if (val && typeof val === 'object') {
+      var d = document.createElement('details');
+      d.open = depth < 1;
+      var n = Array.isArray(val) ? val.length : Object.keys(val).length;
+      d.appendChild(el('summary', 'jk', kk + ' ' +
+        (Array.isArray(val) ? '[' + n + ']' : '{' + n + '}')));
+      var sub = el('ul', 'jkv');
+      jnodes(val, sub, depth + 1);
+      d.appendChild(sub);
+      li.appendChild(d);
+    } else {
+      li.appendChild(el('span', 'jk', kk));
+      var cls = 'jv jn', txt = String(val);
+      if (val === null) txt = 'null';
+      else if (typeof val === 'string') {
+        cls = 'jv js'; txt = '"' + val + '"';
+      }
+      li.appendChild(document.createTextNode(' '));
+      li.appendChild(el('span', cls, txt));
+    }
+    ul.appendChild(li);
+  });
+}
 function jdet(rawText, v) {
   var d = document.createElement('details');
   d.className = 'ljson';
   d.appendChild(el('summary', '', 'JSON ' +
     (rawText.length > 90 ? rawText.slice(0, 90) + '…' : rawText)));
-  var p = document.createElement('pre');
-  try { p.textContent = JSON.stringify(v, null, 2); }
-  catch (e) { p.textContent = rawText; }
-  d.appendChild(p);
+  var ul = el('ul', 'jkv jtop');
+  try { jnodes(v, ul, 0); }
+  catch (e) { ul.appendChild(el('li', 'jv', rawText)); }
+  d.appendChild(ul);
   return d;
 }
 function msgNode(m) {
