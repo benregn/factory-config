@@ -1,0 +1,27 @@
+dashboard/dashboard.py
+  s_558ecc85584bb4::t_f93fbc5380ac07 504
+  s_558ecc85584bb4::t_d7321d6d1f6383 591-594
+  s_558ecc85584bb4::t_1437d26a51575a 629-630
+  s_558ecc85584bb4::t_b5ef76188e68ac 1076-1080
+  s_558ecc85584bb4::t_28138d7eafe641 512-513
+dashboard/test_dashboard.py
+  s_558ecc85584bb4::t_354c5bd296ab2d 11
+  s_558ecc85584bb4::t_04950fbdffe8d9 92
+  s_558ecc85584bb4::t_7269f738256dcd 321-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4c80ab47ba5446718bc8e2975acec35221d2d19c",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
