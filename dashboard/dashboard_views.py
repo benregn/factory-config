@@ -1,4 +1,4 @@
-"""Data-in, HTML-out dashboard screen rendering."""
+"""Dashboard screen rendering with explicitly supplied read adapters."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -23,7 +23,7 @@ def overview(jobs, unit, probe, pending, run_table, db_path, token_refresh_secon
         f"<div><b>coordinator</b> {esc(unit)}</div>"
         f"<div><b>worker</b> {esc(probe)}</div>"
         f"<div><b>worker token</b> {token}</div>"
-        f"<div><b>outbox</b> {pending} pending</div>"
+        f"<div><b>outbox</b> {pending()} pending</div>"
     )
 
     def row(j) -> str:
@@ -74,7 +74,7 @@ def overview(jobs, unit, probe, pending, run_table, db_path, token_refresh_secon
 
     # Orphan zeroshot runs (no job row references them).
     orphan = ""
-    table = run_table
+    table = run_table()
     if table is None:
         orphan = (
             '<h2>zeroshot runs</h2><div class="err">'
