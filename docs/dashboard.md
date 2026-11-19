@@ -15,11 +15,11 @@ uses, and never writes the DB, never puts issue text on a command line.
 ```sh
 cd ~/factory-control/factory-config
 devenv --profile control shell -- python3 dashboard/dashboard.py
-# factory dashboard on http://127.0.0.1:8787 (db ..., worker ...)
+# factory dashboard on http://127.0.0.1:7878 (db ..., worker ...)
 
 # from your laptop:
-ssh -L 8787:localhost:8787 <control-vm>
-# open http://localhost:8787
+ssh -L 7878:localhost:7878 <control-vm>
+# open http://localhost:7878
 ```
 
 Loopback-only by default, so no auth layer: anyone who can `ssh -L` to the
@@ -138,7 +138,7 @@ fills unset vars), plus:
 | Key                          | Default     | Meaning                    |
 | ---------------------------- | ----------- | -------------------------- |
 | `FACTORY_DASHBOARD_HOST`     | `127.0.0.1` | bind address               |
-| `FACTORY_DASHBOARD_PORT`     | `8787`      | bind port                  |
+| `FACTORY_DASHBOARD_PORT`     | `7878`      | bind port                  |
 | `FACTORY_DASHBOARD_REFRESH`  | `15`        | overview auto-refresh (s)  |
 | `FACTORY_DASHBOARD_LOG_TIMEOUT` | `10`     | `zeroshot logs` window (s) |
 | `FACTORY_DASHBOARD_COORDINATOR` | `coordinator/coordinator.py` beside `dashboard/` | script run for `enqueue` |
