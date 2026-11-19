@@ -512,6 +512,7 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 .lmsg { white-space:pre-wrap; word-break:break-word;
      overflow-wrap:anywhere; max-height:9.6em; overflow-y:auto;
      padding-right:6px; }
+.lmsg:has(details[open]) { max-height:none; }
 .ljson summary { cursor:pointer; color:#58a6ff; font-size:11px; }
 .lfrag summary { color:#d29922; }
 .ljson pre { margin:4px 0 4px 10px; font-size:11px;
