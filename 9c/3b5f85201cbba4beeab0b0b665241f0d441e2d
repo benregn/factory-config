@@ -1,0 +1,23 @@
+dashboard/dashboard.py
+  s_7ba5c95f02cb11::t_15ca4facd355b1 77-78,227,230,233,236,243-244,250-251
+dashboard/dashboard_queries.py
+  s_7ba5c95f02cb11::t_3b2713c8c91a3f 1-36
+dashboard/dashboard_worker_reads.py
+  s_7ba5c95f02cb11::t_4aae5cae75ec93 1-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c3b5f85201cbba4beeab0b0b665241f0d441e2d",
+  "prompts": {},
+  "sessions": {
+    "s_7ba5c95f02cb11": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f5e9-3665-7724-8cf0-9d0ee49d047e",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
