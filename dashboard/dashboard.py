@@ -501,6 +501,7 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 .logrow { display:grid; grid-template-columns:64px 60px minmax(80px,220px) 1fr;
      gap:10px; padding:3px 6px; border-bottom:1px solid #21262d;
      align-items:start; }
+.logrow > * { min-width:0; }
 .logrow:hover { background:#161b22; }
 .lt { color:#8b949e; font-size:11px; padding-top:2px; }
 .logrow .badge { background:#8b949e18; color:#8b949e; justify-self:start; }
@@ -508,7 +509,8 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 .logrow .badge.lv-warn { background:#bb800926; color:#d29922; }
 .logrow .badge.lv-info { background:#1f6feb33; color:#58a6ff; }
 .tgt { color:#8b949e; font-size:11px; padding-top:2px; word-break:break-all; }
-.lmsg { white-space:pre-wrap; word-break:break-word; }
+.lmsg { white-space:pre-wrap; word-break:break-word;
+     overflow-wrap:anywhere; }
 .ljson summary { cursor:pointer; color:#58a6ff; font-size:11px; }
 .ljson pre { margin:4px 0 4px 10px; font-size:11px; }
 .lograwline { grid-column:1/-1; white-space:pre-wrap; word-break:break-word;
@@ -586,6 +588,10 @@ function jdet(rawText, v) {
 }
 function msgNode(m) {
   var w = el('div', 'lmsg'), clip = false;
+  if (m && typeof m === 'object') {   // structured message payload
+    w.appendChild(jdet(JSON.stringify(m), m));
+    return w;
+  }
   m = String(m == null ? '' : m);
   if (m.length > 8192) { m = m.slice(0, 8192); clip = true; }
   var v = tryJson(m);
@@ -620,7 +626,8 @@ function rawRow(line) {
 }
 function logRow(line) {
   var rec;
-  try { rec = JSON.parse(line); } catch (e) { return rawRow(line); }
+  try { rec = JSON.parse(line.replace(/\r$/, '')); }
+  catch (e) { return rawRow(line); }
   if (!rec || typeof rec !== 'object' ||
       !rec.record || typeof rec.record !== 'object') return rawRow(line);
   var r = rec.record, lv = String(r.level || '').toLowerCase();
@@ -1066,7 +1073,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             try:
                 out = self.d.logs_tail(rid)
-                text = "\n".join(out.splitlines()[-LOG_TAIL:]) or "(empty)"
+                # Split on \n only — splitlines() also breaks on \x85,
+                # \x0b-\x0c, \x1c-\x1e and \u2028-\u2029, which are valid
+                # unescaped characters inside a JSON string and would
+                # chop one NDJSON record into fragment rows.
+                text = "\n".join(out.split("\n")[-LOG_TAIL:]) or "(empty)"
             except (FactoryError, TransientError) as e:
                 text = f"zeroshot logs: {e}"
         self._send(text.encode(), ctype="text/plain; charset=utf-8")

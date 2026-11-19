@@ -8,6 +8,7 @@ stubbed by pointing dashboard.COORDINATOR_PY at a logging python script.
 The coordinator.db fixture uses the real SCHEMA so column drift fails here.
 """
 import importlib.util
+import json
 import os
 import re
 import sqlite3
@@ -88,6 +89,7 @@ JSON
 {"runId":"run-42","cursor":"c4","timestamp":1736976003000,"record":{"level":"debug","target":"exec","message":"{\"whole\":\"json\"}"}}
 {"runId":"run-42","cursor":"c5","timestamp":1736976004000,"record":{"level":"trace","target":"exec","message":"\"{\\\"quoted\\\":\\\"payload\\\"}\""}}
 {"runId":"run-42","cursor":"c6","timestamp":1736976005000,"record":{"level":"error","target":"exec","message":"<redacted: message exceeded bounds>"}}
+{"runId":"run-42","cursor":"c7","timestamp":1736976006000,"record":{"level":"info","target":"exec","message":"part one part two"}}
 plain stderr noise
 Summary: all good
 __FACTORY_RC__0
@@ -315,6 +317,17 @@ class DashboardTest(unittest.TestCase):
         # must be bounded by `timeout` so a live run still yields a tail.
         self.assertRegex(self.ssh_log(),
                          r"timeout -k 2s \d+s .*zeroshot logs run-42")
+
+    def test_log_tail_preserves_unicode_separators(self):
+        """A \\u2028 inside a JSON string is valid unescaped NDJSON;
+        splitlines() would chop the record there into leak rows."""
+        code, body = self.srv.get("/job/1/log?run=run-42")
+        self.assertEqual(code, 200)
+        self.assertIn("part one part two", body)
+        # every served line is one complete JSON record or noise text
+        for line in body.split("\n"):
+            if line.startswith("{"):
+                json.loads(line)
 
     def test_job_log_panel_is_structured(self):
         """The job page renders logs as components: a filter bar, a raw
