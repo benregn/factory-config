@@ -184,15 +184,19 @@ let
       test -f $out/share/factory/libexec/factory_resources.py
       test -f $out/share/factory/libexec/factory_locks.py
       test -f $out/share/factory/libexec/factory_files.py
-      # Run the installed worker from outside the source tree, including the
-      # override path. A missing job is an expected application-level error.
+      # Run from outside the source tree; a missing job is an expected error.
       mkdir -p "$TMPDIR/override" "$TMPDIR/elsewhere"
       cp $out/share/factory/libexec/*.py "$TMPDIR/override/"
-      for impl in "$out/share/factory/libexec/factory_job.py" "$TMPDIR/override/factory_job.py"; do
-        (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_JOB_IMPL="$impl" \
-          "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1 && exit 1
-        grep -F 'is not a factory job directory' "$TMPDIR/worker.out" >/dev/null
-      done
+      (cd "$TMPDIR/elsewhere" && unset FACTORY_JOB_IMPL && HOME="$TMPDIR" \
+        "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1 && exit 1
+      grep -F 'is not a factory job directory' "$TMPDIR/worker.out" >/dev/null
+      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_JOB_IMPL="$TMPDIR/override/factory_job.py" \
+        "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1 && exit 1
+      grep -F 'is not a factory job directory' "$TMPDIR/worker.out" >/dev/null
+      printf 'print("override-dispatched")\n' > "$TMPDIR/override/sentinel.py"
+      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_JOB_IMPL="$TMPDIR/override/sentinel.py" \
+        "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1
+      grep -qx 'override-dispatched' "$TMPDIR/worker.out"
       ${pkgs.jq}/bin/jq -e . $out/share/factory/runtime/pi.json.in >/dev/null
       runHook postInstallCheck
     '';

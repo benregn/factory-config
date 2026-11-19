@@ -67,9 +67,14 @@ whose truth is merely unclear. `status --json` is an alias.
 """
 from __future__ import annotations
 
-from factory_resources import cmd_repo_resources
-from factory_files import _atomic_json, _json_file, utcnow
-from factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
+if __package__:
+    from .factory_resources import cmd_repo_resources
+    from .factory_files import _atomic_json, _json_file, utcnow
+    from .factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
+else:
+    from factory_resources import cmd_repo_resources
+    from factory_files import _atomic_json, _json_file, utcnow
+    from factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 
 import hashlib
 import json

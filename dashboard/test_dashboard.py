@@ -142,4 +142,6 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertIn('href="https://github.com/x"',
                       dashboard.link("https://github.com/x"))
 
-    # ------------------------------------------------------------ actions --
+
+if __name__ == "__main__":
+    raise SystemExit("Run the full suite with: python3 -m unittest discover -s dashboard -q")
