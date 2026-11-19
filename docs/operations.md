@@ -17,7 +17,8 @@ project is cloned at the factory revision its lock pins.
 | `~/.local/state/factory/archive/` | `factory done` tarballs (receipt + logs + PR state). |
 | `~/.local/state/factory/secrets/` | App token file (0700 dir, 0600 file). |
 | `~/.local/state/factory/devenv-state/<checkout>` | Relocated service state (Postgres data, sockets) — see Services. |
-| `~/.local/state/factory/active` | Marker: the job a bare `factory status`/`stop` resolves to. |
+| `~/.local/state/factory/jobs/<job>/run.lock` | Per-job lock dir (`holder` records verb + pid): held for a run/rework/done verb's whole duration. A dead holder pid makes it stale; the next acquire sweeps it. |
+| `~/.local/state/factory/locks/` | Shared mutex dirs: `ws-<hash>` per checkout being mutated, `submit` for the connection/submission window. |
 | `~/.local/state/zeroshot/` | Run ledger, checkpoints, workspace snapshots. Zeroshot owns retention. |
 | `~/.config/factory/config` | Credential mode (`GH_HOST`), allowlist, model lane. |
 | `/nix/store` | Immutable tool closures; job `gc-root` files pin them while jobs live. |
@@ -63,9 +64,10 @@ then verify a logout leaves `pgrep` targets alive (below).
 ## Per-issue checklist
 
 ```sh
-# 0. No active/unknown prior job
-ls ~/.local/state/factory/jobs/        # everything in here should be swept or understood
-cat ~/.local/state/factory/active 2>/dev/null
+# 0. No unknown prior job — several may legitimately be live at once;
+#    each job dir should be swept or understood
+ls ~/.local/state/factory/jobs/
+find ~/.local/state/factory/jobs -name run.lock   # locks held only while a verb is in flight
 
 # 1. Credentials (~1h token lifetime in App mode — mint right before run)
 #    App mode: umask 077 && cat > ~/.local/state/factory/secrets/github-token

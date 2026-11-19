@@ -88,9 +88,16 @@ STATE_DIR = Path(os.environ.get(
 WORK_ROOT = Path(os.environ.get(
     "FACTORY_WORK_ROOT", str(Path.home() / "factory-work")))
 TOKEN_FILE = STATE_DIR / "secrets" / "github-token"
-ACTIVE_MARKER = STATE_DIR / "active"
+LEGACY_MARKER = STATE_DIR / "active"   # pre-lock-era machine-wide marker
+LOCKS_DIR = STATE_DIR / "locks"
 JOBS_ROOT = STATE_DIR / "jobs"
 GH_HOST = os.environ.get("GH_HOST", "")
+
+# Receipt states that can hold (or be about to hold) a live run — the
+# liveness half of job enumeration; a held run.lock is the other half.
+LIVE_RECEIPT_STATES = frozenset(
+    {"active", "submitting", "validated", "prepared"})
+JOB_LOCK_NAME = "run.lock"             # per-job lock dir inside the job dir
 
 # Receipt note is "terminal: <terminalResult.status>" — the success/failure
 # split shared with the coordinator: a verdict matching _TERM_BAD is not a
@@ -511,11 +518,245 @@ class Ctx:
         self.rc = 0
 
 
-def _marker_is(job: Path) -> bool:
+# ------------------------------------------------------------ job locks ----
+# Locking is job-scoped, replacing the machine-wide `active` marker. A lock
+# is a DIRECTORY taken with mkdir (atomic on POSIX); a `holder` JSON inside
+# records {pid, verb, startedAt, target}. Liveness is the holder pid via
+# kill(pid, 0): a killed run verb leaves a stale lock the next acquire
+# breaks. Three lock scopes:
+#   $job/run.lock         — the run/rework/done verb on this job
+#   locks/ws-<sha(path)>  — the verb's mutations on one checkout
+#   locks/submit          — connection-sync + submit, machine-wide mutex:
+#                           `zeroshot connection` writes shared config, so
+#                           concurrent submissions serialize on it briefly
+# The lock covers the VERB only — a submitted run's liveness is the job's
+# receipt, which is why `ws-check` (not the ws lock) guards a live run's
+# checkout against a second job.
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
     try:
-        return ACTIVE_MARKER.read_text().strip() == str(job)
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     except OSError:
         return False
+    return True
+
+
+def _lock_holder(lock: Path) -> dict[str, Any]:
+    h = _json_file(lock / "holder")
+    return h if isinstance(h, dict) else {}
+
+
+def lock_held(lock: Path) -> bool:
+    """A lock counts only while its holder pid is alive."""
+    return lock.exists() and _pid_alive(_lock_holder(lock).get("pid"))
+
+
+def lock_acquire(lock: Path, *, verb: str, pid: int, wait: float,
+                 out: Out, label: str, target: str = "") -> None:
+    """Take `lock` or fail. A live holder refuses (or is waited out under
+    --wait); a dead or holderless lock is stale and gets broken. The
+    break-then-mkdir loop re-checks on every pass, so two contenders that
+    both see stale still resolve to exactly one winner."""
+    deadline = time.monotonic() + max(wait, 0.0)
+    while True:
+        try:
+            lock.mkdir(parents=True)
+        except FileExistsError:
+            holder = _lock_holder(lock)
+            hpid = holder.get("pid")
+            if _pid_alive(hpid):
+                if time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    continue
+                out.fail(
+                    f"{label}: locked by {holder.get('verb', '?')} pid "
+                    f"{hpid} since {holder.get('startedAt', '?')}"
+                    f"{f' ({target})' if holder.get('target') else ''}"
+                    " — a live verb owns it")
+            # Stale: holder pid dead, or a crash between mkdir and the
+            # holder write left the dir empty.
+            if lock.is_dir():
+                shutil.rmtree(lock, ignore_errors=True)
+            else:
+                lock.unlink(missing_ok=True)
+            continue
+        except OSError as e:
+            out.fail(f"{label}: cannot take lock {lock}: {e}")
+        _atomic_json(lock / "holder", {
+            "pid": pid, "verb": verb, "startedAt": utcnow(),
+            "target": target})
+        return
+
+
+def lock_release(lock: Path, pid: int | None) -> bool:
+    """Drop the lock. pid=None is the administrative form (reconcile/done
+    sweeping residue): it removes only a lock whose holder is dead or
+    absent, never a live verb's. With a pid, removes only that pid's own
+    lock — or the holderless residue a killed writer left behind."""
+    holder = _lock_holder(lock)
+    if pid is not None and "pid" in holder and holder["pid"] != pid:
+        return False
+    if pid is None and _pid_alive(holder.get("pid")):
+        return False
+    if lock.is_dir():
+        shutil.rmtree(lock, ignore_errors=True)
+    else:
+        lock.unlink(missing_ok=True)
+    return not lock.exists()
+
+
+def _iter_jobs() -> list[Path]:
+    if not JOBS_ROOT.is_dir():
+        return []
+    return [j for j in sorted(JOBS_ROOT.iterdir()) if j.is_dir()]
+
+
+def _job_live_basis(job: Path) -> str:
+    """Why a job counts as live: its held lock, else its live receipt."""
+    if lock_held(job / JOB_LOCK_NAME):
+        st = (_json_file(job / "receipt.json") or {}).get("state") or "?"
+        return f"verb-locked ({st})"
+    st = (_json_file(job / "receipt.json") or {}).get("state") or ""
+    return st if st in LIVE_RECEIPT_STATES else ""
+
+
+def live_jobs() -> list[tuple[Path, str]]:
+    """Jobs that can hold a live run — the index the machine-wide marker
+    used to be, now computed by scanning receipts + lock holders."""
+    return [(j, basis) for j in _iter_jobs()
+            if (basis := _job_live_basis(j))]
+
+
+def ws_conflicts(workspace: Path, exclude: Path | None) -> list[Path]:
+    """Live jobs whose meta.workspace resolves to this checkout. A second
+    job must never submit over a live run's working tree."""
+    try:
+        ws = str(workspace.resolve())
+    except OSError:
+        ws = str(workspace)
+    out: list[Path] = []
+    for j in _iter_jobs():
+        if exclude is not None and j.resolve() == exclude.resolve():
+            continue
+        if not _job_live_basis(j):
+            continue
+        meta = _json_file(j / "meta.json") or {}
+        jws = meta.get("workspace")
+        if jws and str(Path(str(jws)).resolve()) == ws:
+            out.append(j)
+    return out
+
+
+def _cmd_lock(lock: Path, args: list[str], out: Out, label: str,
+              target: str = "") -> int:
+    op = args[0] if args else ""
+    verb, pid, wait = "run", os.getpid(), 0.0
+    for a in args[1:]:
+        if a.startswith("--verb="):
+            verb = a.split("=", 1)[1]
+        elif a.startswith("--pid="):
+            try:
+                pid = int(a.split("=", 1)[1])
+            except ValueError:
+                out.fail(f"{label}: --pid needs an integer")
+        elif a.startswith("--wait="):
+            try:
+                wait = float(a.split("=", 1)[1])
+            except ValueError:
+                out.fail(f"{label}: --wait needs seconds")
+        else:
+            out.fail(f"{label}: unknown flag {a}")
+    if op == "acquire":
+        lock_acquire(lock, verb=verb, pid=pid, wait=wait,
+                     out=out, label=label, target=target)
+        return 0
+    if op == "release":
+        return 0 if lock_release(lock, pid) else 1
+    if op == "held":
+        holder = _lock_holder(lock)
+        if _pid_alive(holder.get("pid")):
+            print(f"held by {holder.get('verb', '?')} pid "
+                  f"{holder['pid']} since {holder.get('startedAt', '?')}")
+            return 0
+        print("free")
+        return 1
+    out.fail(f"{label}: want acquire|release|held, got {op!r}")
+
+
+def cmd_job_lock(args: list[str], out: Out) -> int:
+    if not args:
+        out.fail("job-lock: JOB_DIR acquire|release|held "
+                 "[--verb=V] [--pid=N] [--wait=S]")
+    job = Path(args[0])
+    return _cmd_lock(job / JOB_LOCK_NAME, args[1:], out,
+                     f"job {job.name}", target=str(job))
+
+
+def cmd_ws_lock(args: list[str], out: Out) -> int:
+    if not args:
+        out.fail("ws-lock: WORKSPACE acquire|release|held "
+                 "[--verb=V] [--pid=N] [--wait=S]")
+    ws = str(Path(args[0]).resolve())
+    digest = hashlib.sha256(ws.encode()).hexdigest()[:16]
+    return _cmd_lock(LOCKS_DIR / f"ws-{digest}", args[1:], out,
+                     f"workspace {ws}", target=ws)
+
+
+def cmd_submit_lock(args: list[str], out: Out) -> int:
+    return _cmd_lock(LOCKS_DIR / "submit", args, out, "submit mutex")
+
+
+def cmd_ws_check(args: list[str], out: Out) -> int:
+    ws_arg, exclude = None, None
+    for a in args:
+        if a.startswith("--self="):
+            exclude = Path(a.split("=", 1)[1])
+        elif a.startswith("-"):
+            out.fail(f"ws-check: unknown flag {a}")
+        elif ws_arg is None:
+            ws_arg = a
+        else:
+            out.fail(f"ws-check: extra argument {a}")
+    if ws_arg is None:
+        out.fail("ws-check: WORKSPACE [--self=JOB_DIR]")
+    conflicts = ws_conflicts(Path(ws_arg), exclude)
+    if conflicts:
+        out.fail("workspace is shared with live job(s): "
+                 + ", ".join(f"{j} ({_job_live_basis(j)})"
+                             for j in conflicts)
+                 + " — never two runs over one checkout")
+    return 0
+
+
+def cmd_live_jobs(args: list[str], out: Out) -> int:
+    """Advisory enumeration for `factory doctor` — live jobs plus stale
+    residue (dead-holder locks, the pre-lock-era machine marker)."""
+    live = live_jobs()
+    if live:
+        for j, basis in live:
+            out.note(f"live job: {j} ({basis})")
+    else:
+        out.note("no live jobs")
+    for j in _iter_jobs():
+        lock = j / JOB_LOCK_NAME
+        if lock.exists() and not lock_held(lock):
+            out.warn(f"stale run lock on {j.name} — "
+                     "broken automatically on next acquire")
+    if LOCKS_DIR.is_dir():
+        for lock in sorted(LOCKS_DIR.iterdir()):
+            if lock.exists() and not lock_held(lock):
+                out.warn(f"stale lock {lock.name} under {LOCKS_DIR} — "
+                         "broken automatically on next acquire")
+    if LEGACY_MARKER.exists():
+        out.warn(f"legacy machine-wide marker at {LEGACY_MARKER} — "
+                 "superseded by per-job locks; safe to remove")
+    return 0
 
 
 def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
@@ -596,12 +837,11 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
             # Provably pre-submit (validate or earlier): nothing was admitted
             # under this key. `factory status` is the explicit reconcile —
             # abort.
-            if _marker_is(job):
-                ACTIVE_MARKER.unlink()
+            lock_release(job / JOB_LOCK_NAME, pid=None)
             receipt_state(
                 job, "aborted",
                 "no submission was made; cleared by operator inspection")
-            out.pass_("job aborted safely, marker cleared")
+            out.pass_("job aborted safely")
             return ctx
         else:
             out.warn(f"no run id on a '{state}' receipt — inspect before retrying")
@@ -659,12 +899,13 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
 
     if run_terminal(ctx.run_status):
         # A positively observed terminal result belongs on the receipt
-        # regardless of marker state — the marker only gates clearing ITSELF.
+        # regardless of lock state — the lock only gates clearing ITSELF
+        # (pid=None sweeps residue a killed verb left, never a live one).
+        had_lock = (job / JOB_LOCK_NAME).exists()
         receipt_state(job, "terminal", f"terminal: {term or phase}", run_id)
-        if _marker_is(job):
-            ACTIVE_MARKER.unlink()
+        if had_lock and lock_release(job / JOB_LOCK_NAME, pid=None):
             out.pass_(f"terminal state confirmed ({term or phase}); "
-                      "active marker cleared")
+                      "stale run lock cleared")
         else:
             out.pass_(f"terminal state confirmed ({term or phase})")
         out.note("keep the checkout, job receipt and logs until the PR is "
@@ -804,22 +1045,27 @@ def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
 
 # ----------------------------------------------------------------- verbs --
 
+def _list_known_jobs(print_fn=print) -> None:
+    for j in _iter_jobs():
+        st = (_json_file(j / "receipt.json") or {}).get("state", "?")
+        suffix = " [locked]" if lock_held(j / JOB_LOCK_NAME) else ""
+        print_fn(f"  {j}  {st}{suffix}")
+
+
 def _resolve_job(arg: str | None, out: Out, verb: str,
                  list_jobs: bool) -> Path | None:
     if not arg:
-        if ACTIVE_MARKER.exists():
-            arg = ACTIVE_MARKER.read_text().strip()
+        live = live_jobs()
+        if len(live) == 1:
+            arg = str(live[0][0])
+            out.note(f"defaulting to the one live job: {arg}")
         elif list_jobs:
-            print("no active job; known jobs:")
-            if JOBS_ROOT.is_dir():
-                for j in sorted(JOBS_ROOT.iterdir()):
-                    if not j.is_dir():
-                        continue
-                    st = (_json_file(j / "receipt.json") or {}).get("state", "?")
-                    print(f"  {j}  {st}")
+            print(f"no single live job ({len(live)} live); known jobs:")
+            _list_known_jobs()
             return None
         else:
-            out.fail(f"{verb}: no JOB_DIR and no active job marker")
+            out.fail(f"{verb}: no JOB_DIR and {len(live)} live jobs — "
+                     "name the job dir")
     return Path(os.path.expanduser(arg.rstrip("/")))
 
 
@@ -1004,16 +1250,14 @@ def cmd_done(args: list[str], out: Out) -> int:
         else:
             out.fail(f"done: unexpected argument {a}")
     if not arg:
-        if ACTIVE_MARKER.exists():
-            arg = ACTIVE_MARKER.read_text().strip()
+        live = live_jobs()
+        if len(live) == 1:
+            arg = str(live[0][0])
+            out.note(f"defaulting to the one live job: {arg}")
         else:
-            print("done: pass a job dir; known jobs:", file=sys.stderr)
-            if JOBS_ROOT.is_dir():
-                for j in sorted(JOBS_ROOT.iterdir()):
-                    if not j.is_dir():
-                        continue
-                    st = (_json_file(j / "receipt.json") or {}).get("state", "?")
-                    print(f"  {j}  {st}", file=sys.stderr)
+            print(f"done: pass a job dir ({len(live)} live); known jobs:",
+                  file=sys.stderr)
+            _list_known_jobs(lambda m: print(m, file=sys.stderr))
             return 1
     job = Path(os.path.expanduser(arg.rstrip("/")))
     if not (job / "receipt.json").exists():
@@ -1021,6 +1265,22 @@ def cmd_done(args: list[str], out: Out) -> int:
     if not str(job).startswith(str(JOBS_ROOT) + os.sep):
         out.fail(f"done: refusing to sweep outside {JOBS_ROOT}")
 
+    # Hold the job lock through evaluate-then-sweep: a live run/rework
+    # verb refuses the sweep outright, and no new round can bind the
+    # receipt while `done` checks and deletes.
+    lock = job / JOB_LOCK_NAME
+    lock_acquire(lock, verb="done", pid=os.getpid(), wait=0,
+                 out=out, label=f"done {job.name}", target=str(job))
+    try:
+        return _do_done(job, expect=expect, force=bool(force),
+                        archive=bool(archive), keep_checkout=keep_checkout,
+                        dry_run=dry_run, out=out)
+    finally:
+        lock_release(lock, os.getpid())
+
+
+def _do_done(job: Path, *, expect: str | None, force: bool, archive: bool,
+             keep_checkout: bool, dry_run: bool, out: Out) -> int:
     receipt = _json_file(job / "receipt.json")
     receipt = receipt if isinstance(receipt, dict) else {}
     meta = _json_file(job / "meta.json")
@@ -1281,15 +1541,13 @@ def cmd_done(args: list[str], out: Out) -> int:
     if dry_run:
         if workspace:
             out.note(f"dry-run: would rm -rf {workspace}")
-        out.note(f"dry-run: would rm -rf {job} (+ gc-root, active marker)")
+        out.note(f"dry-run: would rm -rf {job} (+ gc-root, run lock)")
         return 0
     if workspace:
         shutil.rmtree(workspace)
         out.note(f"removed checkout {workspace}")
     (job / "gc-root").unlink(missing_ok=True)
-    if _marker_is(job):
-        ACTIVE_MARKER.unlink()
-    shutil.rmtree(job)
+    shutil.rmtree(job)   # run.lock travels with the job dir
     out.pass_(f"swept {job.name}; zeroshot run history retained under "
               "${ZEROSHOT_STATE_DIR:-~/.local/state/zeroshot}")
     return 0
@@ -1616,6 +1874,18 @@ def main(argv: list[str]) -> int:
         return 0
     if verb == "repo-resources":
         return cmd_repo_resources(args)
+    # Lock plumbing for bin/factory's run verb — job-scoped locking plus the
+    # checkout guard and the short submit mutex (see "job locks" above).
+    if verb == "job-lock":
+        return cmd_job_lock(args, Out())
+    if verb == "ws-lock":
+        return cmd_ws_lock(args, Out())
+    if verb == "submit-lock":
+        return cmd_submit_lock(args, Out())
+    if verb == "ws-check":
+        return cmd_ws_check(args, Out())
+    if verb == "live-jobs":
+        return cmd_live_jobs(args, Out())
     print(f"factory_job: unknown verb {verb!r}", file=sys.stderr)
     return 2
 

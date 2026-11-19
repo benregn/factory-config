@@ -183,15 +183,12 @@ class Config:
     deadline_minutes: int = 240            # pure runaway guard — mid-run
                                            # token refresh removes the 1h
                                            # installation-token ceiling
-    max_running: int = 1                 # in-flight jobs admitted at once.
-                                         # Keep at 1: the worker's
-                                         # machine-wide `active` marker
-                                         # refuses a second submission
-                                         # (before any receipt exists, so a
-                                         # refused job reads as FAILED, not
-                                         # deferred) — raise this only once
-                                         # worker locking is job-scoped.
-                                         # States holding a live run count.
+    max_running: int = 3                 # in-flight jobs admitted at once.
+                                         # Worker locking is job-scoped
+                                         # ($job/run.lock + ws/submit
+                                         # locks), so distinct jobs run
+                                         # concurrently. States holding a
+                                         # live run count.
     tick_seconds: int = 30
     poll_seconds: int = 60
     ready_label: str = "factory:ready"
@@ -256,7 +253,7 @@ class Config:
             app_key=env.get("FACTORY_APP_KEY", ""),
             gh_token=env.get("FACTORY_CONTROL_GH_TOKEN", ""),
             deadline_minutes=int(env.get("FACTORY_CONTROL_DEADLINE_MINUTES", "240")),
-            max_running=int(env.get("FACTORY_CONTROL_MAX_RUNNING", "1")),
+            max_running=int(env.get("FACTORY_CONTROL_MAX_RUNNING", "3")),
             tick_seconds=int(env.get("FACTORY_CONTROL_TICK_SECONDS", "30")),
             poll_seconds=int(env.get("FACTORY_CONTROL_POLL_SECONDS", "60")),
             ready_label=env.get("FACTORY_CONTROL_READY_LABEL", "factory:ready"),

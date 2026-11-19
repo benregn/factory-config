@@ -627,19 +627,21 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(
             1, len([m for m in self.logs if "claim deferred" in m]))
 
-    def test_default_cap_admits_one_job(self):
-        # The default admits ONE in-flight job: the worker's machine-wide
-        # `active` marker refuses a second submission before a receipt
-        # exists, and a refused submit reads to control as FAILED — so a
-        # second queued job must defer, never dispatch.
-        j1 = self.enqueue()
+    def test_default_cap_admits_three_jobs(self):
+        # Worker locking is job-scoped, so the default admits genuinely
+        # concurrent jobs: three distinct issues dispatch to RUNNING in
+        # one tick while a fourth stays QUEUED on the cap.
+        jobs = [self.enqueue()]
         self.set_issue()
-        j2 = self.enqueue(url="https://github.com/o/r/issues/6")
-        self.assertEqual(self.coord.cfg.max_running, 1)
+        for n in (6, 7, 8):
+            jobs.append(
+                self.enqueue(url=f"https://github.com/o/r/issues/{n}"))
+        self.assertEqual(self.coord.cfg.max_running, 3)
         self.coord.tick()
-        self.assertEqual(self.refresh(j1).state, State.RUNNING)
-        self.assertEqual(self.refresh(j2).state, State.QUEUED)
-        self.assertFalse(self.ssh_calls("issue-6"))
+        for j in jobs[:3]:
+            self.assertEqual(self.refresh(j).state, State.RUNNING, j)
+        self.assertEqual(self.refresh(jobs[3]).state, State.QUEUED)
+        self.assertFalse(self.ssh_calls("issue-8"))
 
     def test_token_refresh_is_one_push_for_all_in_flight(self):
         # secrets/github-token is worker-global: two live jobs share it, so
@@ -1445,9 +1447,9 @@ class FactoryStatusReplayTest(unittest.TestCase):
             ["bash", str(self.factory), verb, str(job_dir), *flags],
             capture_output=True, text=True, env=env)
 
-    def test_terminal_persists_without_active_marker(self):
+    def test_terminal_persists_without_lock(self):
         # A positively observed terminal run lands on the receipt even when
-        # the active marker is absent — the marker only gates clearing itself.
+        # no run lock exists — the lock only gates clearing itself.
         job = self._active_job("o-r-issue-6-a1", "run-6")
         p = self._verb("status", job, ZS_STATUS="terminal")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -1663,12 +1665,43 @@ class FactoryRunEnvTest(unittest.TestCase):
         return checkout
 
     def _run(self, attempt: int, env: dict,
-             cwd: Path | None = None) -> subprocess.CompletedProcess:
+             cwd: Path | None = None,
+             issue: int = 5) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", str(self.factory), "run",
-             "https://github.com/o/r/issues/5", "--attempt", str(attempt)],
+             f"https://github.com/o/r/issues/{issue}",
+             "--attempt", str(attempt)],
             capture_output=True, text=True, env=env,
             cwd=str(cwd or self.checkout))
+
+    def test_second_job_admitted_while_first_active(self):
+        # The contract this file exists to prove: a second DISTINCT job is
+        # admitted while the first is still active — locking is job-scoped,
+        # not machine-wide.
+        p = self._run(1, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        p = self._run(1, self.env,
+                      cwd=self._make_checkout("checkout2"), issue=6)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        for name in ("o-r-issue-5-a1", "o-r-issue-6-a1"):
+            receipt = json.loads(
+                (self.state / "jobs" / name / "receipt.json").read_text())
+            self.assertEqual(receipt["state"], "active", name)
+        # Both run locks released by the verb's exit trap.
+        for name in ("o-r-issue-5-a1", "o-r-issue-6-a1"):
+            self.assertFalse((self.state / "jobs" / name / "run.lock")
+                             .exists(), name)
+
+    def test_same_checkout_second_job_refused(self):
+        # Job-scoped locking must not weaken the workspace rule: a second
+        # job over the live job's checkout is refused before any spend.
+        p = self._run(1, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        p = self._run(1, self.env, issue=6)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("shared with live job", p.stderr + p.stdout)
+        self.assertIn("o-r-issue-5-a1", p.stderr + p.stdout)
+        self.assertFalse((self.state / "jobs" / "o-r-issue-6-a1").exists())
 
     def test_injected_deadline_beats_worker_config(self):
         # A config-file entry must not override an explicitly injected env
@@ -1685,8 +1718,9 @@ class FactoryRunEnvTest(unittest.TestCase):
             (self.state / "jobs/o-r-issue-5-a1/meta.json").read_text())
         self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 240)
         # Same config, nothing injected: the worker-local value applies.
-        # (`run` dirties a checkout — second run gets a fresh one.)
-        (self.state / "active").unlink()
+        # (`run` dirties a checkout — second run gets a fresh one; the
+        # first job's still-active receipt no longer gates admission —
+        # locking is job-scoped.)
         env2 = {**self.env, "FACTORY_CONFIG": str(cfg)}
         p = self._run(2, env2, cwd=self._make_checkout("checkout2"))
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
@@ -1805,9 +1839,9 @@ class FactoryRunEnvTest(unittest.TestCase):
         job = self.state / "jobs" / "o-r-issue-5-a1"
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "failed")
-        # The failure aborts before any spend: the active marker is
-        # cleared and the zeroshot stub was never invoked.
-        self.assertFalse((self.state / "active").exists())
+        # The failure aborts before any spend: the run lock is released
+        # by the verb's exit trap and the zeroshot stub was never invoked.
+        self.assertFalse((job / "run.lock").exists())
         self.assertFalse(self.env_log.exists())
         self.assertFalse((job / "runtime.json").exists())
 
@@ -1962,6 +1996,40 @@ class FactoryReworkEnvTest(unittest.TestCase):
         self.assertIn("may still be live", p.stderr + p.stdout)
         self.assertFalse((job / "runs.jsonl").exists())
 
+    def _plant_run_lock(self, job: Path, pid: int) -> None:
+        lock = job / "run.lock"
+        lock.mkdir()
+        (lock / "holder").write_text(json.dumps(
+            {"pid": pid, "verb": "run",
+             "startedAt": "2024-06-01T00:00:00Z",
+             "target": str(job)}))
+
+    def test_rework_refused_while_job_locked(self):
+        # A verb in flight (lock held by a live pid) refuses rework even
+        # when the receipt reads terminal — the lock is authoritative for
+        # an in-progress verb.
+        job = self._job_after_run(self.env)
+        self._plant_run_lock(job, os.getpid())
+        p = self._rework(self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("locked by run", p.stderr + p.stdout)
+        self.assertFalse((job / "runs.jsonl").exists())
+
+    def test_rework_breaks_stale_lock(self):
+        # A killed run leaves the lock dir behind: a dead recorded pid
+        # makes it stale, so admission sweeps it and proceeds.
+        job = self._job_after_run(self.env)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        self._plant_run_lock(job, dead.pid)
+        p = self._rework(self.env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        self.assertEqual(receipt["submissionKey"], "o-r-issue-5-a1-r1")
+        # The rework's own lock released on verb exit.
+        self.assertFalse((job / "run.lock").exists())
+
     def test_rework_refuses_without_open_pr(self):
         job = self._job_after_run(self.env)
         env = {**self.env, "GH_PR_LIST": "[]"}
@@ -2020,7 +2088,7 @@ class FactoryReworkEnvTest(unittest.TestCase):
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "terminal")
         self.assertEqual(receipt["runId"], "run-o-r-issue-5-a1")
-        self.assertFalse((self.state / "active").exists())
+        self.assertFalse((job / "run.lock").exists())  # verb released it
 
     def test_rework_digest_scopes_to_authorized_batch(self):
         # Control hands over the authorized ids that triggered the round;

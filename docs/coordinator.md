@@ -142,7 +142,7 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_DEADLINE_MINUTES`  | `240` — runaway guard only; tokens refresh mid-run, so the 1h token lifetime does not bound runs. Propagated into `factory run` (frozen into `meta.json`) — control is authoritative, the worker default never wins |
 | `FACTORY_CONTROL_TOKEN_REFRESH_SECONDS` | `2400` — re-mint+push the worker token file while a job RUNNINGs |
 | `FACTORY_CONTROL_STOP_RETRY_SECONDS` | `300` — re-issue `factory stop` on a STOPPING job after this long |
-| `FACTORY_CONTROL_MAX_RUNNING`       | `1` — in-flight jobs admitted at once; keep 1 until worker locking is job-scoped (see Admission below) |
+| `FACTORY_CONTROL_MAX_RUNNING`       | `3` — in-flight jobs admitted at once; worker locking is job-scoped (see Admission below) |
 | `FACTORY_CONTROL_PR_FEEDBACK`       | `1` — `0`/`false` disables the feedback → rework loop entirely    |
 | `FACTORY_CONTROL_MAX_REWORK`        | `3` — rework rounds per job, then `needs-decision`                |
 | `FACTORY_CONTROL_REWORK_SUBMIT_SECONDS` | `600` — `reworking` with no new run id after this long → `needs-decision` |
@@ -204,11 +204,13 @@ pending — slot held), `closed` (PR closed without merge), `failed`,
 `claim_queued` admits queued jobs FIFO while fewer than `MAX_RUNNING`
 jobs sit in *in-flight* states (`claimed`, `preparing`, `running`,
 `stopping`, `reworking` — anything that holds or is about to hold a
-live run). The default of 1 is a safety property, not a throughput
-choice: the worker's `active` marker is machine-wide and refuses a
-second submission before any receipt exists — which the coordinator
-can only record as a failure, not a deferral. Raise `MAX_RUNNING`
-only once worker locking is job-scoped. Blocked claims log once per
+live run). Worker locking is job-scoped, so distinct jobs genuinely run
+concurrently: `$job/run.lock` serializes run/rework/done verbs per job,
+a `ws-<hash>` lock plus the live-job workspace check keeps two runs off
+one checkout, and a short `submit` mutex serializes the shared zeroshot
+connection/submission window. Locks are mkdir-atomic dirs keyed by
+holder pid — a killed verb's lock reads dead on the next acquire and
+gets swept, never jamming admission. Blocked claims log once per
 change of the blocked set (`claim deferred: …`), not per tick. Rework
 dispatches are not admission-gated — a rework continues an
 already-open PR — so a burst can briefly exceed `MAX_RUNNING`.

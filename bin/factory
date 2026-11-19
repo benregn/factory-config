@@ -21,7 +21,6 @@ FACTORY_STATE_DIR="${FACTORY_STATE_DIR:-$HOME/.local/state/factory}"
 FACTORY_WORK_ROOT="${FACTORY_WORK_ROOT:-$HOME/factory-work}"
 FACTORY_SECRETS="$FACTORY_STATE_DIR/secrets"
 TOKEN_FILE="$FACTORY_SECRETS/github-token"
-ACTIVE_MARKER="$FACTORY_STATE_DIR/active"
 RUNTIME_TEMPLATE="$FACTORY_HOME/runtime/pi.json.in"
 CONFIG_FILE="${FACTORY_CONFIG:-$HOME/.config/factory/config}"
 
@@ -238,6 +237,21 @@ receipt_state() { fjob receipt-state "$@"; }
 record_delivery_head() { fjob record-delivery-head "$@"; }
 extract_run_id() { fjob extract-run-id "$1"; }
 
+# Job-scoped locking (replaces the machine-wide `active` marker): the run
+# verb holds $job/run.lock for its whole duration, the checkout's ws-* lock
+# while it mutates the tree, and the submit mutex while it touches shared
+# connection config. All release here on any exit — a killed verb leaves a
+# stale lock the next acquire breaks by holder pid.
+RUN_LOCK_JOB=""; WS_LOCK_WS=""; SUBMIT_LOCKED=0
+cleanup_locks() {
+  [ -n "$RUN_LOCK_JOB" ] && fjob job-lock "$RUN_LOCK_JOB" release --pid="$$" || true
+  [ -n "$WS_LOCK_WS" ] && fjob ws-lock "$WS_LOCK_WS" release --pid="$$" || true
+  [ "$SUBMIT_LOCKED" = "1" ] && fjob submit-lock release --pid="$$" || true
+}
+trap cleanup_locks EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # ---------------------------------------------------------------- doctor ---
 
 doctor() {
@@ -371,17 +385,8 @@ doctor() {
   mkdir -p "$FACTORY_STATE_DIR" "$FACTORY_WORK_ROOT"
   pass "state $FACTORY_STATE_DIR; work $FACTORY_WORK_ROOT"
 
-  if [ -f "$ACTIVE_MARKER" ]; then
-    local active_job
-    active_job="$(cat "$ACTIVE_MARKER")"
-    if [ -d "$active_job" ] && [ "$(jq -r '.state' "$active_job/receipt.json" 2>/dev/null || echo unknown)" = "active" ]; then
-      warn "active job marker -> $active_job (only one job per machine)"
-    elif [ -d "$active_job" ]; then
-      warn "stale active marker -> $active_job; run 'devenv --profile factory shell factory status $active_job' to reconcile"
-    else
-      warn "active marker points at missing job $active_job; reconcile before submitting"
-    fi
-  fi
+  # Live jobs + stale lock residue (advisory — locks self-heal on acquire).
+  fjob live-jobs
 
   if [ -n "${GH_HOST:-}" ]; then
     pass "credential mode: GH_HOST=$GH_HOST (ambient gh auth; no App token file needed)"
@@ -702,6 +707,11 @@ run() {
       "$FACTORY_STATE_DIR/jobs/"*) ;;
       *) fail "run --rework: job dir must live under $FACTORY_STATE_DIR/jobs" ;;
     esac
+    # The job lock serializes this verb per job — two concurrent reworks
+    # (a coordinator retry racing a manual one) must never both pass the
+    # receipt gate below. Held until this process exits.
+    fjob job-lock "$job" acquire --verb=rework --pid="$$"
+    RUN_LOCK_JOB="$job"
     local meta_line meta_repo meta_num meta_attempt meta_ws meta_branch \
       meta_base meta_key meta_issue_url meta_round
     meta_line="$(jq -r '[.repository // "",
@@ -782,6 +792,17 @@ run() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "run: not inside a git work tree"
   local remote_repo
   workspace="$(git rev-parse --show-toplevel)"
+  # The checkout lock serializes this verb's tree mutations on the
+  # workspace; ws-check then proves no OTHER live job's meta names this
+  # checkout — the invariant the machine marker gave: never two runs over
+  # one working tree.
+  fjob ws-lock "$workspace" acquire --verb="run${rework:+ --rework}" --pid="$$"
+  WS_LOCK_WS="$workspace"
+  if [ -n "$rework" ]; then
+    fjob ws-check "$workspace" --self="$job"
+  else
+    fjob ws-check "$workspace"
+  fi
   remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://$(cred_host) remote, got: $(git config --get remote.origin.url || echo none)"
   [ "$remote_repo" = "$full_repo" ] || fail "run: checkout repo $remote_repo != issue repo $full_repo"
 
@@ -869,19 +890,6 @@ run() {
     note "upstream -> origin/$base"
   fi
 
-  # Refuse another active or uncertain submission on this machine.
-  if [ -f "$ACTIVE_MARKER" ]; then
-    local active_job active_state
-    active_job="$(cat "$ACTIVE_MARKER")"
-    active_state="$(jq -r '.state // "unknown"' "$active_job/receipt.json" 2>/dev/null || echo unknown)"
-    case "$active_state" in
-      active | submitting | validated | prepared)
-        fail "run: another job is marked active: $active_job ($active_state); run 'devenv --profile factory shell factory status $active_job' and reconcile" ;;
-    esac
-    note "previous marker $active_job is $active_state; clearing"
-    rm -f "$ACTIVE_MARKER"
-  fi
-
   # 3. Job directory + frozen task input. Normal runs mint the job dir and
   # freeze the issue; rework runs keep it, snapshot the prior run into the
   # runs ledger, and freeze the PR's review feedback instead.
@@ -896,7 +904,8 @@ run() {
     mkdir -p "$FACTORY_STATE_DIR/jobs" "$FACTORY_SECRETS"
     chmod 700 "$FACTORY_SECRETS" 2>/dev/null || true
     mkdir "$job" 2>/dev/null || fail "run: job $job already exists; pick a new --attempt or inspect the old one"
-    printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
+    fjob job-lock "$job" acquire --verb=run --pid="$$"
+    RUN_LOCK_JOB="$job"
 
     fjob receipt-init "$job" "$sub_key"
 
@@ -904,7 +913,6 @@ run() {
     if ! gh_authed issue view "$number" --repo "$full_repo" \
       --json number,title,body,url,author,labels,state,createdAt,updatedAt >"$job/issue.json"; then
       receipt_state "$job" failed "issue fetch failed"
-      rm -f "$ACTIVE_MARKER"
       fail "run: could not fetch issue $full_repo#$number via $(cred_host)"
     fi
     issue_title="$(jq -r '.title' "$job/issue.json")"
@@ -920,19 +928,17 @@ run() {
           "$(jq -r '.body // ""' "$job/issue.json")"
       )" --arg issueNumber "$number" '{task: $task, issueNumber: $issueNumber}' >"$input_file"
   else
-    printf '%s\n' "$job" >"$ACTIVE_MARKER.tmp" && mv "$ACTIVE_MARKER.tmp" "$ACTIVE_MARKER"
-
     # Divergence guard: the remote branch may carry commits this checkout
     # lacks (a human pushed to the PR). Rework must build on them, never
     # silently deliver over them. An explicit refspec is required — a bare
     # `git fetch origin $branch` updates only FETCH_HEAD and would leave
     # origin/$branch stale, silently passing a diverged checkout.
     git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null \
-      || { rm -f "$ACTIVE_MARKER"; fail "run --rework: cannot fetch origin/$branch — divergence cannot be verified"; }
+      || fail "run --rework: cannot fetch origin/$branch — divergence cannot be verified"
     local behind
     behind="$(git rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
     [ "$behind" = "0" ] \
-      || { rm -f "$ACTIVE_MARKER"; fail "run --rework: origin/$branch has $behind commit(s) this checkout lacks — merge them before rework"; }
+      || fail "run --rework: origin/$branch has $behind commit(s) this checkout lacks — merge them before rework"
 
     # The PR must still be open on the delivery branch — merged, closed, or
     # absent means the review lifecycle is over and there is nothing to
@@ -940,12 +946,11 @@ run() {
     note "locating the open PR on $branch via $(cred_host)..."
     local prs_json pr_count
     prs_json="$(gh_authed pr list --repo "$full_repo" --head "$branch" \
-      --state open --json number,url)" || {
-      rm -f "$ACTIVE_MARKER"; fail "run --rework: could not list PRs for $branch"; }
+      --state open --json number,url)" \
+      || fail "run --rework: could not list PRs for $branch"
     pr_count="$(jq 'length' <<<"$prs_json")"
-    [ "$pr_count" = "1" ] || {
-      rm -f "$ACTIVE_MARKER"
-      fail "run --rework: expected exactly one open PR on $branch, found $pr_count (merged or closed?)"; }
+    [ "$pr_count" = "1" ] \
+      || fail "run --rework: expected exactly one open PR on $branch, found $pr_count (merged or closed?)"
     pr_num="$(jq -r '.[0].number' <<<"$prs_json")"
     pr_url="$(jq -r '.[0].url' <<<"$prs_json")"
 
@@ -956,7 +961,6 @@ run() {
     # anything mutates: a malformed batch must not half-start a round.
     local fb_batch="${FACTORY_REWORK_FEEDBACK:-}"
     if [ -n "$fb_batch" ] && ! jq -e . >/dev/null 2>&1 <<<"$fb_batch"; then
-      rm -f "$ACTIVE_MARKER"
       fail "run --rework: FACTORY_REWORK_FEEDBACK is not valid JSON"
     fi
 
@@ -971,7 +975,6 @@ run() {
     if ! fb_reviews="$(gh_authed api "repos/$full_repo/pulls/$pr_num/reviews?per_page=100")" \
       || ! fb_inline="$(gh_authed api "repos/$full_repo/pulls/$pr_num/comments?per_page=100")" \
       || ! fb_convo="$(gh_authed api "repos/$full_repo/issues/$pr_num/comments?per_page=100")"; then
-      rm -f "$ACTIVE_MARKER"
       fail "run --rework: could not fetch PR #$pr_num feedback"
     fi
 
@@ -982,7 +985,7 @@ run() {
     jq -cn --slurpfile r "$job/receipt.json" --slurpfile m "$job/meta.json" \
       '{supersededAt:(now|strftime("%Y-%m-%dT%H:%M:%SZ")), receipt:$r[0], meta:$m[0]}' \
       >>"$job/runs.jsonl" \
-      || { rm -f "$ACTIVE_MARKER"; fail "run --rework: could not append to the runs ledger"; }
+      || fail "run --rework: could not append to the runs ledger"
     [ -f "$job/zeroshot.argv0" ] && cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))" || true
     sub_key="$sub_key-r$round"
     fjob receipt-init "$job" "$sub_key"
@@ -1070,7 +1073,7 @@ run() {
   local repo_res='{"worker":[],"acceptance":[],"code":[],"extensions":[]}'
   if [ -d "$workspace/.factory" ]; then
     repo_res="$(fjob repo-resources "$workspace")" \
-      || { receipt_state "$job" failed "repo resource resolution failed"; rm -f "$ACTIVE_MARKER"; fail "run${rework:+ --rework}: could not resolve $workspace/.factory"; }
+      || { receipt_state "$job" failed "repo resource resolution failed"; fail "run${rework:+ --rework}: could not resolve $workspace/.factory"; }
     note "repo resources: $(jq -r '[.worker[],.acceptance[],.code[],.extensions[]] | unique | length' <<<"$repo_res") resource(s) from .factory/"
   fi
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
@@ -1119,7 +1122,7 @@ run() {
         else . end
       | if $strip_github_conn then del(.nodes.deliver.connections) else . end
     ' "$RUNTIME_TEMPLATE" >"$job/runtime.json" \
-    || { receipt_state "$job" failed "runtime render failed"; rm -f "$ACTIVE_MARKER"; fail "run: could not render runtime.json"; }
+    || { receipt_state "$job" failed "runtime render failed"; fail "run: could not render runtime.json"; }
 
   # 5. Freeze the full submission record (meta.json stays a jq freeze here —
   # it is a write-only record; the impl module owns every READ of it).
@@ -1151,7 +1154,7 @@ run() {
                  repoResources:$repoRes}}' \
       >"$job/meta.json" \
       || { receipt_state "$job" failed "meta write failed"
-           rm -f "$ACTIVE_MARKER"; fail "run: could not write meta.json"; }
+           fail "run: could not write meta.json"; }
   else
     # Update the submission record in place — the runs ledger already holds
     # the prior meta verbatim. rework.frozenAt is this round's input-freeze
@@ -1179,7 +1182,7 @@ run() {
       "$job/meta.json" >"$job/meta.json.tmp" \
       && mv "$job/meta.json.tmp" "$job/meta.json" \
       || { receipt_state "$job" failed "meta update failed"
-           rm -f "$ACTIVE_MARKER"; fail "run --rework: could not update meta.json"; }
+           fail "run --rework: could not update meta.json"; }
   fi
   # Freeze the delivery PR head while everything needed is at hand (>=16:
   # the checked-out branch; <=15 needs the run id — re-recorded post-submit).
@@ -1191,6 +1194,13 @@ run() {
       && note "GC root: $job/gc-root" \
       || warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
   fi
+
+  # The submit window mutates machine-shared config (`zeroshot connection`
+  # writes, `gh auth login`) and binds its values at submit — concurrent
+  # job submissions serialize on a short mutex so no run validates or
+  # submits against a half-written connection set.
+  fjob submit-lock acquire --pid="$$" --wait=120
+  SUBMIT_LOCKED=1
 
   # 5b. Sync the model-provider connections. Zeroshot runs pi under a private
   # agent dir, so each lane's credentials must come from a registered zeroshot
@@ -1208,13 +1218,11 @@ run() {
                           "${FACTORY_GATEWAY_API:-}")"
       if [ -z "$gw_base" ]; then
         receipt_state "$job" failed "gateway provider has no base URL"
-        rm -f "$ACTIVE_MARKER"
         fail "run: provider 'gateway' needs FACTORY_GATEWAY_BASE_URL (or an attached exe.dev llm integration)"
       fi
       note "gateway endpoint: $gw_base"
       if ! sync_gateway_conn gateway "$gw_base" "$gw_key" "$gw_api"; then
         receipt_state "$job" failed "gateway connection set failed"
-        rm -f "$ACTIVE_MARKER"
         fail "run: could not register gateway connection"
       fi
       note "zeroshot connection 'gateway' synced ($gw_base, api=$gw_api)"
@@ -1232,12 +1240,10 @@ run() {
                         "${FACTORY_REVIEW_GATEWAY_API:-${FACTORY_GATEWAY_API:-}}")"
     if [ -z "$rgw_base" ]; then
       receipt_state "$job" failed "review gateway provider has no base URL"
-      rm -f "$ACTIVE_MARKER"
       fail "run: review lane 'gateway' needs FACTORY_REVIEW_GATEWAY_BASE_URL (or FACTORY_GATEWAY_BASE_URL / an attached exe.dev llm integration)"
     fi
     if ! sync_gateway_conn review-gateway "$rgw_base" "$rgw_key" "$rgw_api"; then
       receipt_state "$job" failed "review-gateway connection set failed"
-      rm -f "$ACTIVE_MARKER"
       fail "run: could not register review-gateway connection"
     fi
     note "zeroshot connection 'review-gateway' synced ($rgw_base, api=$rgw_api)"
@@ -1255,12 +1261,11 @@ run() {
   # connection declaration.
   local delivery_token
   delivery_token="$(factory_token)" \
-    || { receipt_state "$job" failed "no delivery token"; rm -f "$ACTIVE_MARKER"; fail "run: no delivery token available"; }
+    || { receipt_state "$job" failed "no delivery token"; fail "run: no delivery token available"; }
   if [ -n "${GH_HOST:-}" ]; then
     if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$delivery_token" '$t')" \
       | zeroshot connection set github --json-stdin >/dev/null 2>&1; then
       receipt_state "$job" failed "zeroshot connection set failed"
-      rm -f "$ACTIVE_MARKER"
       fail "run: could not register github connection"
     fi
     note "zeroshot connection 'github' synced"
@@ -1307,7 +1312,7 @@ run() {
     # run. Must be an absolute path outside the workspace; never export a
     # static GH_TOKEN here — it would shadow the file in the frozen env.
     [ "${TOKEN_FILE#/}" != "$TOKEN_FILE" ] \
-      || { receipt_state "$job" failed "token file path must be absolute: $TOKEN_FILE"; rm -f "$ACTIVE_MARKER"; fail "run: relative token file path"; }
+      || { receipt_state "$job" failed "token file path must be absolute: $TOKEN_FILE"; fail "run: relative token file path"; }
     ZEROSHOT_GITHUB_TOKEN_FILE="$TOKEN_FILE"; export ZEROSHOT_GITHUB_TOKEN_FILE
     unset GH_TOKEN GITHUB_TOKEN
   fi
@@ -1319,8 +1324,7 @@ run() {
   if ! zeroshot "${zs_args[@]}" --validate-only >"$job/validate.out" 2>&1; then
     receipt_state "$job" failed "validate-only failed"
     sed 's/^/     /' "$job/validate.out" | tail -20 >&2
-    rm -f "$ACTIVE_MARKER"
-    fail "run: validation failed; receipt kept at $job (marker cleared; fix and rerun)"
+    fail "run: validation failed; receipt kept at $job (locks released; fix and rerun)"
   fi
   receipt_state "$job" validated
 
@@ -1344,6 +1348,8 @@ run() {
     receipt_state "$job" submitting "no run id in submit output; reconcile via submission key"
     warn "no run id parsed; job left as 'submitting' — 'factory status $job' replays the frozen submission (idempotent by key)"
   fi
+  fjob submit-lock release --pid="$$" || true
+  SUBMIT_LOCKED=0
 
   cat <<EOF
 PASS submitted
@@ -1417,7 +1423,7 @@ Environment:
   FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)
   GH_HOST                github.com (unset) = App token mode;
                          a GHES/proxy host (e.g. github.int.exe.xyz) = ambient gh auth mode
-  FACTORY_STATE_DIR      job receipts + active marker (~/.local/state/factory)
+  FACTORY_STATE_DIR      job receipts + run locks (~/.local/state/factory)
   FACTORY_WORK_ROOT      job checkouts (~/factory-work)
   FACTORY_PI_{PROVIDER,MODEL,EFFORT}   worker model lane (openai, openai-codex/gpt-6-luna, high)
   FACTORY_REVIEW_{PROVIDER,MODEL,EFFORT}   acceptance+code review lane; unset
