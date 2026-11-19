@@ -55,7 +55,9 @@ stays the coordinator's job.
 truth for a bound run, the coordinator row's `run_id` the fallback. If
 both exist and disagree — e.g. mid-rework — the page shows the drift and
 **disables resume** rather than letting you act on a run you aren't
-looking at.
+looking at. The log fetch carries the page's resolved id and refuses a
+mismatch (fresh, uncached check), so a re-bound receipt can't put another
+run's logs under the status you're reading.
 
 **Link safety** — only `http(s)` URLs from worker output or the DB are
 rendered as links; any other scheme (e.g. `javascript:`) renders as plain
@@ -67,10 +69,15 @@ origin.
 Every mutation is a POST with a per-process nonce, a confirm page showing
 the exact command **bound to the resolved target** (`job_dir` / `run_id` /
 `checkpoint`), and a serialized single-worker action queue — at most one
-verb in flight, ever. Confirmations expire after 5 minutes; if the
-underlying state changed since the preview (or changes before the action
-runs), the action is rejected as stale and you re-confirm. The result
-page shows the verb's stdout/stderr.
+verb in flight, ever. The confirm token is **server-issued, opaque and
+single-use** — it expires after 5 minutes, and a confirmed POST carries
+nothing else: targets come from the stored preview, re-resolved uncached
+and rejected as stale on any drift, so client-supplied fields can never
+steer the action. `stop`/`done`/`resume` add a worker-side guard: the
+remote re-reads `receipt.json`'s `runId` in the *same* ssh call as the
+verb and exits unless it still equals the previewed run — check and act
+share one round trip, so a swapped binding can't slip in between. The
+result page shows the verb's stdout/stderr.
 
 | Button   | Runs                                                                    |
 | -------- | ----------------------------------------------------------------------- |

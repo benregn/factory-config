@@ -241,6 +241,27 @@ class Dash:
             os.environ.get("FACTORY_DASHBOARD_REFRESH", "15"))
         self.log_timeout = int(
             os.environ.get("FACTORY_DASHBOARD_LOG_TIMEOUT", "10"))
+        # Server-issued confirmations: an opaque token maps to the fields
+        # and resolved targets captured at preview time. Single-use —
+        # confirm_take pops it whether or not the action proceeds.
+        self._confirms: dict[str, tuple[float, dict]] = {}
+        self._confirms_lock = threading.Lock()
+
+    def confirm_issue(self, pending: dict) -> str:
+        token = secrets.token_hex(8)
+        with self._confirms_lock:
+            self._confirms[token] = (time.time(), pending)
+            for k, (ts, _) in list(self._confirms.items()):
+                if time.time() - ts > CONFIRM_SECONDS:
+                    del self._confirms[k]
+        return token
+
+    def confirm_take(self, token: str) -> dict | None:
+        with self._confirms_lock:
+            hit = self._confirms.pop(token, None)
+        if not hit or time.time() - hit[0] > CONFIRM_SECONDS:
+            return None
+        return hit[1]
 
     # -- coordinator.db, read-only: WAL lets us read beside the live service.
     def db(self) -> sqlite3.Connection:
@@ -312,19 +333,53 @@ class Dash:
         """Bounded tail of `zeroshot logs`. On zeroshot 16 the verb follows
         the live stream, so the remote `timeout` bounds it and `tail`
         selects the tail — a run still streaming returns its partial tail
-        (rc 124) instead of nothing."""
+        (rc 124) instead of nothing.
+
+        The producer's exit status rides inside the stream as a
+        __FACTORY_RC__ line: a plain `cmd | tail` would report tail's
+        success and silently drop a producer failure."""
         t = self.log_timeout
         remote = (
             f"cd {self.runner._rp(self.cfg.driver_dir)} && "
-            f"timeout -k 2s {t}s "
+            f"{{ timeout -k 2s {t}s "
             f"{self.runner._rp(self.cfg.devenv_bin)} --profile factory"
             f" shell zeroshot logs {self.runner._arg(run_id)}"
-            f" 2>/dev/null | tail -n {lines}")
+            f" 2>&1; echo \"__FACTORY_RC__$?\"; }}"
+            f" | tail -n {lines + 1}")
         p = self.runner._ssh_remote(remote, timeout=t + 25)
-        if p.returncode not in (0, 124):
+        out = p.stdout
+        m = re.search(r"__FACTORY_RC__(\d+)\s*$", out)
+        if p.returncode != 0 or not m:
             raise FactoryError(
                 f"logs rc={p.returncode}: {p.stderr.strip()[:300]}")
-        return p.stdout
+        rc = int(m.group(1))
+        out = out[:m.start()].rstrip("\n")
+        if rc not in (0, 124):
+            raise FactoryError(f"zeroshot logs exited {rc}: "
+                               f"{out[-300:] or '(no output)'}")
+        return out
+
+    def guarded_remote(self, job_dir: str, expected_run: str,
+                       exec_cmd: str) -> str:
+        """One ssh round trip: refuse unless the worker receipt still
+        binds `expected_run`, then exec the worker verb. Check and verb
+        share the round trip — `factory stop` resolves its target run
+        from the receipt at exec time, and this keeps a swapped binding
+        from turning a previewed action into a shot at another run."""
+        rp, arg = self.runner._rp, self.runner._arg
+        jd = rp(job_dir)
+        script = (
+            'cur=$(python3 -c "import json,sys;print('
+            'json.load(open(sys.argv[1])).get(sys.argv[2])'
+            ' or sys.argv[3])"'
+            f' {jd}/receipt.json runId "" 2>/dev/null || true); '
+            f'if [ "$cur" != {arg(expected_run or "")} ]; then '
+            'echo "stale: receipt binds a different run ($cur)" >&2; '
+            'exit 3; fi; ' + exec_cmd)
+        return (
+            f"cd {rp(self.cfg.driver_dir)} && exec "
+            f"{rp(self.cfg.devenv_bin)} --profile factory shell"
+            f" sh -c {arg(script)}")
 
     def ztool(self, *args: str, timeout: int = 30) -> str:
         return self.runner.tool(
@@ -523,7 +578,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._job(int(m.group(1)),
                           fresh="refresh" in parse_qs(u.query))
             elif m := re.fullmatch(r"/job/(\d+)/log", u.path):
-                self._logtail(int(m.group(1)))
+                self._logtail(int(m.group(1)),
+                              parse_qs(u.query).get("run", [""])[0])
             elif u.path == "/actions":
                 self._actions()
             elif u.path == "/enqueue":
@@ -558,9 +614,9 @@ class Handler(BaseHTTPRequestHandler):
             f"<div><b>outbox</b> {d.outbox_pending()} pending</div>")
 
         def row(j) -> str:
-            issue = (f'<a href="{esc(j["issue_url"])}">'
-                     f'#{j["issue_number"]}</a> a{j["attempt"]}')
-            pr = (f'<a href="{esc(j["pr_url"])}">#{j["pr_number"]}</a>'
+            issue = link(j["issue_url"], f'#{j["issue_number"]}') \
+                + f' a{j["attempt"]}'
+            pr = (link(j["pr_url"], f'#{j["pr_number"]}')
                   if j["pr_number"] else "")
             runid = (j["run_id"] or "")[:8]
             return (f"<tr><td><a href='/job/{j['id']}'>"
@@ -716,7 +772,8 @@ class Handler(BaseHTTPRequestHandler):
                 cps = []
 
             run_html += (f"<h2>logs</h2><pre id='log'>…</pre>"
-                         f"<script>fetch('/job/{job_id}/log').then(r=>"
+                         f"<script>fetch('/job/{job_id}/log?run="
+                         f"{esc(run_id)}').then(r=>"
                          "r.text()).then(t=>{document.getElementById('log')"
                          ".textContent=t});</script>")
 
@@ -761,15 +818,21 @@ class Handler(BaseHTTPRequestHandler):
                 f"<h2>db row</h2><dl class='kv'>{dbrows}</dl>")
         self._html(f"job {j['submission_key']}", body)
 
-    def _logtail(self, job_id: int) -> None:
+    def _logtail(self, job_id: int, shown_run: str) -> None:
         j = self.d.job(job_id)
         rid = ""
         if j and j["job_dir"]:
-            snap = self.d.job_snapshot(j["job_dir"])
+            # Fresh read, not the cached snapshot: the log must be the
+            # run the page just showed, or nothing — never another run's.
+            snap = self.d.job_snapshot(j["job_dir"], fresh=True)
             rid = ((snap.get("receipt") or {}).get("runId")
                    or j["run_id"] or "")
-        text = "no run id"
-        if rid:
+        if shown_run and shown_run != rid:
+            text = (f"run id changed ({shown_run} → {rid or 'none'}) "
+                    "— reload the page")
+        elif not rid:
+            text = "no run id"
+        else:
             try:
                 out = self.d.logs_tail(rid)
                 text = "\n".join(out.splitlines()[-LOG_TAIL:]) or "(empty)"
@@ -856,84 +919,107 @@ class Handler(BaseHTTPRequestHandler):
                        "<div class='err'>bad nonce</div>", status=403)
             return
         try:
-            label, command, fn, hidden = self._build_action(form)
+            if form.get("confirmed"):
+                pending = self.d.confirm_take(
+                    form.get("confirm_id") or "")
+                if pending is None:
+                    raise ValueError("confirmation expired or already "
+                                     "used — confirm again")
+                # Targets come from the stored preview, never from the
+                # client's POST — confirm_id is the only thing it sends.
+                label, command, fn, _ = self._build_action(
+                    pending["fields"], pending["resolved"])
+                a = self.d.actions.submit(Action(label, command, fn))
+                self._redirect(f"/action/{a.seq}")
+                return
+            fields = {k: form[k] for k in
+                      ("action", "job_id", "checkpoint", "issue_url")
+                      if k in form}
+            label, command, fn, resolved = self._build_action(fields, None)
+            token = self.d.confirm_issue(
+                {"fields": fields, "resolved": resolved})
+            self._html("confirm",
+                       confirm_page(label, command,
+                                    {"confirm_id": token,
+                                     "nonce": self.d.nonce}))
         except (ValueError, FactoryError) as e:
             self._html("rejected", f'<div class="err">{esc(e)}</div>',
                        status=400)
-            return
-        if not form.get("confirmed"):
-            hidden["nonce"] = self.d.nonce
-            self._html("confirm",
-                       confirm_page(label, command, hidden))
-            return
-        a = self.d.actions.submit(Action(label, command, fn))
-        self._redirect(f"/action/{a.seq}")
 
-    def _build_action(self, form) -> tuple[str, str, object, dict]:
-        """(label, shown command, thunk, fields to re-hide on confirm).
+    def _build_action(self, fields: dict,
+                      stored: dict | None) -> tuple[str, str, object, dict]:
+        """(label, shown command, thunk, resolved targets).
 
-        The confirm page carries the resolved targets (job_dir, run_id,
-        checkpoint, issue_url) back as hidden fields. On a confirmed POST
-        each is re-resolved and must match — otherwise the state changed
-        underneath and the confirmation is stale. The thunk also re-checks
-        job_dir/run_id when dequeued, so the executed command always
-        targets what the preview showed. Confirms expire after
-        CONFIRM_SECONDS.
+        Preview (stored=None) resolves job_dir/run_id/checkpoint into
+        `resolved`, which confirm_issue stores server-side. A confirmed
+        call replays with the stored fields and re-resolves each target
+        FRESH (uncached); a mismatch means the state moved underneath the
+        preview and the action is rejected as stale.
         """
         d = self.d
-        action = form.get("action") or ""
-        job_id = int(form.get("job_id") or 0)
+        action = fields.get("action") or ""
+        job_id = int(fields.get("job_id") or 0)
         j = d.job(job_id) if job_id else None
-        confirmed = bool(form.get("confirmed"))
-        hidden = {"action": action}
-        if job_id:
-            hidden["job_id"] = str(job_id)
+        resolved: dict[str, str] = {}
 
-        if confirmed:
-            issued = parse_iso(form.get("issued") or "")
-            if not issued or (datetime.now(UTC) - issued) \
-                    .total_seconds() > CONFIRM_SECONDS:
+        def bind(name: str, val: str) -> str:
+            if stored is not None and stored.get(name) != val:
                 raise ValueError(
-                    "confirmation expired — confirm the action again")
-        else:
-            hidden["issued"] = utcnow()
-
-        def bind(name: str, resolved: str) -> str:
-            if confirmed and form.get(name) != resolved:
-                raise ValueError(
-                    f"stale: {name} changed ({form.get(name)!r} → "
-                    f"{resolved!r}) — confirm again")
-            hidden[name] = resolved
-            return resolved
+                    f"stale: {name} changed ({stored.get(name)!r} → "
+                    f"{val!r}) — confirm again")
+            resolved[name] = val
+            return val
 
         if action in ("stop", "done", "observe"):
             if not j or not j["job_dir"]:
                 raise ValueError(f"{action}: no such job or no job_dir")
             jd = bind("job_dir", j["job_dir"])
-            note = ("  # reconciles the receipt; can replay a frozen "
-                    "submission" if action == "observe" else "")
-            cmd = f"factory {action} {jd}{note}"
+            key = j["submission_key"]
+            if action == "observe":
+                cmd = (f"factory observe {jd}"
+                       "  # reconciles; may replay a frozen submission")
+
+                def run() -> str:
+                    fj = d.job(job_id) or {}
+                    if fj.get("job_dir") != jd:
+                        raise FactoryError(
+                            "stale: job_dir changed "
+                            f"({jd} → {fj.get('job_dir')})")
+                    return d.runner.factory(
+                        d.cfg.driver_dir, "observe", jd, timeout=300)
+                return (f"observe {key}", cmd, run, resolved)
+            # stop/done resolve their run from the receipt at exec time —
+            # bind the preview's expected run and let the remote guard
+            # refuse if the receipt was re-bound in between.
+            expected = bind(
+                "run_id",
+                self._peek_run_id(j, fresh=stored is not None))
+            cmd = f"factory {action} {jd}  # expects run {expected!r}"
 
             def run() -> str:
                 fj = d.job(job_id) or {}
                 if fj.get("job_dir") != jd:
                     raise FactoryError(
-                        f"stale: job_dir changed ({jd} → "
-                        f"{fj.get('job_dir')})")
-                return d.runner.factory(
-                    d.cfg.driver_dir, action, jd, timeout=300)
-            return (f"{action} {j['submission_key']}", cmd, run, hidden)
+                        "stale: job_dir changed "
+                        f"({jd} → {fj.get('job_dir')})")
+                return d.runner.ssh(d.guarded_remote(
+                    jd, expected,
+                    f"exec factory {action} {d.runner._rp(jd)}"),
+                    timeout=300)
+            return (f"{action} {key}", cmd, run, resolved)
 
         if action == "resume":
             if not j or not j["job_dir"]:
                 raise ValueError("resume: no such job or no job_dir")
-            cp = (form.get("checkpoint") or "").strip()
+            cp = (fields.get("checkpoint") or "").strip()
             if not re.fullmatch(r"[A-Za-z0-9_.:-]+", cp):
                 raise ValueError("resume: checkpoint id required")
-            rid = self._resolved_run_id(j)
+            rid = bind(
+                "run_id",
+                self._resolved_run_id(j, fresh=stored is not None))
             bind("job_dir", j["job_dir"])
-            bind("run_id", rid)
             bind("checkpoint", cp)
+            arg = d.runner._arg
             cmd = (f"zeroshot resume {rid} --from-checkpoint {cp} "
                    "--discard-workspace-changes")
 
@@ -941,14 +1027,15 @@ class Handler(BaseHTTPRequestHandler):
                 fj = d.job(job_id) or {}
                 if fj.get("job_dir") != j["job_dir"]:
                     raise FactoryError("stale: job_dir changed")
-                if self._resolved_run_id(fj) != rid:
-                    raise FactoryError(f"stale: run id changed from {rid}")
-                return d.ztool("resume", rid, "--from-checkpoint", cp,
-                               "--discard-workspace-changes", timeout=300)
-            return (f"resume {j['submission_key']}", cmd, run, hidden)
+                return d.runner.ssh(d.guarded_remote(
+                    j["job_dir"], rid,
+                    f"exec zeroshot resume {arg(rid)} "
+                    f"--from-checkpoint {arg(cp)} "
+                    "--discard-workspace-changes"), timeout=300)
+            return (f"resume {j['submission_key']}", cmd, run, resolved)
 
         if action == "enqueue":
-            url = (form.get("issue_url") or "").strip()
+            url = (fields.get("issue_url") or "").strip()
             m = ISSUE_URL_RE.match(url)
             if not m:
                 raise ValueError(
@@ -958,22 +1045,30 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(
                     f"repo {m.group(1)}/{m.group(2)} is not the allowlisted "
                     f"{d.cfg.allowed_repo}")
-            hidden["issue_url"] = url
             return ("enqueue " + url,
                     f"coordinator.py enqueue {url}",
                     lambda: d.control_verb("enqueue", url),
-                    hidden)
+                    resolved)
 
         raise ValueError(f"unknown action {action!r} — coordinator-owned "
                          "verbs (tick, poll, flush, rework) are not "
                          "offered by the dashboard")
 
-    def _resolved_run_id(self, j: dict) -> str:
+    def _peek_run_id(self, j: dict, fresh: bool = False) -> str:
+        """Receipt runId if bound, else the coordinator row, else "" —
+        no drift check; used where "" is a valid expectation."""
+        rrid = ""
+        if j.get("job_dir"):
+            snap = self.d.job_snapshot(j["job_dir"], fresh=fresh)
+            rrid = (snap.get("receipt") or {}).get("runId") or ""
+        return rrid or j.get("run_id") or ""
+
+    def _resolved_run_id(self, j: dict, fresh: bool = False) -> str:
         """Same rule as the job page: receipt runId is worker truth, the
         coordinator row is the fallback, disagreement is drift and blocks."""
         rrid = ""
         if j.get("job_dir"):
-            snap = self.d.job_snapshot(j["job_dir"])
+            snap = self.d.job_snapshot(j["job_dir"], fresh=fresh)
             rrid = (snap.get("receipt") or {}).get("runId") or ""
         drid = j.get("run_id") or ""
         if rrid and drid and rrid != drid:

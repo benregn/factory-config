@@ -9,6 +9,7 @@ The coordinator.db fixture uses the real SCHEMA so column drift fails here.
 """
 import importlib.util
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -67,7 +68,9 @@ JSON
   *"zeroshot list"*) echo '{"runs":[{"runId":"run-42"},{"runId":"run-orphan"}]}' ;;
   *"zeroshot checkpoints"*)
     echo '{"checkpoints":[{"id":"cp-1"},{"id":"cp-2"}]}' ;;
-  *"zeroshot logs"*) printf 'line one\nline two\nSummary: all good\n' ;;
+  *run-fail*) printf 'boom: no such run\n__FACTORY_RC__1\n' ;;
+  *"zeroshot logs"*)
+    printf 'line one\nline two\nSummary: all good\n__FACTORY_RC__0\n' ;;
   *"zeroshot resume"*) echo '{"runId":"run-43"}' ;;
   *"factory stop"*) echo "stop requested" ;;
   *"factory done"*) echo "swept" ;;
@@ -209,11 +212,21 @@ class DashboardTest(unittest.TestCase):
         return self.srv.ssh_log.read_text() \
             if self.srv.ssh_log.exists() else ""
 
-    def confirm(self, action: str, **fields) -> dict:
-        """A confirmed POST carrying the bound targets + a fresh issued —
-        what a real confirm page's hidden fields would send back."""
-        return {"action": action, "nonce": self.srv.dash.nonce,
-                "confirmed": "1", "issued": dashboard.utcnow(), **fields}
+    def confirm(self, action: str, **fields) -> tuple[int, str]:
+        """The real two-step: POST for the preview, pull the server-issued
+        confirm_id out of the page, POST it back confirmed."""
+        nonce = self.srv.dash.nonce
+        code, body = self.srv.post(
+            {"action": action, "nonce": nonce, **fields})
+        m = re.search(r'name="confirm_id" value="([^"]+)"', body)
+        if not m:
+            return code, body            # preview was rejected
+        return self.srv.post({"nonce": nonce, "confirmed": "1",
+                              "confirm_id": m.group(1)})
+
+    def confirm_token(self, body: str) -> str:
+        return re.search(r'name="confirm_id" value="([^"]+)"',
+                         body).group(1)
 
     # ------------------------------------------------------------- reads --
     def test_overview_lists_jobs_by_group(self):
@@ -249,8 +262,9 @@ class DashboardTest(unittest.TestCase):
         `factory observe` (a reconcile that can replay submissions)
         having been removed from GET paths."""
         before = self.ssh_log()
-        for path in ("/", "/job/1", "/job/1/log", "/job/2", "/job/5",
-                     "/job/5/log", "/actions", "/enqueue"):
+        for path in ("/", "/job/1", "/job/1/log?run=run-42", "/job/2",
+                     "/job/5", "/job/5/log?run=run-bb",
+                     "/job/5/log?run=run-aa", "/actions", "/enqueue"):
             code, _ = self.srv.get(path)
             self.assertEqual(code, 200, path)
         new = self.ssh_log()[len(before):]
@@ -267,13 +281,33 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("receipt.json", self.ssh_log()[len(before):])
 
     def test_job_log_tail(self):
-        code, body = self.srv.get("/job/1/log")
+        code, body = self.srv.get("/job/1/log?run=run-42")
         self.assertEqual(code, 200)
         self.assertIn("Summary: all good", body)
         # `zeroshot logs` follows the live stream — the remote command
         # must be bounded by `timeout` so a live run still yields a tail.
         self.assertRegex(self.ssh_log(),
                          r"timeout -k 2s \d+s .*zeroshot logs run-42")
+
+    def test_log_request_rejects_run_mismatch(self):
+        """The log fetch carries the page's resolved run; if the binding
+        changed since the page rendered, show the drift — never another
+        run's logs under stale status."""
+        code, body = self.srv.get("/job/5/log?run=run-aa")
+        self.assertEqual(code, 200)
+        self.assertIn("run id changed", body)
+        self.assertIn("run-bb", body)
+        # and the matching case still works
+        code, body = self.srv.get("/job/5/log?run=run-bb")
+        self.assertIn("Summary: all good", body)
+
+    def test_logs_producer_failure_surfaces(self):
+        """A producer failure inside the bounded pipe is an error, not an
+        empty tail — the rc marker survives `tail`."""
+        with self.assertRaises(dashboard.FactoryError) as ctx:
+            self.srv.dash.logs_tail("run-fail")
+        self.assertIn("exited 1", str(ctx.exception))
+        self.assertIn("boom", str(ctx.exception))
 
     def test_run_id_drift_disables_resume(self):
         code, body = self.srv.get("/job/5")
@@ -315,32 +349,85 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(code, 200)                  # confirm page
         self.assertIn("factory stop", body)
         self.assertIn("~/fake/job", body)
-        self.assertIn('name="job_dir"', body)        # bound target re-hidden
-        self.assertIn('name="issued"', body)
+        self.assertIn("expects run", body)           # bound expected run
+        self.assertIn("run-42", body)
+        self.assertIn('name="confirm_id"', body)     # server-issued token
 
-        code, _ = self.srv.post(self.confirm(
-            "stop", job_id="1", job_dir="~/fake/job"))
+        code, _ = self.confirm("stop", job_id="1")
         a = self.srv.dash.actions.history[0]
         self.srv.wait_action(a.seq)
         self.assertEqual(a.status, "done")
-        # Runner._rp renders ~/x as "$HOME"/x on the remote command line.
-        self.assertIn("factory stop $HOME/fake/job",
-                      self.ssh_log().replace("'", "").replace('"', ''))
+        log = self.ssh_log().replace("'", "").replace('"', '')
+        self.assertIn("factory stop $HOME/fake/job", log)
+        # worker-side guard: the receipt's runId is re-checked in the
+        # same ssh call that runs the verb.
+        self.assertIn("receipt.json runId", log)
+        self.assertIn("stale: receipt binds", log)
 
-    def test_stale_confirm_rejected(self):
-        """The confirmed command must match what the preview showed."""
-        code, body = self.srv.post(self.confirm(
-            "stop", job_id="1", job_dir="~/SOMEWHERE/ELSE"))
-        self.assertEqual(code, 400)
-        self.assertIn("stale", body)
-
-    def test_expired_confirm_rejected(self):
+    def test_confirm_single_use(self):
+        """A confirm token executes once — replaying it is refused."""
+        nonce = self.srv.dash.nonce
         code, body = self.srv.post(
-            {"action": "stop", "job_id": "1", "confirmed": "1",
-             "nonce": self.srv.dash.nonce, "job_dir": "~/fake/job",
-             "issued": "2020-01-01T00:00:00Z"})
+            {"action": "stop", "job_id": "1", "nonce": nonce})
+        token = self.confirm_token(body)
+        code, _ = self.srv.post(
+            {"nonce": nonce, "confirmed": "1", "confirm_id": token})
+        self.assertEqual(code, 200)
+        self.srv.wait_action(self.srv.dash.actions.history[0].seq)
+        code, body = self.srv.post(
+            {"nonce": nonce, "confirmed": "1", "confirm_id": token})
+        self.assertEqual(code, 400)
+        self.assertIn("already used", body)
+
+    def test_confirm_expires(self):
+        nonce = self.srv.dash.nonce
+        code, body = self.srv.post(
+            {"action": "stop", "job_id": "1", "nonce": nonce})
+        token = self.confirm_token(body)
+        ts, fields = self.srv.dash._confirms[token]
+        self.srv.dash._confirms[token] = (ts - 9999, fields)
+        code, body = self.srv.post(
+            {"nonce": nonce, "confirmed": "1", "confirm_id": token})
         self.assertEqual(code, 400)
         self.assertIn("expired", body)
+
+    def test_confirm_ignores_client_targets(self):
+        """Fields on the confirmed POST are inert — the stored preview
+        decides what runs, so a tampered job_id/checkpoint changes
+        nothing."""
+        nonce = self.srv.dash.nonce
+        code, body = self.srv.post(
+            {"action": "resume", "job_id": "1", "nonce": nonce,
+             "checkpoint": "cp-2"})
+        token = self.confirm_token(body)
+        code, _ = self.srv.post(
+            {"nonce": nonce, "confirmed": "1", "confirm_id": token,
+             "job_id": "5", "checkpoint": "evil"})
+        a = self.srv.dash.actions.history[0]
+        self.srv.wait_action(a.seq)
+        self.assertIn("cp-2", a.command)
+        self.assertNotIn("evil", a.command)
+        self.assertNotIn("job5", self.ssh_log())
+
+    def test_stale_confirm_rejected(self):
+        """If the target moved underneath the preview, the stored
+        confirmation is stale — the fresh resolution must disagree."""
+        nonce = self.srv.dash.nonce
+        code, body = self.srv.post(
+            {"action": "stop", "job_id": "1", "nonce": nonce})
+        token = self.confirm_token(body)
+        conn = sqlite3.connect(self.srv.tmp / "coordinator.db")
+        try:
+            conn.execute("UPDATE jobs SET job_dir='~/MOVED' WHERE id=1")
+            conn.commit()
+            code, body = self.srv.post(
+                {"nonce": nonce, "confirmed": "1", "confirm_id": token})
+            self.assertEqual(code, 400)
+            self.assertIn("stale", body)
+        finally:
+            conn.execute("UPDATE jobs SET job_dir='~/fake/job' WHERE id=1")
+            conn.commit()
+            conn.close()
 
     def test_observe_is_explicit_action(self):
         nonce = self.srv.dash.nonce
@@ -348,8 +435,7 @@ class DashboardTest(unittest.TestCase):
             {"action": "observe", "job_id": "1", "nonce": nonce})
         self.assertEqual(code, 200)
         self.assertIn("reconciles", body)            # confirm is honest
-        self.srv.post(self.confirm(
-            "observe", job_id="1", job_dir="~/fake/job"))
+        self.confirm("observe", job_id="1")
         a = self.srv.dash.actions.history[0]
         self.srv.wait_action(a.seq)
         self.assertEqual(a.status, "done")
@@ -357,9 +443,7 @@ class DashboardTest(unittest.TestCase):
                       self.ssh_log().replace('"', ''))
 
     def test_resume_passes_checkpoint_and_flags_rebind(self):
-        self.srv.post(self.confirm(
-            "resume", job_id="1", job_dir="~/fake/job",
-            run_id="run-42", checkpoint="cp-2"))
+        self.confirm("resume", job_id="1", checkpoint="cp-2")
         a = self.srv.dash.actions.history[0]
         self.srv.wait_action(a.seq)
         self.assertEqual(a.status, "done")
@@ -367,6 +451,8 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("zeroshot resume run-42", log)
         self.assertIn("--from-checkpoint cp-2", log)
         self.assertIn("--discard-workspace-changes", log)
+        # the resume is guarded by the same expected-run check
+        self.assertIn("receipt.json runId", log)
         code, body = self.srv.get(f"/action/{a.seq}")
         self.assertIn("run-43", body)        # successor id surfaced
         self.assertIn("rebind", body)
@@ -388,9 +474,8 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(code, 400)          # not the allowlisted repo
 
     def test_enqueue_runs_coordinator_verb(self):
-        self.srv.post(self.confirm(
-            "enqueue",
-            issue_url="https://github.com/o/r/issues/11"))
+        self.confirm("enqueue",
+                     issue_url="https://github.com/o/r/issues/11")
         a = self.srv.dash.actions.history[0]
         self.srv.wait_action(a.seq)
         self.assertEqual(a.status, "done")
@@ -403,8 +488,7 @@ class DashboardTest(unittest.TestCase):
         before = self.srv.coord_log.read_text() \
             if self.srv.coord_log.exists() else ""
         for verb in ("tick", "poll", "flush", "rework"):
-            code, _ = self.srv.post(self.confirm(
-                verb, job_id="1", job_dir="~/fake/job"))
+            code, _ = self.confirm(verb, job_id="1")
             self.assertEqual(code, 400, verb)
         after = self.srv.coord_log.read_text() \
             if self.srv.coord_log.exists() else ""
