@@ -790,6 +790,13 @@ def cmd_stop(args: list[str], out: Out) -> int:
     for a in args:
         if a.startswith("--expect-run="):
             expect = a.split("=", 1)[1]
+            # An empty expectation would match an unbound receipt's
+            # empty runId and fall through to reconcile() — which can
+            # replay a frozen submission. There is no confirmed run to
+            # guard, so refuse outright.
+            if not expect:
+                out.fail("stop: --expect-run requires a non-empty "
+                         "run id")
         elif a.startswith("-"):
             out.fail(f"stop: unknown flag {a}")
         elif arg is None:
@@ -881,6 +888,9 @@ def cmd_done(args: list[str], out: Out) -> int:
             dry_run = True
         elif a.startswith("--expect-run="):
             expect = a.split("=", 1)[1]
+            if not expect:
+                out.fail("done: --expect-run requires a non-empty "
+                         "run id")
         elif a in ("-h", "--help"):
             print("factory done JOB_DIR [--force] [--no-archive] "
                   "[--keep-checkout] [--dry-run] [--expect-run=RUN]",

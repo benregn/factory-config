@@ -282,6 +282,20 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertEqual((job / "receipt.json").read_bytes(), before)
         self.assertIn("coordinator", p.stderr + p.stdout)
 
+    def test_stop_expect_run_empty_refuses_before_reconcile(self):
+        # --expect-run= on a submitting (unbound) receipt: an empty
+        # expectation would match the empty runId and fall through to
+        # reconcile(), replaying the frozen submission. Refuse first.
+        job = self._job(state="submitting", run_id="")
+        env_log = Path(self.tmp.name) / "run-env.log"
+        before = (job / "receipt.json").read_bytes()
+        p = self._verb("stop", str(job), "--expect-run=",
+                       ZS_RUN_ENV_LOG=str(env_log))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("non-empty", p.stderr)
+        self.assertEqual((job / "receipt.json").read_bytes(), before)
+        self.assertFalse(env_log.exists())   # no submission replay
+
     def test_status_human_render_is_not_json(self):
         job = self._job()
         p = self._verb("status", str(job),
@@ -439,6 +453,12 @@ class FactoryJobDoneTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertNotIn("refusing", p.stderr)
         self.assertTrue((job / "receipt.json").exists())  # dry-run
+
+    def test_done_expect_run_empty_refuses(self):
+        job = self._job()
+        p = self._done(job, "--expect-run=")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("non-empty", p.stderr)
 
     def test_done_refuses_live_sibling(self):
         # The bound run's successor is still running in the shared

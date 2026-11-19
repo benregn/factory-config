@@ -40,18 +40,28 @@ echo "$remote" >> "$SSH_LOG"
 case "$remote" in
   true) exit 0 ;;
   *==META==*)
-    rid=run-42
     case "$remote" in
-      *fake/job5/*) rid=run-bb ;;   # receipt disagrees with db run-aa -> drift
-      *fake/job2/*) rid=run-99 ;;
+      *fake/job6/*)
+        # submitting receipt — a job dir with no runId bound anywhere
+        printf '{"state":"submitting","submissionKey":"k6"}\n'
+        printf '==META==\n'
+        echo '{"featureBranch":"factory/issue-12-a1"}'
+        ;;
+      *)
+        rid=run-42
+        case "$remote" in
+          *fake/job5/*) rid=run-bb ;;   # receipt vs db run-aa -> drift
+          *fake/job2/*) rid=run-99 ;;
+        esac
+        printf '{"state":"active","runId":"%s","submissionKey":"k",
+          "note":"receipt ok","updatedAt":"2999-01-01T00:00:00Z"}\n' "$rid"
+        printf '==META==\n'
+        echo '{"featureBranch":"factory/issue-7-a1",
+          "workspace":"~/factory-work/r-issue-7-a1",
+          "deliveryHead":"factory/issue-7-a1","baseSha":"deadbeef",
+          "createdAt":"2999-01-01T00:00:00Z"}'
+        ;;
     esac
-    printf '{"state":"active","runId":"%s","submissionKey":"k",
-      "note":"receipt ok","updatedAt":"2999-01-01T00:00:00Z"}\n' "$rid"
-    printf '==META==\n'
-    echo '{"featureBranch":"factory/issue-7-a1",
-      "workspace":"~/factory-work/r-issue-7-a1",
-      "deliveryHead":"factory/issue-7-a1","baseSha":"deadbeef",
-      "createdAt":"2999-01-01T00:00:00Z"}'
     ;;
   *"factory observe"*)
     cat <<'JSON'
@@ -111,6 +121,11 @@ def seed_db(path: Path) -> None:
         (5, "o/r", 11, "https://github.com/o/r/issues/11", 1,
          "o-r-issue-11-a1-k5", "running", "run-aa",
          "~/fake/job5", None, None,
+         None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
+        # job 6: a job dir but no run bound anywhere (submitting receipt)
+        (6, "o/r", 12, "https://github.com/o/r/issues/12", 1,
+         "o-r-issue-12-a1-k6", "preparing", None,
+         "~/fake/job6", None, None,
          None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
     ]
     conn.executemany(
@@ -349,6 +364,18 @@ class DashboardTest(unittest.TestCase):
     def test_post_requires_nonce(self):
         code, _ = self.srv.post({"action": "stop", "job_id": "1"})
         self.assertEqual(code, 403)
+
+    def test_stop_without_run_id_rejected(self):
+        """Job 6 has a dir but no bound run — preview must refuse rather
+        than mint --expect-run=, which matches an unbound receipt's empty
+        runId and would fall through to reconcile (submission replay)."""
+        n = len(self.srv.dash.actions.history)
+        code, body = self.srv.post(
+            {"action": "stop", "job_id": "6",
+             "nonce": self.srv.dash.nonce})
+        self.assertEqual(code, 400)
+        self.assertIn("no confirmed run", body)
+        self.assertEqual(len(self.srv.dash.actions.history), n)
 
     def test_done_is_not_offered(self):
         """done sweeps the shared checkout/receipt — unsynchronized

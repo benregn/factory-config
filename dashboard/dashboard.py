@@ -1027,6 +1027,10 @@ def build_action(d: Dash, fields: dict,
         # re-bound receipt refuses rather than hitting the wrong run.
         expected = bind("run_id",
                         peek_run_id(d, j, fresh=stored is not None))
+        if not expected:
+            raise ValueError(
+                f"{action}: job has no confirmed run id — nothing to "
+                "guard; refusing to send an empty --expect-run")
         cmd = f"factory {action} {jd} --expect-run={expected}"
 
         def run() -> str:
