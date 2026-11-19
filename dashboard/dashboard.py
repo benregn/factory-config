@@ -12,22 +12,30 @@ Reads
 -----
 - The coordinator's SQLite DB, opened READ-ONLY (mode=ro) — the `jobs` and
   `outbox` tables already carry every field the overview needs.
-- The worker through coordinator.Runner's one-ssh-argv path: `factory
-  observe JOB_DIR` for the live factory.job/v1 contract, and `zeroshot
-  status|list|logs|checkpoints` for run detail. Observations are cached
-  briefly so a page load never hammers ssh.
+- The worker through coordinator.Runner's one-ssh-argv path: a read-only
+  `cat` of receipt.json + meta.json for the worker snapshot, `zeroshot
+  status|list|checkpoints` for run detail, and a `timeout`-bounded
+  `zeroshot logs` tail (the verb follows the stream on zeroshot 16).
+  GETs are strictly read-only: `factory observe` is never called from a
+  page view because it reconciles receipts and can replay a frozen
+  submission. Reads are cached briefly so a page load never hammers ssh.
 - Local health: the coordinator systemd unit and the worker ssh probe.
 
 Actions
 -------
 Every mutation goes through the same audited verbs a human operator would
-run — worker verbs over ssh (stop / done / rework / zeroshot resume), and
-control verbs as subprocesses of the real coordinator.py (enqueue / tick /
-poll / flush). The dashboard never writes coordinator.db and never puts
-issue text on a command line. Actions are POST-only, carry a per-process
-CSRF nonce, pass through a server-side confirm step that shows the exact
-command, and run serialized on a single worker thread — at most one
-mutation in flight, ever.
+run — worker verbs over ssh (stop / done / observe / zeroshot resume) and
+the documented manual intake path (enqueue, a subprocess of the real
+coordinator.py). The dashboard never writes coordinator.db and never puts
+issue text on a command line. Coordinator-owned verbs (tick / poll /
+flush / rework) are deliberately absent: the running coordinator
+serializes those mutations — it owns outbox comments and the `reworking`
+transition, and a second process issuing them could duplicate comments or
+start runs the coordinator never tracked. Actions are POST-only, carry a
+per-process CSRF nonce, pass through a server-side confirm step bound to
+the resolved target (job_dir / run_id / checkpoint — stale or expired
+confirmations are rejected), and run serialized on a single worker
+thread — at most one mutation in flight, ever.
 
 Manual resume caveat (also shown in the UI): `zeroshot resume` produces a
 NEW run id and the coordinator does not follow lineage. The dashboard
@@ -40,6 +48,8 @@ Environment: the same FACTORY_CONTROL_* keys the coordinator reads
     FACTORY_DASHBOARD_HOST      bind address (127.0.0.1)
     FACTORY_DASHBOARD_PORT      bind port (8787)
     FACTORY_DASHBOARD_REFRESH   overview auto-refresh seconds (15)
+    FACTORY_DASHBOARD_LOG_TIMEOUT  `zeroshot logs` window, seconds (10)
+    FACTORY_DASHBOARD_COORDINATOR  coordinator.py path for `enqueue`
 """
 from __future__ import annotations
 
@@ -68,7 +78,6 @@ import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
 from coordinator import (  # noqa: E402
     Config, FactoryError, Runner, TransientError, ISSUE_URL_RE)
 
-CONTRACT = "factory.job/v1"
 COORDINATOR_PY = Path(os.environ.get(
     "FACTORY_DASHBOARD_COORDINATOR",
     str(_REPO / "coordinator" / "coordinator.py")))
@@ -84,6 +93,7 @@ PROBE_TTL = 30            # worker ssh probe cache
 RUNS_TTL = 60             # `zeroshot list` cache for the orphan section
 ACTION_LIMIT = 50         # action history kept in memory
 LOG_TAIL = 200            # `zeroshot logs` lines shown
+CONFIRM_SECONDS = 300     # a confirm page stays valid this long
 
 
 def utcnow() -> str:
@@ -229,6 +239,8 @@ class Dash:
         self.nonce = secrets.token_hex(16)
         self.refresh_seconds = int(
             os.environ.get("FACTORY_DASHBOARD_REFRESH", "15"))
+        self.log_timeout = int(
+            os.environ.get("FACTORY_DASHBOARD_LOG_TIMEOUT", "10"))
 
     # -- coordinator.db, read-only: WAL lets us read beside the live service.
     def db(self) -> sqlite3.Connection:
@@ -263,25 +275,56 @@ class Dash:
         except sqlite3.Error:
             return None
 
-    # -- worker observation --------------------------------------------
-    def observe(self, job_dir: str, fresh: bool = False) -> dict:
-        key = f"obs:{job_dir}"
+    # -- worker snapshot: READ-ONLY `cat` of the job's receipt + meta.
+    # `factory observe` is deliberately NOT called on GETs — it reconciles
+    # receipts and can replay a frozen submission; a page view must never
+    # mutate. observe() below stays an explicit action.
+    def job_snapshot(self, job_dir: str, fresh: bool = False) -> dict:
+        key = f"snap:{job_dir}"
         if not fresh:
             hit = self.cache.get(key, OBSERVE_TTL)
             if hit is not None:
                 return hit
+        rp = self.runner._rp
+        remote = (
+            f"cat {rp(job_dir + '/receipt.json')} 2>/dev/null; "
+            f"printf '\\n==META==\\n'; "
+            f"cat {rp(job_dir + '/meta.json')} 2>/dev/null; true")
         try:
-            out = self.runner.factory(
-                self.cfg.driver_dir, "observe", job_dir, timeout=60)
-            obs = json.loads(out)
-            if obs.get("contract") != CONTRACT:
-                obs = {"_error": f"unexpected contract {obs.get('contract')!r}"}
+            out = self.runner.ssh(remote, timeout=30)
+            rec, _, meta = out.partition("\n==META==\n")
+            snap = {
+                "receipt": json.loads(rec) if rec.strip() else None,
+                "meta": json.loads(meta) if meta.strip() else None,
+            }
         except (FactoryError, TransientError) as e:
-            obs = {"_error": str(e)}
+            snap = {"_error": str(e)}
         except json.JSONDecodeError as e:
-            obs = {"_error": f"observe unparsable: {e}"}
-        self.cache.put(key, obs)
-        return obs
+            snap = {"_error": f"snapshot unparsable: {e}"}
+        self.cache.put(key, snap)
+        return snap
+
+    def observe(self, job_dir: str) -> str:
+        return self.runner.factory(
+            self.cfg.driver_dir, "observe", job_dir, timeout=60)
+
+    def logs_tail(self, run_id: str, lines: int = LOG_TAIL) -> str:
+        """Bounded tail of `zeroshot logs`. On zeroshot 16 the verb follows
+        the live stream, so the remote `timeout` bounds it and `tail`
+        selects the tail — a run still streaming returns its partial tail
+        (rc 124) instead of nothing."""
+        t = self.log_timeout
+        remote = (
+            f"cd {self.runner._rp(self.cfg.driver_dir)} && "
+            f"timeout -k 2s {t}s "
+            f"{self.runner._rp(self.cfg.devenv_bin)} --profile factory"
+            f" shell zeroshot logs {self.runner._arg(run_id)}"
+            f" 2>/dev/null | tail -n {lines}")
+        p = self.runner._ssh_remote(remote, timeout=t + 25)
+        if p.returncode not in (0, 124):
+            raise FactoryError(
+                f"logs rc={p.returncode}: {p.stderr.strip()[:300]}")
+        return p.stdout
 
     def ztool(self, *args: str, timeout: int = 30) -> str:
         return self.runner.tool(
@@ -393,6 +436,19 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 
 def esc(x) -> str:
     return html.escape("" if x is None else str(x))
+
+
+_WEB_URL = re.compile(r"https?://", re.I)
+
+
+def link(url, label=None) -> str:
+    """An <a> only for http(s) URLs. Worker-supplied values are untrusted:
+    a `javascript:` href would execute in the dashboard origin when
+    clicked, so every other scheme renders as plain escaped text."""
+    url = url or ""
+    if _WEB_URL.match(url):
+        return f'<a href="{esc(url)}">{esc(label or url)}</a>'
+    return esc(label or url)
 
 
 def badge(state: str) -> str:
@@ -569,53 +625,58 @@ class Handler(BaseHTTPRequestHandler):
         if not j:
             self._html("job", "<p>no such job</p>", status=404)
             return
-        head = (f"<h2><a href='{esc(j['issue_url'])}'>"
-                f"{esc(j['repo'])}#{j['issue_number']}</a> · "
-                f"attempt {j['attempt']} · {badge(j['state'])}</h2>")
+        head = (f"<h2>{link(j['issue_url'], f'{j["repo"]}#{j["issue_number"]}')}"
+                f" · attempt {j['attempt']} · {badge(j['state'])}</h2>")
 
-        obs_html = ""
-        obs: dict = {}
+        snap_html = ""
+        receipt: dict = {}
+        meta: dict = {}
         if j["job_dir"]:
-            obs = d.observe(j["job_dir"], fresh=fresh)
-            if "_error" in obs:
-                obs_html = f'<div class="err">observe: {esc(obs["_error"])}</div>'
+            snap = d.job_snapshot(j["job_dir"], fresh=fresh)
+            if "_error" in snap:
+                snap_html = (f'<div class="err">worker snapshot: '
+                             f'{esc(snap["_error"])}</div>')
             else:
+                receipt = snap.get("receipt") or {}
+                meta = snap.get("meta") or {}
                 rows = []
-                for k in ("phase", "runId", "submissionKey", "deliveryHead",
-                          "workspace", "deadline", "note"):
-                    if obs.get(k):
-                        rows.append((k, esc(obs[k])))
-                if obs.get("terminal"):
-                    t = obs["terminal"]
-                    cls = "good" if t.get("ok") else "bad"
-                    rows.append(("terminal",
-                                 f'<span class="{cls}">{esc(t.get("status"))}'
-                                 f'</span> {esc(t.get("note") or "")}'))
-                if obs.get("pr") and obs["pr"].get("url"):
-                    p = obs["pr"]
-                    rows.append(("pr", f'<a href="{esc(p["url"])}">'
-                                 f'{esc(p["url"])}</a> '
-                                 f'{esc(p.get("state") or "")}'))
-                if obs.get("error"):
-                    rows.append(("error",
-                                 f'<span class="bad">{esc(obs["error"].get("message"))}</span>'))
-                obs_html = ("<dl class='kv'>"
-                            + "".join(f"<dt>{k}</dt><dd>{v}</dd>"
-                                      for k, v in rows) + "</dl>")
-                for u in obs.get("uncertainty") or []:
-                    obs_html += (f'<div class="notice">uncertainty: '
-                                 f'{esc(u.get("kind"))} — '
-                                 f'{esc(u.get("message"))}</div>')
-            obs_html = (f"<h2>contract "
-                        f"<a class='btn small' href='/job/{job_id}?refresh=1'>"
-                        "refresh</a></h2>" + obs_html)
+                for k in ("state", "runId", "submissionKey", "note",
+                          "updatedAt"):
+                    if receipt.get(k):
+                        rows.append((f"receipt.{k}", esc(receipt[k])))
+                for k in ("featureBranch", "deliveryHead", "workspace",
+                          "baseSha", "createdAt"):
+                    if meta.get(k):
+                        rows.append((k, esc(meta[k])))
+                if not rows:
+                    rows.append(("files", "no receipt/meta yet"))
+                snap_html = ("<dl class='kv'>" + "".join(
+                    f"<dt>{k}</dt><dd>{v}</dd>" for k, v in rows) + "</dl>")
+            snap_html = (f"<h2>worker snapshot "
+                         f"<a class='btn small' "
+                         f"href='/job/{job_id}?refresh=1'>refresh</a></h2>"
+                         + snap_html)
         else:
-            obs_html = ('<div class="notice">no job_dir yet — '
-                        "job has not staged on the worker</div>")
+            snap_html = ('<div class="notice">no job_dir yet — '
+                         "job has not staged on the worker</div>")
+
+        # One run id for the whole page: the worker receipt is the truth
+        # for a bound run, the coordinator row is the fallback. If both
+        # exist and disagree the operator sees the drift and resume is
+        # disabled rather than acting on one run while viewing another.
+        rec_run = receipt.get("runId") or ""
+        db_run = j["run_id"] or ""
+        drift = bool(rec_run and db_run and rec_run != db_run)
+        run_id = rec_run or db_run
+        if drift:
+            snap_html += (
+                '<div class="err">run id drift: worker receipt has '
+                f"<b>{esc(rec_run)}</b> but the coordinator row has "
+                f"<b>{esc(db_run)}</b> — verify before acting; "
+                "resume is disabled.</div>")
 
         # run detail
         run_html = ""
-        run_id = obs.get("runId") or j["run_id"]
         if run_id:
             try:
                 st = json.loads(d.ztool("status", run_id))
@@ -634,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
                                  f"from {esc(lin.get('resumedFrom'))} → "
                                  f"{esc(lin.get('successorRunId'))}</dd>")
                 for u in urls:
-                    run_html += f"<dt>url</dt><dd><a href='{esc(u)}'>{esc(u)}</a></dd>"
+                    run_html += f"<dt>url</dt><dd>{link(u)}</dd>"
                 run_html += "</dl>"
             except (FactoryError, TransientError,
                     json.JSONDecodeError) as e:
@@ -659,59 +720,64 @@ class Handler(BaseHTTPRequestHandler):
                          "r.text()).then(t=>{document.getElementById('log')"
                          ".textContent=t});</script>")
 
-            # action forms
+            # action forms — resume is disabled on drift so the operator
+            # can never act on a run other than the one being shown.
             run_html += "<h2>actions</h2>"
-            if cps:
-                opts = "".join(f"<option>{esc(c)}</option>" for c in cps)
+            if drift:
+                run_html += ('<p class="mut small">resume disabled — '
+                             "run id drift (see above)</p>")
+            else:
+                if cps:
+                    opts = "".join(f"<option>{esc(c)}</option>"
+                                   for c in cps)
+                    cp_field = (f"<select name='checkpoint'>{opts}"
+                                "</select> ")
+                else:
+                    cp_field = ("<input type='text' name='checkpoint' "
+                                "placeholder='checkpoint id'> ")
                 run_html += (
                     f"<form class='inline' method='post' action='/action'>"
                     f"{self._hidden(job_id=j['id'], action='resume')}"
-                    f"<select name='checkpoint'>{opts}</select> "
+                    f"{cp_field}"
                     f"<button type='submit'>Resume from checkpoint</button>"
                     f"</form>")
-            else:
-                run_html += (
-                    f"<form class='inline' method='post' action='/action'>"
-                    f"{self._hidden(job_id=j['id'], action='resume')}"
-                    f"<input type='text' name='checkpoint' "
-                    "placeholder='checkpoint id'> "
-                    "<button type='submit'>Resume from checkpoint</button>"
-                    "</form>")
             run_html += self._btn(j, "stop", danger=True)
 
         # job-level actions by state
         jb = ""
-        if j["job_dir"] and j["state"] in TERMINALISH:
-            jb += self._btn(j, "done")
-        if j["job_dir"] and j["state"] == "awaiting-review":
-            jb += self._btn(j, "rework")
+        if j["job_dir"]:
+            if j["state"] in TERMINALISH:
+                jb += self._btn(j, "done")
+            jb += self._btn(j, "observe")
+            jb += ('<p class="mut small">observe reconciles the receipt — '
+                   "it can replay a frozen submission; it is an explicit "
+                   "action, never part of a page view.</p>")
 
         dbrows = "".join(
             f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in j.items()
             if v not in (None, ""))
-        body = (f"<a href='/'>&larr; overview</a>{head}{obs_html}"
+        body = (f"<a href='/'>&larr; overview</a>{head}{snap_html}"
                 f"{run_html}{jb}"
                 f"<h2>db row</h2><dl class='kv'>{dbrows}</dl>")
         self._html(f"job {j['submission_key']}", body)
 
     def _logtail(self, job_id: int) -> None:
         j = self.d.job(job_id)
-        run_id = (j or {}).get("run_id") or ""
+        rid = ""
+        if j and j["job_dir"]:
+            snap = self.d.job_snapshot(j["job_dir"])
+            rid = ((snap.get("receipt") or {}).get("runId")
+                   or j["run_id"] or "")
         text = "no run id"
-        if run_id:
+        if rid:
             try:
-                out = self.d.ztool("logs", run_id, timeout=60)
+                out = self.d.logs_tail(rid)
                 text = "\n".join(out.splitlines()[-LOG_TAIL:]) or "(empty)"
             except (FactoryError, TransientError) as e:
                 text = f"zeroshot logs: {e}"
         self._send(text.encode(), ctype="text/plain; charset=utf-8")
 
     def _actions(self) -> None:
-        ops = "".join(
-            f"<form class='inline' method='post' action='/action'>"
-            f"{self._hidden(action=v)}"
-            f"<button type='submit'>{v}</button></form>"
-            for v in ("tick", "poll", "flush"))
         rows = "".join(
             f"<tr><td><a href='/action/{a.seq}'>#{a.seq}</a></td>"
             f"<td>{esc(a.label)}</td>"
@@ -719,12 +785,13 @@ class Handler(BaseHTTPRequestHandler):
             f"<td class='mut'>{esc(a.started)}</td></tr>"
             for a in self.d.actions.history)
         self._html("actions",
-                   "<h2>coordinator ops</h2>" + ops +
-                   "<p class='mut small'>one reconciliation pass / one "
-                   "intake poll / post pending comments</p>"
                    "<h2>action history</h2><table>"
                    "<tr><th>#</th><th>action</th><th>status</th>"
-                   "<th>started</th></tr>" + rows + "</table>")
+                   "<th>started</th></tr>" + rows + "</table>"
+                   "<p class='mut small'>coordinator-owned verbs (tick, "
+                   "poll, flush, rework) are deliberately not offered — "
+                   "the running coordinator serializes those mutations "
+                   "and owns outbox comments and job transitions.</p>")
 
     def _action_status(self, seq: int) -> None:
         a = self.d.actions.get(seq)
@@ -803,42 +870,82 @@ class Handler(BaseHTTPRequestHandler):
         self._redirect(f"/action/{a.seq}")
 
     def _build_action(self, form) -> tuple[str, str, object, dict]:
-        """(label, shown command, thunk, fields to re-hide on confirm)."""
+        """(label, shown command, thunk, fields to re-hide on confirm).
+
+        The confirm page carries the resolved targets (job_dir, run_id,
+        checkpoint, issue_url) back as hidden fields. On a confirmed POST
+        each is re-resolved and must match — otherwise the state changed
+        underneath and the confirmation is stale. The thunk also re-checks
+        job_dir/run_id when dequeued, so the executed command always
+        targets what the preview showed. Confirms expire after
+        CONFIRM_SECONDS.
+        """
         d = self.d
         action = form.get("action") or ""
         job_id = int(form.get("job_id") or 0)
         j = d.job(job_id) if job_id else None
+        confirmed = bool(form.get("confirmed"))
         hidden = {"action": action}
         if job_id:
             hidden["job_id"] = str(job_id)
 
-        if action in ("stop", "done", "rework"):
+        if confirmed:
+            issued = parse_iso(form.get("issued") or "")
+            if not issued or (datetime.now(UTC) - issued) \
+                    .total_seconds() > CONFIRM_SECONDS:
+                raise ValueError(
+                    "confirmation expired — confirm the action again")
+        else:
+            hidden["issued"] = utcnow()
+
+        def bind(name: str, resolved: str) -> str:
+            if confirmed and form.get(name) != resolved:
+                raise ValueError(
+                    f"stale: {name} changed ({form.get(name)!r} → "
+                    f"{resolved!r}) — confirm again")
+            hidden[name] = resolved
+            return resolved
+
+        if action in ("stop", "done", "observe"):
             if not j or not j["job_dir"]:
                 raise ValueError(f"{action}: no such job or no job_dir")
-            jd = j["job_dir"]
-            cmd = f"factory {action} {jd}"
-            hidden["job_id"] = str(job_id)
-            return (f"{action} {j['submission_key']}", cmd,
-                    lambda: d.runner.factory(
-                        d.cfg.driver_dir, action, jd, timeout=300),
-                    hidden)
+            jd = bind("job_dir", j["job_dir"])
+            note = ("  # reconciles the receipt; can replay a frozen "
+                    "submission" if action == "observe" else "")
+            cmd = f"factory {action} {jd}{note}"
+
+            def run() -> str:
+                fj = d.job(job_id) or {}
+                if fj.get("job_dir") != jd:
+                    raise FactoryError(
+                        f"stale: job_dir changed ({jd} → "
+                        f"{fj.get('job_dir')})")
+                return d.runner.factory(
+                    d.cfg.driver_dir, action, jd, timeout=300)
+            return (f"{action} {j['submission_key']}", cmd, run, hidden)
 
         if action == "resume":
+            if not j or not j["job_dir"]:
+                raise ValueError("resume: no such job or no job_dir")
             cp = (form.get("checkpoint") or "").strip()
-            rid = (j or {}).get("run_id") or ""
-            if not j or not rid:
-                raise ValueError("resume: job has no run id")
             if not re.fullmatch(r"[A-Za-z0-9_.:-]+", cp):
                 raise ValueError("resume: checkpoint id required")
-            hidden["checkpoint"] = cp
+            rid = self._resolved_run_id(j)
+            bind("job_dir", j["job_dir"])
+            bind("run_id", rid)
+            bind("checkpoint", cp)
             cmd = (f"zeroshot resume {rid} --from-checkpoint {cp} "
                    "--discard-workspace-changes")
-            return (f"resume {j['submission_key']}", cmd,
-                    lambda: d.ztool("resume", rid,
-                                    "--from-checkpoint", cp,
-                                    "--discard-workspace-changes",
-                                    timeout=300),
-                    hidden)
+
+            def run() -> str:
+                fj = d.job(job_id) or {}
+                if fj.get("job_dir") != j["job_dir"]:
+                    raise FactoryError("stale: job_dir changed")
+                if self._resolved_run_id(fj) != rid:
+                    raise FactoryError(f"stale: run id changed from {rid}")
+                return d.ztool("resume", rid, "--from-checkpoint", cp,
+                               "--discard-workspace-changes", timeout=300)
+            return (f"resume {j['submission_key']}", cmd, run, hidden)
 
         if action == "enqueue":
             url = (form.get("issue_url") or "").strip()
@@ -857,11 +964,26 @@ class Handler(BaseHTTPRequestHandler):
                     lambda: d.control_verb("enqueue", url),
                     hidden)
 
-        if action in ("tick", "poll", "flush"):
-            return (action, f"coordinator.py {action}",
-                    lambda: d.control_verb(action), hidden)
+        raise ValueError(f"unknown action {action!r} — coordinator-owned "
+                         "verbs (tick, poll, flush, rework) are not "
+                         "offered by the dashboard")
 
-        raise ValueError(f"unknown action {action!r}")
+    def _resolved_run_id(self, j: dict) -> str:
+        """Same rule as the job page: receipt runId is worker truth, the
+        coordinator row is the fallback, disagreement is drift and blocks."""
+        rrid = ""
+        if j.get("job_dir"):
+            snap = self.d.job_snapshot(j["job_dir"])
+            rrid = (snap.get("receipt") or {}).get("runId") or ""
+        drid = j.get("run_id") or ""
+        if rrid and drid and rrid != drid:
+            raise ValueError(
+                f"run id drift: worker receipt {rrid} vs coordinator "
+                f"{drid} — resolve the drift first")
+        rid = rrid or drid
+        if not rid:
+            raise ValueError("job has no run id")
+        return rid
 
 
 # -------------------------------------------------------------------- main --

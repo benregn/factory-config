@@ -1,14 +1,14 @@
 # Factory dashboard (control VM)
 
-A simple web overview of the factory: what every job is doing, the live
-`factory.job/v1` contract and zeroshot run detail behind it, and the
-operator actions (`stop`, `done`, `rework`, `zeroshot resume`,
-`enqueue`, `tick`, `poll`, `flush`) as confirm-then-run buttons.
+A simple web overview of the factory: what every job is doing, a
+read-only worker snapshot plus zeroshot run detail behind it, and the
+operator actions (`stop`, `done`, `observe`, `zeroshot resume`,
+`enqueue`) as confirm-then-run buttons.
 
 `dashboard/dashboard.py` is one stdlib-only file — same discipline as
 `coordinator.py`/`factory_job.py`. It reads `coordinator.db` **read-only**,
-reaches the worker through the same one-ssh-argv path the coordinator uses,
-and never writes the DB, never puts issue text on a command line.
+reaches the worker through the same one-ssh-argv path the coordinator
+uses, and never writes the DB, never puts issue text on a command line.
 
 ## Run
 
@@ -34,28 +34,57 @@ adding auth — the actions mutate real state.
 - **Job table** — grouped `needs decision / in flight / awaiting review /
   finished`: state badge, issue + PR links, run id, deadline countdown,
   fail reason, last update.
-- **Job page** — the `factory observe` contract (phase, runId,
-  deliveryHead, deadline, terminal verdict, PR, error, uncertainty[]),
-  `zeroshot status` phase + lineage, a tail of `zeroshot logs`, the
-  checkpoint list, and the raw DB row. Observe results cache ~20 s;
-  `?refresh=1` forces a fresh reconcile.
+- **Job page** — a *read-only* worker snapshot (`cat` of `receipt.json` +
+  `meta.json`: receipt state/runId/submissionKey, featureBranch,
+  deliveryHead, workspace), `zeroshot status` phase + lineage, a
+  timeout-bounded tail of `zeroshot logs` (the verb follows the live
+  stream on zeroshot 16, so the remote command is wrapped in
+  `timeout -k` — a still-running run yields its partial tail instead of
+  nothing), the checkpoint list, and the raw DB row. Snapshots cache
+  ~20 s; `?refresh=1` forces a fresh read.
 - **Orphan runs** — `zeroshot list` entries no job row references
   (leftovers from manual experiments).
+
+**GETs are strictly read-only.** `factory observe` reconciles receipts and
+can replay a frozen submission — a page refresh must never start work, so
+observe is only reachable as an explicit action (below), and reconciliation
+stays the coordinator's job.
+
+**Run id selection** — one resolved run id drives the whole job page
+(status, logs, checkpoints, resume): the worker receipt's `runId` is the
+truth for a bound run, the coordinator row's `run_id` the fallback. If
+both exist and disagree — e.g. mid-rework — the page shows the drift and
+**disables resume** rather than letting you act on a run you aren't
+looking at.
+
+**Link safety** — only `http(s)` URLs from worker output or the DB are
+rendered as links; any other scheme (e.g. `javascript:`) renders as plain
+text, so a hostile worker value can't execute script in the dashboard
+origin.
 
 ## Actions
 
 Every mutation is a POST with a per-process nonce, a confirm page showing
-the exact command, and a serialized single-worker action queue — at most
-one verb in flight, ever. The result page shows the verb's stdout/stderr.
+the exact command **bound to the resolved target** (`job_dir` / `run_id` /
+`checkpoint`), and a serialized single-worker action queue — at most one
+verb in flight, ever. Confirmations expire after 5 minutes; if the
+underlying state changed since the preview (or changes before the action
+runs), the action is rejected as stale and you re-confirm. The result
+page shows the verb's stdout/stderr.
 
-| Button      | Runs                                                        |
-| ----------- | ----------------------------------------------------------- |
-| Resume      | `zeroshot resume RUN --from-checkpoint CP --discard-workspace-changes` |
-| Stop        | `factory stop JOB_DIR` (worker)                              |
-| Done        | `factory done JOB_DIR` (worker; self-gating)                |
-| Rework      | `factory rework JOB_DIR` (worker; awaiting-review only)     |
-| Enqueue     | `coordinator.py enqueue ISSUE_URL` (allowlisted repo only)  |
-| tick/poll/flush | `coordinator.py <verb>` on `/actions`                  |
+| Button   | Runs                                                                    |
+| -------- | ----------------------------------------------------------------------- |
+| Resume   | `zeroshot resume RUN --from-checkpoint CP --discard-workspace-changes`  |
+| Stop     | `factory stop JOB_DIR` (worker)                                         |
+| Done     | `factory done JOB_DIR` (worker; self-gating)                            |
+| Observe  | `factory observe JOB_DIR` (worker — reconciles, may replay)             |
+| Enqueue  | `coordinator.py enqueue ISSUE_URL` (allowlisted repo only)              |
+
+**Deliberately absent**: `tick`, `poll`, `flush`, `rework`. Those mutations
+belong to the running coordinator — it serializes them and owns the
+outbox comments and the `reworking` transition. A second process issuing
+them could duplicate comments or start a run the coordinator never
+tracked, so the dashboard leaves them to `systemctl`/the CLI.
 
 **Resume caveat**: a manual resume forks lineage — the successor gets a
 *new* run id and the coordinator does not follow it
@@ -90,4 +119,5 @@ fills unset vars), plus:
 | `FACTORY_DASHBOARD_HOST`     | `127.0.0.1` | bind address               |
 | `FACTORY_DASHBOARD_PORT`     | `8787`      | bind port                  |
 | `FACTORY_DASHBOARD_REFRESH`  | `15`        | overview auto-refresh (s)  |
-| `FACTORY_DASHBOARD_COORDINATOR` | `coordinator/coordinator.py` beside `dashboard/` | script run for control verbs |
+| `FACTORY_DASHBOARD_LOG_TIMEOUT` | `10`     | `zeroshot logs` window (s) |
+| `FACTORY_DASHBOARD_COORDINATOR` | `coordinator/coordinator.py` beside `dashboard/` | script run for `enqueue` |
