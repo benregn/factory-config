@@ -74,6 +74,8 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_REPO / "coordinator"))
 sys.path.insert(0, str(_REPO / "libexec"))
 
+import dashboard_queries  # noqa: E402
+import dashboard_worker_reads  # noqa: E402
 from dashboard_assets import LOG_JS  # noqa: E402
 from dashboard_views import overview  # noqa: E402
 from dashboard_job_view import job_detail  # noqa: E402
@@ -222,105 +224,31 @@ class Dash:
 
     # -- coordinator.db, read-only: WAL lets us read beside the live service.
     def db(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(f"file:{self.cfg.db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        return conn
+        return dashboard_queries.db(self.cfg.db_path)
 
     def jobs(self) -> list[dict]:
-        try:
-            with self.db() as c:
-                return [
-                    dict(r)
-                    for r in c.execute("SELECT * FROM jobs ORDER BY id").fetchall()
-                ]
-        except sqlite3.Error:
-            return []
+        return dashboard_queries.jobs(self.db)
 
     def outbox_pending(self) -> int:
-        try:
-            with self.db() as c:
-                return c.execute(
-                    "SELECT COUNT(*) n FROM outbox WHERE posted_at IS NULL"
-                ).fetchone()["n"]
-        except sqlite3.Error:
-            return 0
+        return dashboard_queries.outbox_pending(self.db)
 
     def job(self, job_id: int) -> dict | None:
-        try:
-            with self.db() as c:
-                r = c.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-                return dict(r) if r else None
-        except sqlite3.Error:
-            return None
+        return dashboard_queries.job(self.db, job_id)
 
     # -- worker snapshot: READ-ONLY `cat` of the job's receipt + meta.
     # `factory observe` is deliberately NOT called on GETs — it reconciles
     # receipts and can replay a frozen submission; a page view must never
     # mutate. observe() below stays an explicit action.
     def job_snapshot(self, job_dir: str, fresh: bool = False) -> dict:
-        key = f"snap:{job_dir}"
-        if not fresh:
-            hit = self.cache.get(key, OBSERVE_TTL)
-            if hit is not None:
-                return hit
-        rp = self.runner._rp
-        remote = (
-            f"cat {rp(job_dir + '/receipt.json')} 2>/dev/null; "
-            f"printf '\\n==META==\\n'; "
-            f"cat {rp(job_dir + '/meta.json')} 2>/dev/null; true"
-        )
-        try:
-            out = self.runner.ssh(remote, timeout=30)
-            rec, _, meta = out.partition("\n==META==\n")
-            snap = {
-                "receipt": json.loads(rec) if rec.strip() else None,
-                "meta": json.loads(meta) if meta.strip() else None,
-            }
-        except (FactoryError, TransientError) as e:
-            snap = {"_error": str(e)}
-        except json.JSONDecodeError as e:
-            snap = {"_error": f"snapshot unparsable: {e}"}
-        self.cache.put(key, snap)
-        return snap
+        return dashboard_worker_reads.job_snapshot(
+            self.runner, self.cache, OBSERVE_TTL, job_dir, fresh)
 
     def observe(self, job_dir: str) -> str:
         return self.runner.factory(self.cfg.driver_dir, "observe", job_dir, timeout=60)
 
     def logs_tail(self, run_id: str, lines: int = LOG_TAIL) -> str:
-        """Bounded tail of `zeroshot logs`. On zeroshot 16 the verb follows
-        the live stream, so the remote `timeout` bounds it and `tail`
-        selects the tail — a run still streaming returns its partial tail
-        (rc 124) instead of nothing.
-
-        The producer's exit status rides inside the stream as a
-        __FACTORY_RC__ line: a plain `cmd | tail` would report tail's
-        success and silently drop a producer failure."""
-        t = self.log_timeout
-        remote = (
-            f"cd {self.runner._rp(self.cfg.driver_dir)} && "
-            f"{{ timeout -k 2s {t}s "
-            f"{self.runner._rp(self.cfg.devenv_bin)} --profile factory"
-            f" shell zeroshot logs {self.runner._arg(run_id)}"
-            f' 2>&1; echo "__FACTORY_RC__$?"; }}'
-            f" | tail -n {lines + 1}"
-        )
-        p = self.runner._ssh_remote(remote, timeout=t + 25)
-        out = p.stdout
-        m = re.search(r"__FACTORY_RC__(\d+)\s*$", out)
-        if p.returncode != 0 or not m:
-            raise FactoryError(f"logs rc={p.returncode}: {p.stderr.strip()[:300]}")
-        rc = int(m.group(1))
-        out = out[: m.start()].rstrip("\n")
-        if rc in (124, 137):
-            # timeout's own verdicts: TERM cutoff, or KILL at the -k
-            # deadline for a producer ignoring TERM — either way the
-            # collected tail is real data, labeled as truncated.
-            out += f"\n— stream cut off after {t}s (still live) —"
-        elif rc != 0:
-            raise FactoryError(
-                f"zeroshot logs exited {rc}: {out[-300:] or '(no output)'}"
-            )
-        return out
+        return dashboard_worker_reads.logs_tail(
+            self.runner, self.cfg, self.log_timeout, run_id, lines)
 
     def guarded_remote(self, job_dir: str, expected_run: str, exec_cmd: str) -> str:
         """One ssh round trip: refuse unless the worker receipt still
