@@ -575,8 +575,9 @@ function matchJson(s, i) {
   }
   return st.length ? -1 : j;
 }
-function jsonSpan(s) {
-  for (var i = 0, t = 0; i < s.length && t < 10; i++) {
+function jsonSpans(s) {
+  var out = [];
+  for (var i = 0, t = 0; i < s.length && t < 10 && out.length < 8; i++) {
     var c = s.charAt(i);
     if (c !== '{' && c !== '[') continue;
     // Only spans at prose boundaries are embedded payloads — an opener
@@ -588,9 +589,9 @@ function jsonSpan(s) {
     if (e < 0) continue;
     if (e < s.length && '}],:,"\''.indexOf(s.charAt(e)) >= 0) continue;
     var v = tryJson(s.slice(i, e));
-    if (v && typeof v === 'object') return [i, e, v];
+    if (v && typeof v === 'object') { out.push([i, e, v]); i = e - 1; }
   }
-  return null;
+  return out;
 }
 function jnodes(v, ul, depth) {
   var arr = Array.isArray(v);
@@ -654,11 +655,15 @@ function msgNode(m) {
   }
   // A payload truncated at the record's chunk bound won't parse whole:
   // "[label] {json…" or "{json…" — show it as a collapsed fragment
-  // box (verbatim text) rather than dumping it as prose.
-  var frag = m.match(/^\s*(\[[\w.: -]{1,60}\]\s*)?([{[])/);
-  if (frag) {
-    var rest = m.slice(frag[0].length - 1);
-    if (frag[1]) w.appendChild(el('span', '', frag[1]));
+  // box (verbatim text) rather than dumping it as prose. The label
+  // only counts when an opener follows it: "[label] prose" and
+  // "[label] …mid-structure continuations are plain text, not JSON.
+  var lab = m.match(/^\s*(\[[^\]]{1,60}\]\s*)/);
+  var off = lab ? lab[0].length : (m.match(/^\s*/) || [''])[0].length;
+  var ch = m.charAt(off);
+  if (ch === '{' || ch === '[') {
+    var rest = m.slice(off);
+    if (lab && lab[1]) w.appendChild(el('span', '', lab[1]));
     var fv = tryJson(rest);
     if (fv && typeof fv === 'object') {
       w.appendChild(jdet(rest, fv));
@@ -674,11 +679,14 @@ function msgNode(m) {
     w.appendChild(fd);
     return w;
   }
-  var sp = jsonSpan(m);
-  if (sp) {
-    if (sp[0]) w.appendChild(el('span', '', m.slice(0, sp[0]) + ' '));
-    w.appendChild(jdet(m.slice(sp[0], sp[1]), sp[2]));
-    if (sp[1] < m.length) w.appendChild(el('span', '', ' ' + m.slice(sp[1])));
+  var sps = jsonSpans(m), pos = 0;
+  if (sps.length) {
+    sps.forEach(function (sp) {
+      if (sp[0] > pos) w.appendChild(el('span', '', m.slice(pos, sp[0]) + ' '));
+      w.appendChild(jdet(m.slice(sp[0], sp[1]), sp[2]));
+      pos = sp[1];
+    });
+    if (pos < m.length) w.appendChild(el('span', '', ' ' + m.slice(pos)));
     return w;
   }
   w.appendChild(el('span', /^<redacted:/.test(m) ? 'mut' : '', m));
