@@ -1,0 +1,43 @@
+tests/test_factory_job.py
+  s_558ecc85584bb4::t_18ea15b868d248 413-432
+  s_558ecc85584bb4::t_42e031316e26c5 273
+  s_558ecc85584bb4::t_c2ebbdcd57151f 257-272,274
+docs/dashboard.md
+  s_558ecc85584bb4::t_1baa92bb7cf0a0 78-84,90-91
+  s_558ecc85584bb4::t_c50f55f8e33d80 42-46
+libexec/factory_job.py
+  s_558ecc85584bb4::t_f7fa4b2e6ccc33 870-871
+  s_558ecc85584bb4::t_3b1b2615f0a8bc 903-907
+  s_558ecc85584bb4::t_856685f0cf80f4 855,866-867
+  s_558ecc85584bb4::t_152001681969a7 788-798,807-811
+bin/factory
+  s_558ecc85584bb4::t_7716bb22a32a86 1356-1357
+  s_558ecc85584bb4::t_81449b4fa8dd43 1366-1367
+dashboard/dashboard.py
+  s_558ecc85584bb4::t_476c3d1ed2dcd1 357-362
+  s_558ecc85584bb4::t_78c1893737da8d 370-374
+  s_558ecc85584bb4::t_99bc52a7586640 936-937,944,956-1015,1023-1081,1083-1092
+dashboard/test_dashboard.py
+  s_558ecc85584bb4::t_7bb50f9593189f 360
+  s_558ecc85584bb4::t_0f51a133bce024 369-372
+  s_558ecc85584bb4::t_095066e19d805f 313-319
+  s_558ecc85584bb4::t_c1e8b1465f31dc 72
+  s_558ecc85584bb4::t_7341019b4f9101 461-462
+  s_558ecc85584bb4::t_eb5de1fbbbc887 468-485
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d396a89ae91af27648c498eeb3b3c24f8a7ccd39",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
