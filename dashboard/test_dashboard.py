@@ -1,6 +1,14 @@
 from dashboard_test_support import *  # noqa: F403
 
 class DashboardReadViewsTest(DashboardHarness):
+    def test_overview_does_not_read_worker_after_invalid_token_timestamp(self):
+        calls = []
+        jobs = [{"state": "running", "token_pushed_at": "2026-01-01T00:00:00"}]
+        with self.assertRaises(TypeError):
+            dashboard.overview(jobs, "unit", "probe", lambda: calls.append("outbox"),
+                               lambda: calls.append("runs"), "db", 2400, {"running"})
+        self.assertEqual(calls, [])
+
     def test_overview_lists_jobs_by_group(self):
         code, body = self.srv.get("/")
         self.assertEqual(code, 200)
