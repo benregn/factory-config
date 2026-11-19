@@ -514,9 +514,11 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
      padding-right:6px; }
 .ljson summary { cursor:pointer; color:#58a6ff; font-size:11px; }
 .lfrag summary { color:#d29922; }
-.ljson pre { margin:4px 0 4px 10px; font-size:11px; }
+.ljson pre { margin:4px 0 4px 10px; font-size:11px;
+     white-space:pre-wrap; overflow-wrap:anywhere; overflow-x:hidden; }
 .lograwline { grid-column:1/-1; white-space:pre-wrap; word-break:break-word;
      color:#8b949e; }
+#lograw { white-space:pre-wrap; overflow-wrap:anywhere; overflow-x:hidden; }
 #logfilters { display:block; margin:4px 0 8px; }
 #logfilters label { margin-right:10px; white-space:nowrap; }
 """
@@ -669,11 +671,16 @@ function logRow(line) {
   }
   row.appendChild(tm);
   row.appendChild(el('span', 'badge lv-' + lv, lv ? lv.toUpperCase() : '?'));
-  var tg = String(r.target == null ? '' : r.target);
-  if (rec.execution != null) tg += ' · ' + rec.execution;
+  var tg = String(r.target == null ? '' : r.target), exid = '';
+  if (rec.execution != null) {
+    exid = String(rec.execution);
+    tg += ' · ' + (exid.length > 14 ? exid.slice(0, 14) + '…' : exid);
+  }
   if (rec.mapIndices && rec.mapIndices.length)
     tg += ' [' + rec.mapIndices.join(',') + ']';
-  row.appendChild(el('span', 'tgt', tg));
+  var tgs = el('span', 'tgt', tg);
+  if (exid.length > 14) tgs.title = 'exec ' + exid;
+  row.appendChild(tgs);
   row.appendChild(msgNode(r.message));
   return row;
 }
