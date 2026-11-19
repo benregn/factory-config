@@ -513,6 +513,7 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
      overflow-wrap:anywhere; max-height:9.6em; overflow-y:auto;
      padding-right:6px; }
 .ljson summary { cursor:pointer; color:#58a6ff; font-size:11px; }
+.lfrag summary { color:#d29922; }
 .ljson pre { margin:4px 0 4px 10px; font-size:11px; }
 .lograwline { grid-column:1/-1; white-space:pre-wrap; word-break:break-word;
      color:#8b949e; }
@@ -611,6 +612,28 @@ function msgNode(m) {
       return w;
     }
     m = inner;  // quoted plain text — show it unquoted
+  }
+  // A payload truncated at the record's chunk bound won't parse whole:
+  // "[label] {json…" or "{json…" — show it as a collapsed fragment
+  // box (verbatim text) rather than dumping it as prose.
+  var frag = m.match(/^\s*(\[[\w.: -]{1,60}\]\s*)?([{[])/);
+  if (frag) {
+    var rest = m.slice(frag[0].length - 1);
+    if (frag[1]) w.appendChild(el('span', '', frag[1]));
+    var fv = tryJson(rest);
+    if (fv && typeof fv === 'object') {
+      w.appendChild(jdet(rest, fv));
+      return w;
+    }
+    var fd = document.createElement('details');
+    fd.className = 'ljson lfrag';
+    fd.appendChild(el('summary', '', 'JSON fragment ' +
+      (rest.length > 60 ? rest.slice(0, 60) + '…' : rest)));
+    var fp = document.createElement('pre');
+    fp.textContent = rest;
+    fd.appendChild(fp);
+    w.appendChild(fd);
+    return w;
   }
   var sp = jsonSpan(m);
   if (sp) {
