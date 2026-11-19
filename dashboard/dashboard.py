@@ -54,7 +54,6 @@ Environment: the same FACTORY_CONTROL_* keys the coordinator reads
 
 from __future__ import annotations
 
-import html
 import json
 import os
 import queue
@@ -65,7 +64,6 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -76,7 +74,10 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_REPO / "coordinator"))
 sys.path.insert(0, str(_REPO / "libexec"))
 
-from dashboard_assets import CSS, LOG_JS  # noqa: E402
+from dashboard_assets import LOG_JS  # noqa: E402
+from dashboard_views import overview  # noqa: E402
+from dashboard_render import (utcnow, parse_iso, iso_z, ago, deadline_cell,
+                              esc, link, badge, page, confirm_page)  # noqa: E402
 
 import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
 
@@ -98,54 +99,6 @@ RUNS_TTL = 60  # `zeroshot list` cache for the orphan section
 ACTION_LIMIT = 50  # action history kept in memory
 LOG_TAIL = 200  # `zeroshot logs` lines shown
 CONFIRM_SECONDS = 300  # a confirm page stays valid this long
-
-
-def utcnow() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def parse_iso(s):
-    return factory_job.parse_iso(s)
-
-
-def iso_z(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def ago(ts: str | None) -> str:
-    """'1h23m ago' / '12m left' / 'YYYY-MM-DD' — compact table time."""
-    dt = parse_iso(ts)
-    if not dt:
-        return ""
-    delta = int((datetime.now(UTC) - dt).total_seconds())
-    suffix = "ago"
-    if delta < 0:
-        delta, suffix = -delta, "left"
-    if delta >= 90 * 86400:
-        return dt.strftime("%Y-%m-%d")
-    if delta >= 86400:
-        return f"{delta // 86400}d{delta % 86400 // 3600}h {suffix}"
-    if delta >= 3600:
-        return f"{delta // 3600}h{delta % 3600 // 60}m {suffix}"
-    if delta >= 60:
-        return f"{delta // 60}m {suffix}"
-    return f"{delta}s {suffix}"
-
-
-def deadline_cell(ts: str | None) -> str:
-    dt = parse_iso(ts)
-    if not dt:
-        return ""
-    delta = int((dt - datetime.now(UTC)).total_seconds())
-    h, m = abs(delta) // 3600, abs(delta) % 3600 // 60
-    if delta <= 0:
-        if -delta >= 90 * 86400:
-            return f'<span class="bad">exceeded · {ago(ts)}</span>'
-        return f'<span class="bad">exceeded {h}h{m:02d}m ago</span>'
-    if delta >= 90 * 86400:
-        return dt.strftime("%Y-%m-%d")
-    cls = ' class="warn"' if delta < 1800 else ""
-    return f"<span{cls}>{h}h{m:02d}m left</span>"
 
 
 # --------------------------------------------------------------- plumbing --
@@ -450,53 +403,6 @@ class Dash:
 # -------------------------------------------------------------- rendering --
 
 
-def esc(x) -> str:
-    return html.escape("" if x is None else str(x))
-
-
-_WEB_URL = re.compile(r"https?://", re.I)
-
-
-def link(url, label=None) -> str:
-    """An <a> only for http(s) URLs. Worker-supplied values are untrusted:
-    a `javascript:` href would execute in the dashboard origin when
-    clicked, so every other scheme renders as plain escaped text."""
-    url = url or ""
-    if _WEB_URL.match(url):
-        return f'<a href="{esc(url)}">{esc(label or url)}</a>'
-    return esc(label or url)
-
-
-def badge(state: str) -> str:
-    return f'<span class="badge st-{esc(state)}">{esc(state)}</span>'
-
-
-def page(title: str, body: str, refresh: int = 0) -> bytes:
-    meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
-    return f"""<!doctype html><html><head><meta charset="utf-8">
-<title>{esc(title)} · factory</title>{meta}
-<style>{CSS}</style></head><body><main>
-<div class="hdr"><h1>factory</h1><nav>
-<a href="/">overview</a><a href="/actions">actions</a>
-<a href="/enqueue">enqueue</a></nav></div>
-{body}</main></body></html>""".encode()
-
-
-def confirm_page(action_label: str, command: str, hidden: dict[str, str]) -> str:
-    hiddens = "".join(
-        f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">'
-        for k, v in hidden.items()
-    )
-    return f"""
-<h2>Confirm: {esc(action_label)}</h2>
-<div class="notice">This runs, serialized with every other action:</div>
-<pre>{esc(command)}</pre>
-<form method="post" action="/action">{hiddens}
-<input type="hidden" name="confirmed" value="1">
-<button class="danger" type="submit">Run it</button>
-<a class="btn" href="/">Cancel</a></form>"""
-
-
 # ------------------------------------------------------------------- app --
 
 
@@ -552,101 +458,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _overview(self) -> None:
         d = self.d
-        jobs = d.jobs()
-        unit = d.coordinator_unit()
-        probe = d.worker_probe()
-        token = "n/a"
-        running = [j for j in jobs if j["state"] in IN_FLIGHT]
-        pushed = [parse_iso(j["token_pushed_at"]) for j in running]
-        pushed = [p for p in pushed if p]
-        if pushed:
-            age = (datetime.now(UTC) - max(pushed)).total_seconds()
-            ok = age < d.cfg.token_refresh_seconds * 1.5
-            token = (
-                f'<span class="{"good" if ok else "bad"}">'
-                f"{'fresh' if ok else 'STALE'} "
-                f"({ago(iso_z(max(pushed)))})</span>"
-            )
-        health = (
-            f"<div><b>coordinator</b> {esc(unit)}</div>"
-            f"<div><b>worker</b> {esc(probe)}</div>"
-            f"<div><b>worker token</b> {token}</div>"
-            f"<div><b>outbox</b> {d.outbox_pending()} pending</div>"
-        )
-
-        def row(j) -> str:
-            issue = link(j["issue_url"], f"#{j['issue_number']}") + f" a{j['attempt']}"
-            pr = link(j["pr_url"], f"#{j['pr_number']}") if j["pr_number"] else ""
-            runid = (j["run_id"] or "")[:8]
-            return (
-                f"<tr><td><a href='/job/{j['id']}'>"
-                f"{esc(j['submission_key'])}</a></td>"
-                f"<td>{issue}</td><td>{badge(j['state'])}</td>"
-                f"<td class='mut'>{esc(runid)}</td><td>{pr}</td>"
-                f"<td>{deadline_cell(j['deadline_at'])}</td>"
-                f"<td class='mut small'>{esc(j['fail_reason'] or '')}</td>"
-                f"<td class='mut'>{ago(j['updated_at'])}</td></tr>"
-            )
-
-        groups = [
-            ("needs decision", lambda j: j["state"] == "needs-decision"),
-            (
-                "in flight",
-                lambda j: (
-                    j["state"] in IN_FLIGHT or j["state"] in ("claimed", "queued")
-                ),
-            ),
-            ("awaiting review", lambda j: j["state"] == "awaiting-review"),
-            ("finished", lambda j: True),
-        ]
-        seen: set[int] = set()
-        sections = []
-        for title, pred in groups:
-            rows = [j for j in jobs if j["id"] not in seen and pred(j)]
-            seen.update(j["id"] for j in rows)
-            if not rows:
-                continue
-            sections.append(
-                f"<h2>{title} ({len(rows)})</h2><table>"
-                "<tr><th>job</th><th>issue</th><th>state</th><th>run</th>"
-                "<th>pr</th><th>deadline</th><th>note</th><th>upd</th></tr>"
-                + "".join(row(j) for j in rows)
-                + "</table>"
-            )
-        if not jobs:
-            sections.append(
-                '<div class="notice">no jobs — is '
-                f"{esc(d.cfg.db_path)} the right coordinator.db? "
-                "Enqueue one via <a href='/enqueue'>enqueue</a>.</div>"
-            )
-
-        # Orphan zeroshot runs (no job row references them).
-        orphan = ""
-        table = d.run_table()
-        if table is None:
-            orphan = (
-                '<h2>zeroshot runs</h2><div class="err">'
-                "zeroshot list unavailable (worker down?)</div>"
-            )
-        else:
-            known = {j["run_id"] for j in jobs if j["run_id"]}
-            runs = [
-                r
-                for r in table.get("runs", [])
-                if isinstance(r, dict) and r.get("runId") not in known
-            ]
-            if runs:
-                lis = "".join(
-                    f"<tr><td class='mut'>{esc(r.get('runId'))}</td>"
-                    f"<td>{esc((r.get('status') or {}).get('phase') or r.get('phase') or '')}</td></tr>"
-                    for r in runs[:20]
-                )
-                orphan = (
-                    f"<h2>zeroshot runs not bound to a job "
-                    f"({len(runs)})</h2><table>{lis}</table>"
-                )
-
-        body = f'<div class="health">{health}</div>' + "".join(sections) + orphan
+        body = overview(d.jobs(), d.coordinator_unit(), d.worker_probe(),
+                        d.outbox_pending(), d.run_table(), d.cfg.db_path,
+                        d.cfg.token_refresh_seconds, IN_FLIGHT)
         self._html("overview", body, refresh=d.refresh_seconds)
 
     def _job(self, job_id: int, fresh: bool = False) -> None:

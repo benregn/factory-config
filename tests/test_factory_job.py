@@ -4,6 +4,16 @@ from factory_job_test_support import _run_entry
 class FactoryJobContractTest(unittest.TestCase):
     """`factory observe` / `status --json` emit factory.job/v1 on stdout."""
 
+    def test_projection_compatibility_api(self):
+        code = ("from pathlib import Path; "
+                "from libexec.factory_job import Ctx, build_observation; "
+                "p = Path('/nonexistent'); "
+                "print(build_observation(p, Ctx(p))['contract'])")
+        result = subprocess.run([sys.executable, '-c', code], cwd=REPO,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'factory.job/v1')
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
