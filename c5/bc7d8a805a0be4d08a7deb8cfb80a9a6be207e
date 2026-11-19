@@ -1,0 +1,27 @@
+libexec/factory_job.py
+  s_7ba5c95f02cb11::t_4662a5f58f6d98 71,78,745-749,795,813
+tests/test_factory_job.py
+  s_7ba5c95f02cb11::t_8638915158c102 7-16
+dashboard/dashboard_render.py
+  s_7ba5c95f02cb11::t_628c1202cdef3c 1-103
+dashboard/dashboard_views.py
+  s_7ba5c95f02cb11::t_b2b44b6a0d4666 1-102
+dashboard/dashboard.py
+  s_7ba5c95f02cb11::t_6fcd302771df02 77-80,461-463
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5bc7d8a805a0be4d08a7deb8cfb80a9a6be207e",
+  "prompts": {},
+  "sessions": {
+    "s_7ba5c95f02cb11": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f5e9-3665-7724-8cf0-9d0ee49d047e",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
