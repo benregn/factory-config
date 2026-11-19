@@ -68,12 +68,18 @@ whose truth is merely unclear. `status --json` is an alias.
 from __future__ import annotations
 
 if __package__:
+    from .factory_observation import CONTRACT, build_observation
+    from .factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
+                                 run_terminal, terminal_result, term_text)
     from .factory_resources import cmd_repo_resources
-    from .factory_files import _atomic_json, _json_file, utcnow
+    from .factory_files import _atomic_json, _json_file, parse_iso, utcnow
     from .factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 else:
+    from factory_observation import CONTRACT, build_observation
+    from factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
+                                run_terminal, terminal_result, term_text)
     from factory_resources import cmd_repo_resources
-    from factory_files import _atomic_json, _json_file, utcnow
+    from factory_files import _atomic_json, _json_file, parse_iso, utcnow
     from factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 
 import hashlib
@@ -85,11 +91,10 @@ import subprocess
 import sys
 import tarfile
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
-CONTRACT = "factory.job/v1"
 MODULE_VERSION = "factory-job 1 (factory.job/v1)"
 
 STATE_DIR = Path(os.environ.get(
@@ -107,24 +112,6 @@ GH_HOST = os.environ.get("GH_HOST", "")
 LIVE_RECEIPT_STATES = frozenset(
     {"active", "submitting", "validated", "prepared"})
 JOB_LOCK_NAME = "run.lock"             # per-job lock dir inside the job dir
-
-# Receipt note is "terminal: <terminalResult.status>" — the success/failure
-# split shared with the coordinator: a verdict matching _TERM_BAD is not a
-# successful delivery even though the run is finished.
-_TERM_BAD = re.compile(r"(?i)fail|stop|cancel|abort|error")
-_TERM_LIVE_OR_DONE = re.compile(
-    r"(?i)finish|complet|fail|stop|cancel|termin|abort|succeed")
-_PR_URL_RE = re.compile(r"/pull/(\d+)$")
-
-
-def parse_iso(s: str | None) -> datetime | None:
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
 
 class Out:
     """PASS/note go to stdout for operators, stderr in machine mode so the
@@ -237,15 +224,6 @@ def zs_major() -> int | None:
     return int(m.group(1)) if m else None
 
 
-def delivery_head_branch(run_id: str) -> str:
-    """Managed delivery head for zeroshot <=15 local runs:
-    `zeroshot/v2-` + first 20 hex chars of sha256(run_id). Derived from the
-    run id — the delivery branch, NOT the checkout/feature branch. zeroshot
-    >=16 pushes the checked-out branch instead; those receipts carry
-    meta.deliveryHead (frozen at submit) and callers must prefer it."""
-    return "zeroshot/v2-" + hashlib.sha256(run_id.encode()).hexdigest()[:20]
-
-
 def record_delivery_head(job: Path, run_id: str = "") -> None:
     """Freeze the exact PR head this attempt's delivery produces into
     meta.deliveryHead, so `done` and the coordinator's PR discovery never
@@ -297,76 +275,6 @@ def extract_run_id(out: str) -> str:
         return m.group(0)
     m = re.search(r"run[_-][A-Za-z0-9]+", out)
     return m.group(0) if m else ""
-
-
-# ------------------------------------------------- run status decoding ----
-# zeroshot nests the verdict under .status.* (e.g. .status.phase=finished,
-# .status.terminalResult.status=failed); search recursively and tolerate the
-# flatter shapes other builds emit — these mirror the jq queries bin/factory
-# ran on `zeroshot status` output.
-
-def _walk(node: Any):
-    if isinstance(node, dict):
-        yield node
-        for v in node.values():
-            yield from _walk(v)
-    elif isinstance(node, list):
-        for v in node:
-            yield from _walk(v)
-
-
-def _phase_candidates(st: Any) -> list[str]:
-    if not isinstance(st, dict):
-        return []
-    inner = st.get("status") if isinstance(st.get("status"), dict) else {}
-    vals = [st.get("phase"), st.get("status"), st.get("state"),
-            inner.get("phase"), inner.get("status"), inner.get("state")]
-    return [v for v in vals if isinstance(v, str)]
-
-
-def extract_phase(st: Any) -> str:
-    c = _phase_candidates(st)
-    return c[0] if c else ""
-
-
-def terminal_result(st: Any) -> Any:
-    for o in _walk(st):
-        if isinstance(o, dict):
-            tr = o.get("terminalResult", o.get("terminal_result"))
-            if tr is not None:
-                return tr
-    return None
-
-
-def term_text(tr: Any) -> str:
-    """"succeeded" | "failed (reason)" — same text the receipt note carried."""
-    if isinstance(tr, dict):
-        s = tr.get("status") or "done"
-        r = tr.get("reason")
-        return f"{s} ({r})" if r else str(s)
-    return str(tr)
-
-
-def run_terminal(st: Any) -> bool:
-    """True when the status reads as terminal."""
-    if not isinstance(st, (dict, list)):
-        return False
-    if terminal_result(st) is not None:
-        return True
-    return bool(_TERM_LIVE_OR_DONE.search(" ".join(_phase_candidates(st))))
-
-
-def collect_urls(st: Any) -> list[str]:
-    return sorted({o["url"] for o in _walk(st)
-                   if isinstance(o, dict) and isinstance(o.get("url"), str)})
-
-
-def get_lineage(st: Any) -> dict[str, Any]:
-    wr = st.get("workspaceRecovery") if isinstance(st, dict) else None
-    if not isinstance(wr, dict):
-        return {"resumedFrom": None, "successorRunId": None}
-    return {"resumedFrom": wr.get("resumedFrom"),
-            "successorRunId": wr.get("successorRunId")}
 
 
 # A resume chain longer than this means something is wrong with the local
@@ -834,129 +742,6 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
 
 # ------------------------------------------------------------ contract ----
 
-def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
-    """Assemble factory.job/v1 from the post-reconcile receipt, meta, and
-    this pass's run-status observation."""
-    receipt = _json_file(job / "receipt.json")
-    receipt = receipt if isinstance(receipt, dict) else {}
-    meta = ctx.meta if ctx.meta_ok else {}
-    run_id = receipt.get("runId") or None
-    state = receipt.get("state")
-    note = receipt.get("note") or ""
-
-    uncertainty = list(ctx.uncertainty)
-    if not ctx.meta_ok:
-        uncertainty.append({
-            "kind": "meta-unreadable",
-            "message": "meta.json is missing or unreadable; frozen fields "
-                       "(workspace, deadline, delivery head) cannot be served"})
-    delivery_head = meta.get("deliveryHead") or ""
-    if not delivery_head:
-        major = zs_major()
-        if major is not None and major >= 16:
-            delivery_head = meta.get("featureBranch") or ""
-        elif run_id:
-            delivery_head = delivery_head_branch(run_id)
-    delivery_head = delivery_head or None
-
-    # A rework round re-freezes the clock: the deadline measures from the
-    # round's input freeze (meta.rework.frozenAt), not the original submit.
-    created = parse_iso((meta.get("rework") or {}).get("frozenAt")
-                        or meta.get("createdAt"))
-    minutes = meta.get("stopDeadlineMinutesFromSubmit")
-    deadline = None
-    try:
-        if created is not None and minutes is not None:
-            deadline = (created + timedelta(minutes=float(minutes))).strftime(
-                "%Y-%m-%dT%H:%M:%SZ")
-    except (TypeError, ValueError):
-        deadline = None
-
-    run = None
-    if ctx.run_status is not None:
-        tr = terminal_result(ctx.run_status)
-        run = {
-            "phase": extract_phase(ctx.run_status) or None,
-            "terminal": ({
-                "status": (tr.get("status") or "done")
-                          if isinstance(tr, dict) else str(tr),
-                "reason": tr.get("reason") if isinstance(tr, dict) else None,
-            } if tr is not None else None),
-            "urls": collect_urls(ctx.run_status),
-            "lineage": get_lineage(ctx.run_status),
-        }
-        lin = run["lineage"]
-        if lin.get("resumedFrom") or lin.get("successorRunId"):
-            uncertainty.append({
-                "kind": "resume-lineage",
-                "message": f"resumedFrom={lin.get('resumedFrom')} "
-                           f"successorRunId={lin.get('successorRunId')}"})
-
-    terminal = None
-    if run and run["terminal"]:
-        word = run["terminal"]["status"]
-        tnote = note or f"terminal: {term_text(terminal_result(ctx.run_status))}"
-        terminal = {"status": word, "note": tnote,
-                    "ok": not _TERM_BAD.search(f"{word} {tnote}")}
-    elif state == "terminal":
-        word = note.removeprefix("terminal: ").strip() or None
-        terminal = {"status": word, "note": note,
-                    "ok": not _TERM_BAD.search(note)}
-    if state == "submitting" and not any(
-            u["kind"] == "submit-outcome-unknown" for u in uncertainty):
-        uncertainty.append({
-            "kind": "submit-outcome-unknown",
-            "message": "receipt is 'submitting'; the submission outcome is "
-                       "unconfirmed"})
-
-    pr = None
-    done_pr = _json_file(job / "done" / "pr.json")
-    if isinstance(done_pr, dict) and done_pr.get("number"):
-        pr = {"url": done_pr.get("url"), "number": done_pr.get("number"),
-              "state": done_pr.get("state"),
-              "headRefName": done_pr.get("headRefName"),
-              "verified": True, "source": "done"}
-    elif run:
-        pr_url = next((u for u in run["urls"] if _PR_URL_RE.search(u)), None)
-        if pr_url:
-            pr = {"url": pr_url,
-                  "number": int(_PR_URL_RE.search(pr_url).group(1)),
-                  "state": None, "headRefName": None,
-                  "verified": False, "source": "status"}
-
-    error = None
-    if state == "failed":
-        error = {"kind": "job-failed", "message": note}
-
-    return {
-        "contract": CONTRACT,
-        "jobId": job.name,
-        "submissionKey": receipt.get("submissionKey"),
-        "jobDir": str(job),
-        "workspace": meta.get("workspace"),
-        "repository": meta.get("repository"),
-        "issue": meta.get("issue"),
-        "attempt": meta.get("attempt"),
-        "featureBranch": meta.get("featureBranch"),
-        "baseBranch": meta.get("baseBranch"),
-        "baseSha": meta.get("baseSha"),
-        "createdAt": meta.get("createdAt"),
-        "rework": meta.get("rework") or None,
-        "stopDeadlineMinutesFromSubmit": minutes,
-        "deadline": deadline,
-        "deliveryHead": delivery_head,
-        "phase": state,
-        "runId": run_id,
-        "note": note or None,
-        "terminal": terminal,
-        "run": run,
-        "pr": pr,
-        "error": error,
-        "uncertainty": uncertainty,
-        "observedAt": utcnow(),
-    }
-
-
 # ----------------------------------------------------------------- verbs --
 
 def _list_known_jobs(print_fn=print) -> None:
@@ -1002,7 +787,7 @@ def cmd_status(args: list[str], out: Out) -> int:
         return 0
     ctx = reconcile(job, out)
     if json_mode:
-        print(json.dumps(build_observation(job, ctx), indent=2))
+        print(json.dumps(build_observation(job, ctx, zs_major), indent=2))
         return 0
     return ctx.rc
 
@@ -1020,7 +805,7 @@ def cmd_observe(args: list[str], out: Out) -> int:
     if job is None:
         return 1
     ctx = reconcile(job, out)
-    print(json.dumps(build_observation(job, ctx), indent=2))
+    print(json.dumps(build_observation(job, ctx, zs_major), indent=2))
     return 0
 
 

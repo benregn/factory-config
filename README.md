@@ -44,9 +44,9 @@ python3 -m unittest discover -s coordinator -q
 ```
 
 The worker's `FACTORY_JOB_IMPL` override points to an entry script. When
-using an override from this version, deploy the accompanying `factory_files.py`,
-`factory_locks.py`, and `factory_resources.py` alongside it; a copy of only
-`factory_job.py` is no longer a self-contained worker.
+using an override from this version, deploy all accompanying `factory_*.py`
+modules alongside it; a copy of only `factory_job.py` is no longer a
+self-contained worker.
 
 ## Design invariants
 
