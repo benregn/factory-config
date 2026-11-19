@@ -44,6 +44,16 @@ adding auth — the actions mutate real state.
   producer ignores TERM and is KILLed at the grace deadline), the
   checkpoint list, and the raw DB row. Snapshots cache ~20 s;
   `?refresh=1` forces a fresh read.
+
+  The log tail renders as component rows — timestamp, level badge,
+  target, message — parsed in the browser from the NDJSON
+  `RunLogEventNotification` stream. A `record.message` that holds JSON
+  (whole-message, double-encoded quoted JSON, or a JSON span inside
+  prose) collapses into a pretty-printed `<details>` block; non-JSON
+  lines (stderr noise, the cutoff marker) render as plain rows.
+  Checkboxes filter levels, and a raw toggle swaps back to the verbatim
+  tail. Rows are built with `textContent` only — worker strings never
+  become markup.
 - **Orphan runs** — `zeroshot list` entries no job row references
   (leftovers from manual experiments).
 

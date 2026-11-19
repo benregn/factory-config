@@ -81,7 +81,18 @@ JSON
   *run-fail*) printf 'boom: no such run\n__FACTORY_RC__1\n' ;;
   *run-hang*) printf 'tail kept\n__FACTORY_RC__137\n' ;;
   *"zeroshot logs"*)
-    printf 'line one\nline two\nSummary: all good\n__FACTORY_RC__0\n' ;;
+    cat <<'LOGS'
+{"runId":"run-42","cursor":"c1","timestamp":1736976000000,"record":{"level":"info","target":"worker-dispatch","message":"line one"}}
+{"runId":"run-42","cursor":"c2","timestamp":1736976001000,"record":{"level":"warn","target":"worker-dispatch","message":"retrying after backoff"}}
+{"runId":"run-42","cursor":"c3","timestamp":1736976002000,"execution":"exec-9","record":{"level":"error","target":"run-supervisor","message":"verdict {\"ok\":false,\"why\":\"tests failed\"} delivered"}}
+{"runId":"run-42","cursor":"c4","timestamp":1736976003000,"record":{"level":"debug","target":"exec","message":"{\"whole\":\"json\"}"}}
+{"runId":"run-42","cursor":"c5","timestamp":1736976004000,"record":{"level":"trace","target":"exec","message":"\"{\\\"quoted\\\":\\\"payload\\\"}\""}}
+{"runId":"run-42","cursor":"c6","timestamp":1736976005000,"record":{"level":"error","target":"exec","message":"<redacted: message exceeded bounds>"}}
+plain stderr noise
+Summary: all good
+__FACTORY_RC__0
+LOGS
+    ;;
   *"zeroshot resume"*) echo '{"runId":"run-43"}' ;;
   *"factory stop"*) echo "stop requested" ;;
   *"factory done"*) echo "swept" ;;
@@ -304,6 +315,21 @@ class DashboardTest(unittest.TestCase):
         # must be bounded by `timeout` so a live run still yields a tail.
         self.assertRegex(self.ssh_log(),
                          r"timeout -k 2s \d+s .*zeroshot logs run-42")
+
+    def test_job_log_panel_is_structured(self):
+        """The job page renders logs as components: a filter bar, a raw
+        toggle, and the NDJSON renderer — not a plain <pre> dump."""
+        code, body = self.srv.get("/job/1")
+        self.assertEqual(code, 200)
+        self.assertIn("id='log'", body)
+        self.assertIn("id='lograw'", body)
+        self.assertIn("id='logtoggle'", body)
+        self.assertIn("id='logfilters'", body)
+        for lv in ("error", "warn", "info", "debug", "trace"):
+            self.assertIn(f"data-lv='{lv}'", body)
+        self.assertIn("logRow", body)            # inline NDJSON renderer
+        self.assertIn("/job/1/log?run=run-42", body)
+        self.assertNotIn(".textContent=t", body)  # old <pre> fill is gone
 
     def test_log_request_rejects_run_mismatch(self):
         """The log fetch carries the page's resolved run; if the binding

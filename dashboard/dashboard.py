@@ -68,7 +68,7 @@ import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
@@ -497,6 +497,176 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 .hdr { display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
 .hdr nav { font-size:12px; color:#8b949e; }
 .hdr nav a { color:#8b949e; margin-right:12px; }
+.log { font-size:12px; }
+.logrow { display:grid; grid-template-columns:64px 60px minmax(80px,220px) 1fr;
+     gap:10px; padding:3px 6px; border-bottom:1px solid #21262d;
+     align-items:start; }
+.logrow:hover { background:#161b22; }
+.lt { color:#8b949e; font-size:11px; padding-top:2px; }
+.logrow .badge { background:#8b949e18; color:#8b949e; justify-self:start; }
+.logrow .badge.lv-error { background:#f851492a; color:#f85149; }
+.logrow .badge.lv-warn { background:#bb800926; color:#d29922; }
+.logrow .badge.lv-info { background:#1f6feb33; color:#58a6ff; }
+.tgt { color:#8b949e; font-size:11px; padding-top:2px; word-break:break-all; }
+.lmsg { white-space:pre-wrap; word-break:break-word; }
+.ljson summary { cursor:pointer; color:#58a6ff; font-size:11px; }
+.ljson pre { margin:4px 0 4px 10px; font-size:11px; }
+.lograwline { grid-column:1/-1; white-space:pre-wrap; word-break:break-word;
+     color:#8b949e; }
+#logfilters { display:block; margin:4px 0 8px; }
+#logfilters label { margin-right:10px; white-space:nowrap; }
+"""
+
+
+# Job-page log panel renderer. Parses the NDJSON tail of `zeroshot logs`
+# — each line is a RunLogEventNotification {runId, cursor, timestamp,
+# execution?, mapIndices, record:{level,target,message}} — into component
+# rows. `record.message` is a bounded string that can itself hold JSON
+# (whole-message, double-encoded "quoted JSON", or a JSON span inside
+# prose): parsed payloads render as a collapsed, pretty-printed block.
+# Non-JSON lines (stderr interleave, the cutoff marker, error text)
+# render as plain rows. Everything is built with createElement +
+# textContent — never innerHTML — so worker-controlled strings can't
+# inject markup; the same discipline as link().
+LOG_JS = r"""
+(function () {
+var box = document.getElementById('log'),
+    raw = document.getElementById('lograw'),
+    tog = document.getElementById('logtoggle'),
+    fil = document.getElementById('logfilters');
+function el(tag, cls, txt) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.textContent = txt == null ? '' : txt;
+  return e;
+}
+function tryJson(s) { try { return JSON.parse(s); } catch (e) { return; } }
+function matchJson(s, i) {
+  var st = [s.charAt(i) === '{' ? '}' : ']'], ins = false, esc = false, j;
+  for (j = i + 1; j < s.length && st.length; j++) {
+    var c = s.charAt(j);
+    if (ins) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') ins = false;
+      continue;
+    }
+    if (c === '"') { ins = true; continue; }
+    if (c === '{') st.push('}');
+    else if (c === '[') st.push(']');
+    else if (c === '}' || c === ']') {
+      if (c !== st[st.length - 1]) return -1;
+      st.pop();
+    }
+  }
+  return st.length ? -1 : j;
+}
+function jsonSpan(s) {
+  for (var i = 0, t = 0; i < s.length && t < 10; i++) {
+    var c = s.charAt(i);
+    if (c !== '{' && c !== '[') continue;
+    t++;
+    var e = matchJson(s, i);
+    if (e < 0) continue;
+    var v = tryJson(s.slice(i, e));
+    if (v && typeof v === 'object') return [i, e, v];
+  }
+  return null;
+}
+function jdet(rawText, v) {
+  var d = document.createElement('details');
+  d.className = 'ljson';
+  d.appendChild(el('summary', '', 'JSON ' +
+    (rawText.length > 90 ? rawText.slice(0, 90) + '…' : rawText)));
+  var p = document.createElement('pre');
+  try { p.textContent = JSON.stringify(v, null, 2); }
+  catch (e) { p.textContent = rawText; }
+  d.appendChild(p);
+  return d;
+}
+function msgNode(m) {
+  var w = el('div', 'lmsg'), clip = false;
+  m = String(m == null ? '' : m);
+  if (m.length > 8192) { m = m.slice(0, 8192); clip = true; }
+  var v = tryJson(m);
+  if (v && typeof v === 'object') { w.appendChild(jdet(m, v)); return w; }
+  var t = m.trim(), inner;
+  if (t.length > 1 && t.charAt(0) === '"' &&
+      typeof (inner = tryJson(t)) === 'string') {
+    var v2 = tryJson(inner);
+    if (v2 && typeof v2 === 'object') {
+      w.appendChild(jdet(inner, v2));
+      return w;
+    }
+    m = inner;  // quoted plain text — show it unquoted
+  }
+  var sp = jsonSpan(m);
+  if (sp) {
+    if (sp[0]) w.appendChild(el('span', '', m.slice(0, sp[0]) + ' '));
+    w.appendChild(jdet(m.slice(sp[0], sp[1]), sp[2]));
+    if (sp[1] < m.length) w.appendChild(el('span', '', ' ' + m.slice(sp[1])));
+    return w;
+  }
+  w.appendChild(el('span', /^<redacted:/.test(m) ? 'mut' : '', m));
+  if (clip) w.appendChild(el('span', 'mut', ' …truncated'));
+  return w;
+}
+function rawRow(line) {
+  var r = el('div', 'logrow');
+  r.appendChild(el('span',
+    'lograwline' + (line.indexOf('— stream cut off') === 0 ? ' warn' : ''),
+    line));
+  return r;
+}
+function logRow(line) {
+  var rec;
+  try { rec = JSON.parse(line); } catch (e) { return rawRow(line); }
+  if (!rec || typeof rec !== 'object' ||
+      !rec.record || typeof rec.record !== 'object') return rawRow(line);
+  var r = rec.record, lv = String(r.level || '').toLowerCase();
+  var row = el('div', 'logrow');
+  row.dataset.lv = lv;
+  var tm = el('span', 'lt');
+  if (rec.timestamp != null) {
+    var d = new Date(Number(rec.timestamp));
+    if (!isNaN(d)) tm.textContent = d.toTimeString().slice(0, 8);
+  }
+  row.appendChild(tm);
+  row.appendChild(el('span', 'badge lv-' + lv, lv ? lv.toUpperCase() : '?'));
+  var tg = String(r.target == null ? '' : r.target);
+  if (rec.execution != null) tg += ' · ' + rec.execution;
+  if (rec.mapIndices && rec.mapIndices.length)
+    tg += ' [' + rec.mapIndices.join(',') + ']';
+  row.appendChild(el('span', 'tgt', tg));
+  row.appendChild(msgNode(r.message));
+  return row;
+}
+fil.addEventListener('change', function () {
+  var off = {};
+  fil.querySelectorAll('input').forEach(function (c) {
+    if (!c.checked) off[c.dataset.lv] = 1;
+  });
+  box.querySelectorAll('.logrow').forEach(function (r) {
+    r.style.display = (r.dataset.lv && off[r.dataset.lv]) ? 'none' : '';
+  });
+});
+tog.addEventListener('click', function (e) {
+  e.preventDefault();
+  var showRaw = raw.style.display === 'none';
+  raw.style.display = showRaw ? '' : 'none';
+  box.style.display = showRaw ? 'none' : '';
+  fil.style.display = showRaw ? 'none' : '';
+  tog.textContent = showRaw ? 'structured' : 'raw';
+});
+fetch(__LOGURL__).then(function (r) { return r.text(); }).then(function (text) {
+  raw.textContent = text;
+  text.split('\n').forEach(function (line) {
+    if (line.trim()) box.appendChild(logRow(line));
+  });
+}).catch(function (e) {
+  box.appendChild(rawRow('log fetch failed: ' + e));
+});
+})();
 """
 
 
@@ -814,12 +984,20 @@ class Handler(BaseHTTPRequestHandler):
             except (FactoryError, TransientError, json.JSONDecodeError):
                 cps = []
 
+            log_url = f"/job/{job_id}/log?run={quote(run_id)}"
             run_html += (
-                f"<h2>logs</h2><pre id='log'>…</pre>"
-                f"<script>fetch('/job/{job_id}/log?run="
-                f"{esc(run_id)}').then(r=>"
-                "r.text()).then(t=>{document.getElementById('log')"
-                ".textContent=t});</script>"
+                "<h2>logs <a class='btn small' id='logtoggle' "
+                "href='#'>raw</a></h2>"
+                "<div id='logfilters' class='mut small'>"
+                + "".join(
+                    f"<label><input type='checkbox' data-lv='{lv}' "
+                    f"checked>{lv}</label> "
+                    for lv in ("error", "warn", "info", "debug", "trace")
+                )
+                + "</div>"
+                "<div id='log' class='log'></div>"
+                "<pre id='lograw' style='display:none'></pre>"
+                f"<script>{LOG_JS.replace('__LOGURL__', json.dumps(log_url))}</script>"
             )
 
             # action forms — resume is disabled on drift so the operator
