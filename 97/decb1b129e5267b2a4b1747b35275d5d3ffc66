@@ -1,0 +1,36 @@
+nix/packages.nix
+  s_7ba5c95f02cb11::t_56ba3a7566c185 163-164
+libexec/factory_job.py
+  s_7ba5c95f02cb11::t_69f957dd975c9c 72
+  s_7ba5c95f02cb11::t_5e2378daf8539c 71
+coordinator/coordinator_test_support.py
+  s_7ba5c95f02cb11::t_2794374dfe7c2d 1-181
+coordinator/test_coordinator.py
+  s_7ba5c95f02cb11::t_639107c806ab2b 1,4
+coordinator/test_coordinator_intake.py
+  s_7ba5c95f02cb11::t_94b0c8258bc56f 1-78
+coordinator/test_coordinator_outbox.py
+  s_7ba5c95f02cb11::t_6d8a48b56a360e 1-19
+coordinator/test_coordinator_review.py
+  s_7ba5c95f02cb11::t_2a72a64ae26400 1-346
+libexec/factory_files.py
+  s_7ba5c95f02cb11::t_73d850838e141e 1-23
+libexec/factory_locks.py
+  s_7ba5c95f02cb11::t_23e6d9accda54d 1-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "97decb1b129e5267b2a4b1747b35275d5d3ffc66",
+  "prompts": {},
+  "sessions": {
+    "s_7ba5c95f02cb11": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f5e9-3665-7724-8cf0-9d0ee49d047e",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
