@@ -1,0 +1,39 @@
+docs/dashboard.md
+  s_558ecc85584bb4::t_5431fb0d38bf50 72-80
+  s_558ecc85584bb4::t_a95354c0e22f48 58-60
+dashboard/test_dashboard.py
+  s_558ecc85584bb4::t_84764d74db4985 284,292-310
+  s_558ecc85584bb4::t_7e7c9b638b0884 12
+  s_558ecc85584bb4::t_6768f22befd2b8 71-73
+  s_558ecc85584bb4::t_fd84ac8966c908 265-267
+  s_558ecc85584bb4::t_12591f182efddb 215-229
+  s_558ecc85584bb4::t_8bd27ba9ec4f09 354,356,360-378,380,382-388,390,394-431,438,446,454-455,477-478,491
+  s_558ecc85584bb4::t_4323236c615a28 311
+  s_558ecc85584bb4::t_7b707bee25a5d0 352-353
+dashboard/dashboard.py
+  s_558ecc85584bb4::t_9bad44b5f6df86 244-264
+  s_558ecc85584bb4::t_7647691da2db7b 361
+  s_558ecc85584bb4::t_8e3655a9bbb29b 362-382
+  s_558ecc85584bb4::t_7786383b5abd86 775-776
+  s_558ecc85584bb4::t_093d5f9d09e214 821,825-827,830-835
+  s_558ecc85584bb4::t_9b4fe4bdb4a83d 581-582
+  s_558ecc85584bb4::t_16889287a93403 617-619
+  s_558ecc85584bb4::t_e04a65b7d2a9f9 922-944,948-957,960-961,963,965-966,968-971,977-997,1003-1009,1014,1017-1019,1022,1030-1035,1038,1051,1057-1066,1071
+  s_558ecc85584bb4::t_bc2bb0fe3cd0d8 336-340,344,347-348,350-352,355-360
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3c4c80f71a3db44acd7a0889178330f17393d3a1",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": null
+    }
+  }
+}
