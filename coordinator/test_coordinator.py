@@ -350,3 +350,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job2 = coord2.db.jobs_in(State.MERGED)[0]
         self.assertEqual(job2.submission_key, job.submission_key)
         self.assertEqual(len(self.ssh_calls("factory run")), 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit("Run the full suite with: python3 -m unittest discover -s coordinator -q")

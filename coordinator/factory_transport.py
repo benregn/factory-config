@@ -6,7 +6,10 @@ import shlex
 import subprocess
 import time
 
-from factory_config import Config
+if __package__:
+    from .factory_config import Config
+else:
+    from factory_config import Config
 
 class FactoryError(Exception):
     """A worker verb or credential step failed; the job takes the failure."""

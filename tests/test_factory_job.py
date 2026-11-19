@@ -288,3 +288,7 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertEqual(obs["pr"]["source"], "done")
         self.assertTrue(obs["pr"]["verified"])
         self.assertEqual(obs["pr"]["state"], "MERGED")
+
+
+if __name__ == "__main__":
+    raise SystemExit("Run the full suite with: python3 -m unittest discover -s tests -q")

@@ -5,7 +5,10 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from factory_models import Job, State, iso, utcnow
+if __package__:
+    from .factory_models import Job, State, iso, utcnow
+else:
+    from factory_models import Job, State, iso, utcnow
 
 SCHEMA = """\
 PRAGMA journal_mode = WAL;

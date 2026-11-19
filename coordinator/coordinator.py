@@ -24,11 +24,18 @@ Worker contracts this file relies on (bin/factory + libexec/factory_job.py):
 """
 from __future__ import annotations
 
-from factory_config import Config
-from factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
-                            Job, utcnow, iso, parse_iso)
-from factory_storage import SCHEMA, Database
-from factory_transport import FactoryError, TransientError, Runner
+if __package__:
+    from .factory_config import Config
+    from .factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
+                                 Job, utcnow, iso, parse_iso)
+    from .factory_storage import SCHEMA, Database
+    from .factory_transport import FactoryError, TransientError, Runner
+else:
+    from factory_config import Config
+    from factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
+                                Job, utcnow, iso, parse_iso)
+    from factory_storage import SCHEMA, Database
+    from factory_transport import FactoryError, TransientError, Runner
 
 import argparse
 import hashlib
