@@ -1,0 +1,19 @@
+bin/factory
+  s_66b55e8cf04200::t_cba89d27fe6dd0 808-809
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e87c5d18b145e21c6516181c4f2a841bbdefbdc7",
+  "prompts": {},
+  "sessions": {
+    "s_66b55e8cf04200": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "mature-scowl",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
