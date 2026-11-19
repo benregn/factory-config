@@ -1,0 +1,29 @@
+libexec/factory_job.py
+  s_558ecc85584bb4::t_10095c81c2702e 793-799
+  s_558ecc85584bb4::t_01238cecce7269 891-893
+dashboard/dashboard.py
+  s_558ecc85584bb4::t_b23fca8cf9ee01 1030-1033
+tests/test_factory_job.py
+  s_558ecc85584bb4::t_f80e6c51a6edba 285-298
+  s_558ecc85584bb4::t_5c77b138431892 457-462
+dashboard/test_dashboard.py
+  s_558ecc85584bb4::t_733ed8583e685a 44-63
+  s_558ecc85584bb4::t_cf4f435ccc4234 368-379
+  s_558ecc85584bb4::t_4ab86db6d88c5f 125-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a270f7fe9f8644aa7ff6de72535bad94ad61e806",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
