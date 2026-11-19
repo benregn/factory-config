@@ -1,0 +1,23 @@
+nix/packages.nix
+  s_7ba5c95f02cb11::t_0233fbe8f07c15 167
+libexec/factory_done.py
+  s_7ba5c95f02cb11::t_2e22da21ec48e4 1-384
+libexec/factory_job.py
+  s_7ba5c95f02cb11::t_bd54c6da99989d 71,79,926-933
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "356d1ff8da87bfb9d612a5c0495f3439172a5358",
+  "prompts": {},
+  "sessions": {
+    "s_7ba5c95f02cb11": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f5e9-3665-7724-8cf0-9d0ee49d047e",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
