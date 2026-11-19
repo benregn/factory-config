@@ -350,6 +350,17 @@ class DashboardTest(unittest.TestCase):
         code, _ = self.srv.post({"action": "stop", "job_id": "1"})
         self.assertEqual(code, 403)
 
+    def test_done_is_not_offered(self):
+        """done sweeps the shared checkout/receipt — unsynchronized
+        against coordinator rework, so it stays on the worker CLI."""
+        n = len(self.srv.dash.actions.history)
+        code, body = self.srv.post(
+            {"action": "done", "job_id": "1",
+             "nonce": self.srv.dash.nonce})
+        self.assertEqual(code, 400)
+        self.assertIn("worker CLI", body)
+        self.assertEqual(len(self.srv.dash.actions.history), n)
+
     def test_stop_flow_confirm_then_run(self):
         nonce = self.srv.dash.nonce
         code, body = self.srv.post(

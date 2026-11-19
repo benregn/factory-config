@@ -24,7 +24,7 @@ Reads
 Actions
 -------
 Every mutation goes through the same audited verbs a human operator would
-run — worker verbs over ssh (stop / done / observe / zeroshot resume) and
+run — worker verbs over ssh (stop / observe / zeroshot resume) and
 the documented manual intake path (enqueue, a subprocess of the real
 coordinator.py). The dashboard never writes coordinator.db and never puts
 issue text on a command line. Coordinator-owned verbs (tick / poll /
@@ -85,8 +85,6 @@ COORDINATOR_PY = Path(os.environ.get(
 # States that hold (or are about to hold) a live run — mirrors the
 # coordinator's in-flight set for admission, minus `claimed`.
 IN_FLIGHT = {"preparing", "running", "stopping", "reworking"}
-TERMINALISH = {"verified", "publishing", "awaiting-review", "failed",
-               "needs-decision", "merged", "closed", "cancelled"}
 
 OBSERVE_TTL = 20          # seconds an observe result is reused
 PROBE_TTL = 30            # worker ssh probe cache
@@ -369,9 +367,9 @@ class Dash:
         """One ssh round trip: refuse unless the worker receipt still
         binds `expected_run`, then exec the verb. For verbs without an
         in-verb expectation check (zeroshot resume) this shell guard is
-        the closest available approximation — stop/done use
-        --expect-run instead, where the verb itself acts on the same
-        receipt snapshot it checked."""
+        the closest available approximation — stop uses --expect-run
+        instead, where the verb itself acts on the same receipt
+        snapshot it checked."""
         rp, arg = self.runner._rp, self.runner._arg
         jd = rp(job_dir)
         script = (
@@ -809,12 +807,13 @@ class Handler(BaseHTTPRequestHandler):
         # job-level actions by state
         jb = ""
         if j["job_dir"]:
-            if j["state"] in TERMINALISH:
-                jb += self._btn(j, "done")
             jb += self._btn(j, "observe")
             jb += ('<p class="mut small">observe reconciles the receipt — '
                    "it can replay a frozen submission; it is an explicit "
-                   "action, never part of a page view.</p>")
+                   "action, never part of a page view. <code>factory "
+                   "done</code> stays on the worker CLI: its checkout/"
+                   "receipt deletion is not serialized against "
+                   "coordinator rework.</p>")
 
         dbrows = "".join(
             f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in j.items()
@@ -1005,7 +1004,7 @@ def build_action(d: Dash, fields: dict,
         resolved[name] = val
         return val
 
-    if action in ("stop", "done", "observe"):
+    if action in ("stop", "observe"):
         if not j or not j["job_dir"]:
             raise ValueError(f"{action}: no such job or no job_dir")
         jd = bind("job_dir", j["job_dir"])
@@ -1023,7 +1022,7 @@ def build_action(d: Dash, fields: dict,
                 return d.runner.factory(
                     d.cfg.driver_dir, "observe", jd, timeout=300)
             return (f"observe {key}", cmd, run, resolved)
-        # stop/done resolve their run from the receipt INSIDE the verb —
+        # stop resolves its run from the receipt INSIDE the verb —
         # --expect-run makes that same receipt snapshot the guard, so a
         # re-bound receipt refuses rather than hitting the wrong run.
         expected = bind("run_id",
@@ -1087,9 +1086,9 @@ def build_action(d: Dash, fields: dict,
                 lambda: d.control_verb("enqueue", url),
                 resolved)
 
-    raise ValueError(f"unknown action {action!r} — coordinator-owned "
-                     "verbs (tick, poll, flush, rework) are not "
-                     "offered by the dashboard")
+    raise ValueError(f"unknown action {action!r} — not offered by the "
+                     "dashboard (tick/poll/flush/rework belong to the "
+                     "coordinator; done stays on the worker CLI)")
 
 
 # -------------------------------------------------------------------- main --

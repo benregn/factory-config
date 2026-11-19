@@ -272,6 +272,16 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertNotIn("refusing", p.stderr)
         self.assertIn("force-stopping run run-7", p.stdout)
 
+    def test_stop_expect_run_leaves_receipt_untouched(self):
+        # Guarded stop must not reconcile the receipt — the coordinator
+        # may have re-bound it; verdict comes from the run's own status.
+        job = self._job(run_id="run-7")
+        before = (job / "receipt.json").read_bytes()
+        p = self._verb("stop", str(job), "--expect-run=run-7",
+                       ZS_STATUS_FILE=str(fixture("live.json")))
+        self.assertEqual((job / "receipt.json").read_bytes(), before)
+        self.assertIn("coordinator", p.stderr + p.stdout)
+
     def test_status_human_render_is_not_json(self):
         job = self._job()
         p = self._verb("status", str(job),

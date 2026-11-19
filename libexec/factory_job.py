@@ -834,6 +834,22 @@ def cmd_stop(args: list[str], out: Out) -> int:
         if run_terminal(_json_maybe(
                 _run(["zeroshot", "status", run_id]).stdout)):
             break
+    if expect is not None:
+        # Guarded callers (the dashboard) bound run_id on the same receipt
+        # snapshot checked at entry — but the coordinator may re-bind that
+        # receipt while we work. Don't reconcile (a receipt write against a
+        # binding we no longer own) and don't take the verdict from the
+        # receipt: judge by the run's own status and leave reconciliation
+        # to the coordinator's status passes.
+        if run_terminal(_json_maybe(
+                _run(["zeroshot", "status", run_id]).stdout)):
+            out.note(f"run {run_id} confirmed terminal — receipt "
+                     "reconciliation is left to the coordinator")
+            return 0
+        out.warn(f"stop unconfirmed: run {run_id} is not known-terminal — "
+                 "ownership stays with the caller; the coordinator's "
+                 "status pass reconciles")
+        return 2
     # A stop request is not a stop confirmation: refresh the receipt, then
     # only exit 0 when the run is positively terminal. Callers that treat a 0
     # as "stopped" would otherwise release ownership of a still-spending run.

@@ -76,27 +76,36 @@ single-use** — it expires after 5 minutes, and a confirmed POST carries
 nothing else: targets come from the stored preview, re-resolved uncached
 and rejected as stale on any drift, so client-supplied fields can never
 steer the action. Worker verbs carry the expectation *into* the verb
-itself: `stop`/`done` take `--expect-run=RUN`, which compares the
-previewed run id against the same receipt snapshot the verb then acts
-on — no check-then-act gap. `resume` (no such zeroshot flag) keeps the
-closest approximation, a shell guard re-reading `receipt.json` in the
-same ssh call, plus a dequeue-time recheck of both bindings so a
-coordinator-row drift after confirmation kills the queued action. The
-result page shows the verb's stdout/stderr.
+itself: `stop` takes `--expect-run=RUN`, which compares the previewed
+run id against the same receipt snapshot the verb then acts on — no
+check-then-act gap. `resume` (no such zeroshot flag) keeps the closest
+approximation, a shell guard re-reading `receipt.json` in the same ssh
+call, plus a dequeue-time recheck of both bindings so a coordinator-row
+drift after confirmation kills the queued action. The result page shows
+the verb's stdout/stderr.
 
 | Button   | Runs                                                                    |
 | -------- | ----------------------------------------------------------------------- |
 | Resume   | `zeroshot resume RUN --from-checkpoint CP --discard-workspace-changes`  |
 | Stop     | `factory stop JOB_DIR --expect-run=RUN` (worker)                        |
-| Done     | `factory done JOB_DIR --expect-run=RUN` (worker; self-gating)           |
 | Observe  | `factory observe JOB_DIR` (worker — reconciles, may replay)             |
 | Enqueue  | `coordinator.py enqueue ISSUE_URL` (allowlisted repo only)              |
 
-**Deliberately absent**: `tick`, `poll`, `flush`, `rework`. Those mutations
-belong to the running coordinator — it serializes them and owns the
-outbox comments and the `reworking` transition. A second process issuing
-them could duplicate comments or start a run the coordinator never
-tracked, so the dashboard leaves them to `systemctl`/the CLI.
+Guarded stop (`--expect-run`) also judges the result by the stopped run's
+own `zeroshot status` and **skips the receipt reconcile** — a receipt the
+coordinator may have re-bound mid-stop is left to the coordinator's
+status passes, so a swapped binding can't produce a borrowed "success".
+
+**Deliberately absent**: `tick`, `poll`, `flush`, `rework` — those
+mutations belong to the running coordinator: it serializes them and owns
+the outbox comments and the `reworking` transition. A second process
+issuing them could duplicate comments or start a run the coordinator
+never tracked. **`done` is absent for a different reason**: it's a
+worker verb, but its sweep deletes the *shared* checkout and job dir
+after its entry check, and nothing serializes that against coordinator
+rework re-binding the same receipt and reusing the checkout mid-sweep.
+Until sweep and rework share a per-job lock or run through the same
+owner, `factory done` stays on the worker CLI.
 
 **Resume caveat**: a manual resume forks lineage — the successor gets a
 *new* run id and the coordinator does not follow it
