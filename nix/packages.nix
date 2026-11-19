@@ -159,6 +159,16 @@ let
       test -f $out/share/factory/runtime/pi.json.in
       test -f $out/share/factory/resources/extensions/common.ts
       test -f $out/share/factory/libexec/factory_job.py
+      test -f $out/share/factory/libexec/factory_resources.py
+      # Run the installed worker from outside the source tree, including the
+      # override path. A missing job is an expected application-level error.
+      mkdir -p "$TMPDIR/override" "$TMPDIR/elsewhere"
+      cp $out/share/factory/libexec/*.py "$TMPDIR/override/"
+      for impl in "$out/share/factory/libexec/factory_job.py" "$TMPDIR/override/factory_job.py"; do
+        (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_JOB_IMPL="$impl" \
+          "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1 && exit 1
+        grep -F 'is not a factory job directory' "$TMPDIR/worker.out" >/dev/null
+      done
       ${pkgs.jq}/bin/jq -e . $out/share/factory/runtime/pi.json.in >/dev/null
     '';
 

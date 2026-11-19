@@ -11,7 +11,7 @@ factory-config/
   profiles/factory/devenv.nix              # defines profiles.factory; importing does not activate it
   profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
-  coordinator/test_coordinator.py          # stdlib unittest suite, stub worker/gh
+  coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
   dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
   nix/packages.nix                         # pinned zeroshot 16.0.0, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
@@ -30,6 +30,17 @@ factory-config/
   docs/operations.md                       # worker-VM runbook
   docs/coordinator.md                      # control-VM runbook (service, intake, recovery)
   docs/dashboard.md                        # dashboard runbook (service, actions, env)
+```
+
+## Tests
+
+Run each discovery root explicitly; root-level unittest discovery does not
+find these suites:
+
+```sh
+python3 -m unittest discover -s tests -q
+python3 -m unittest discover -s dashboard -q
+python3 -m unittest discover -s coordinator -q
 ```
 
 ## Design invariants

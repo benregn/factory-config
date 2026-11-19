@@ -5,8 +5,8 @@ read-only worker snapshot plus zeroshot run detail behind it, and the
 operator actions (`stop`, `done`, `observe`, `zeroshot resume`,
 `enqueue`) as confirm-then-run buttons.
 
-`dashboard/dashboard.py` is one stdlib-only file — same discipline as
-`coordinator.py`/`factory_job.py`. It reads `coordinator.db` **read-only**,
+`dashboard/dashboard.py` and its support modules use only the Python standard
+library. It reads `coordinator.db` **read-only**,
 reaches the worker through the same one-ssh-argv path the coordinator
 uses, and never writes the DB, never puts issue text on a command line.
 
