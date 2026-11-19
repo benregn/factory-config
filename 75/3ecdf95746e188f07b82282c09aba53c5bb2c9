@@ -1,0 +1,73 @@
+docs/dashboard.md
+  s_7ba5c95f02cb11::t_e79f0e87f494e1 8-9
+nix/packages.nix
+  s_7ba5c95f02cb11::t_4204d47915591b 163-171
+  s_7ba5c95f02cb11::t_976a7d9270fba5 162
+README.md
+  s_7ba5c95f02cb11::t_df423707f35e87 14,35-43
+  s_7ba5c95f02cb11::t_9333455b694222 44-45
+coordinator/coordinator.py
+  s_7ba5c95f02cb11::t_8b71cbec7bd48e 27-32
+coordinator/factory_config.py
+  s_7ba5c95f02cb11::t_264bfda50a9edc 1-114
+coordinator/factory_models.py
+  s_7ba5c95f02cb11::t_a82c0b48fb40a2 1-107
+coordinator/factory_storage.py
+  s_7ba5c95f02cb11::t_9024399a76b755 1-109
+coordinator/factory_transport.py
+  s_7ba5c95f02cb11::t_746a592fe85598 1-155
+coordinator/test_config.py
+  s_7ba5c95f02cb11::t_820b558a8749b7 1-60
+coordinator/test_coordinator.py
+  s_7ba5c95f02cb11::t_328c1fdfa370c0 25
+coordinator/test_factory_rework_env.py
+  s_7ba5c95f02cb11::t_85f384c0291960 1-333
+coordinator/test_factory_run_env.py
+  s_7ba5c95f02cb11::t_4f92320db64874 1-314
+coordinator/test_factory_status_replay.py
+  s_7ba5c95f02cb11::t_f04b64dc8791c3 1-250
+coordinator/test_support.py
+  s_7ba5c95f02cb11::t_3a3d3b3fc70be1 1-350
+dashboard/dashboard.py
+  s_7ba5c95f02cb11::t_835583572884ec 4,75,79-80
+dashboard/dashboard_assets.py
+  s_7ba5c95f02cb11::t_c1cebf12eaca40 1-372
+dashboard/dashboard_test_support.py
+  s_7ba5c95f02cb11::t_3b35f5ee25e4b6 1-260
+dashboard/test_dashboard.py
+  s_7ba5c95f02cb11::t_447130a5644119 1,3
+dashboard/test_dashboard_actions.py
+  s_7ba5c95f02cb11::t_bdedb380100fe4 1-204
+libexec/factory_job.py
+  s_7ba5c95f02cb11::t_cc711bffee7598 70-71
+libexec/factory_resources.py
+  s_7ba5c95f02cb11::t_4513f5f53cc3ee 1-289
+tests/factory_job_test_support.py
+  s_7ba5c95f02cb11::t_5ae227022f796a 1-49
+tests/test_factory_done.py
+  s_7ba5c95f02cb11::t_e4f50e6b23606f 1-305
+tests/test_factory_job.py
+  s_7ba5c95f02cb11::t_035c0ff0caa8f6 1-2
+tests/test_job_lock.py
+  s_7ba5c95f02cb11::t_a84a00d204c498 1-168
+tests/test_repo_resources.py
+  s_7ba5c95f02cb11::t_83f056b17e6b9c 1-313
+tests/test_update_vms.py
+  s_7ba5c95f02cb11::t_786a7458ae2890 1-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "753ecdf95746e188f07b82282c09aba53c5bb2c9",
+  "prompts": {},
+  "sessions": {
+    "s_7ba5c95f02cb11": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f5e9-3665-7724-8cf0-9d0ee49d047e",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
