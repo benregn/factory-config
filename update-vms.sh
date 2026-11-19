@@ -2,7 +2,8 @@
 # update-vms.sh — deploy factory-config to the control and worker VMs.
 #
 # What "update" means on each side:
-#   control: git pull the coordinator clone + restart the systemd unit.
+#   control: git pull the coordinator clone + restart the systemd units
+#            (coordinator and, when installed, the dashboard).
 #   worker:  git pull the driver checkout — the worker's `factory` binary is
 #            the `software-factory` input pinned in the driver's devenv.lock,
 #            so this only picks up new factory code after the target repo's
@@ -182,7 +183,7 @@ else
   say "== worker: skipped"
 fi
 
-# --- 3. Control: pull the clone, restart the unit, verify ---------------------
+# --- 3. Control: pull the clone, restart the units, verify --------------------
 if [ "$SKIP_CONTROL" = 0 ]; then
   [ -n "$CONTROL_HOST" ] || fail "control host unset — pass --control HOST or export FACTORY_CONTROL_HOST"
   say "== control: $CONTROL_HOST ($CONTROL_REPO)"
@@ -202,6 +203,19 @@ if [ "$SKIP_CONTROL" = 0 ]; then
   ssh_do "$CONTROL_HOST" "systemctl --user restart factory-coordinator.service"
   ssh_do "$CONTROL_HOST" "sleep 2 && systemctl --user is-active --quiet factory-coordinator.service && echo service-active"
   ssh_do "$CONTROL_HOST" "journalctl --user -u factory-coordinator.service -n 5 --no-pager"
+  # The dashboard is ancillary and newer than the coordinator: a control VM
+  # bootstrapped before it existed has no unit yet, so absence and restart
+  # trouble warn rather than fail the deploy.
+  ssh_do "$CONTROL_HOST" "if systemctl --user cat factory-dashboard.service >/dev/null 2>&1; then
+      if systemctl --user restart factory-dashboard.service && sleep 2 \
+         && systemctl --user is-active --quiet factory-dashboard.service; then
+        echo dashboard-active
+      else
+        echo 'WARN dashboard not active — see journalctl --user -u factory-dashboard.service'
+      fi
+    else
+      echo 'note: factory-dashboard.service not installed — re-run bootstrap-control.sh to add it'
+    fi"
 else
   say "== control: skipped"
 fi

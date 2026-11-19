@@ -19,7 +19,7 @@
 #                         stored at ~/.local/state/factory-control/secrets/
 #   --rev REV             factory-config revision to run (default: origin/main)
 #   --install-nix         run the official Nix installer when nix is absent
-#   --start               enablelinger + start the systemd user service now
+#   --start               enablelinger + start the systemd user services now
 #
 # It never copies credentials other than --app-key/--token-file, never runs a
 # job, never touches the worker beyond one read-only ssh probe. Re-runnable:
@@ -34,6 +34,7 @@ CONFIG_DIR="$HOME/.config/factory-control"
 STATE_DIR="$HOME/.local/state/factory-control"
 ENV_FILE="$CONFIG_DIR/env"
 UNIT="factory-coordinator.service"
+DASH_UNIT="factory-dashboard.service"
 
 # DRIVER is a WORKER-side path: the tilde must reach the remote shell for
 # expansion there, so it is quoted literally on purpose (SC2088).
@@ -368,23 +369,42 @@ RestartSec=15
 [Install]
 WantedBy=default.target
 EOF
+  cat > "$HOME/.config/systemd/user/$DASH_UNIT" <<EOF
+[Unit]
+Description=factory dashboard (loopback-only web overview)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=$ENV_FILE
+WorkingDirectory=$CHECKOUT
+ExecStart=$HOME/.nix-profile/bin/devenv --profile control shell -- python3 -u dashboard/dashboard.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
   systemctl --user daemon-reload
-  systemctl --user enable "$UNIT" >/dev/null 2>&1
-  ok "systemd user unit $UNIT installed and enabled"
+  systemctl --user enable "$UNIT" "$DASH_UNIT" >/dev/null 2>&1
+  ok "systemd user units $UNIT + $DASH_UNIT installed and enabled"
   if [ "$DO_START" -eq 1 ]; then
-    if systemctl --user restart "$UNIT"; then
-      ok "$UNIT started"
-      systemctl --user --no-pager --lines=5 status "$UNIT" | sed 's/^/     /' || true
-    else
-      say "WARN start failed; inspect: journalctl --user -u $UNIT"
-    fi
+    for u in "$UNIT" "$DASH_UNIT"; do
+      if systemctl --user restart "$u"; then
+        ok "$u started"
+        systemctl --user --no-pager --lines=5 status "$u" | sed 's/^/     /' || true
+      else
+        say "WARN start failed; inspect: journalctl --user -u $u"
+      fi
+    done
   else
-    say "unit enabled but not started — review $ENV_FILE first, then:"
-    say "  systemctl --user start $UNIT"
+    say "units enabled but not started — review $ENV_FILE first, then:"
+    say "  systemctl --user start $UNIT $DASH_UNIT"
   fi
 else
-  say "WARN systemd --user unavailable; run the coordinator under tmux/nohup instead:"
+  say "WARN systemd --user unavailable; run both under tmux/nohup instead:"
   say "  cd $CHECKOUT && devenv --profile control shell -- python3 coordinator/coordinator.py loop"
+  say "  cd $CHECKOUT && devenv --profile control shell -- python3 dashboard/dashboard.py"
 fi
 
 # --- 8. Prebuild the pinned control profile -------------------------------------
@@ -421,9 +441,11 @@ bootstrap done.
 next steps (operator):
   1. review $ENV_FILE (repo, worker, app ids)
   2. authorize the worker key if warned above (pubkey printed inline)
-  3. start the service:
-       systemctl --user start $UNIT
+  3. start the services:
+       systemctl --user start $UNIT $DASH_UNIT
        journalctl --user -fu $UNIT
+     dashboard: ssh -L 7878:localhost:7878 to this VM, then
+       http://localhost:7878 (docs/dashboard.md)
   4. smoke without the label (manual intake):
        cd $CHECKOUT && devenv --profile control shell -- \
          python3 coordinator/coordinator.py list

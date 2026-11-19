@@ -50,6 +50,9 @@ points there — you can remove the home-dir original afterward.
 2. Review `~/.config/factory-control/env`.
 3. `systemctl --user start factory-coordinator.service` (skip if
    `--start`), watch `journalctl --user -fu factory-coordinator.service`.
+   `factory-dashboard.service` is installed alongside — same start or
+   `--start` covers it; reach it via `ssh -L 7878:localhost:7878`
+   (`docs/dashboard.md`).
 4. Smoke: `coordinator.py list` inside the control profile — see Smoke
    checks below.
 
@@ -75,7 +78,8 @@ config blocks.
 | `~/.local/state/factory-control/coordinator.db`      | Jobs, comment outbox (SQLite WAL).                         |
 | `~/.local/state/factory-control/secrets/`            | 0700 dir; holds the re-clone token if token auth was used. |
 | `~/.ssh/factory-control{,.pub}`                      | Dedicated worker keypair; `Host` block in `~/.ssh/config`. |
-| `~/.config/systemd/user/factory-coordinator.service` | The unit.                                                  |
+| `~/.config/systemd/user/factory-coordinator.service` | The coordinator unit.                                      |
+| `~/.config/systemd/user/factory-dashboard.service`   | The dashboard unit (`docs/dashboard.md`).                  |
 
 On the **worker** side (reached only over ssh): `~/factory-work/_driver`
 is the long-lived staging checkout — never a job workspace, never swept.
@@ -149,7 +153,8 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
 | `FACTORY_CONTROL_{GH,SSH,DEVENV,MINT}_BIN` | `gh` / `ssh` / `~/.nix-profile/bin/devenv` / `contrib/mint-app-token.sh` |
 
-After editing the env file: `systemctl --user restart factory-coordinator`.
+After editing the env file: `systemctl --user restart factory-coordinator
+factory-dashboard` (the dashboard reads the same `EnvironmentFile`).
 
 ## Intake
 

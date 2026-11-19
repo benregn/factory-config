@@ -12,6 +12,7 @@ factory-config/
   profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
   coordinator/test_coordinator.py          # stdlib unittest suite, stub worker/gh
+  dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
   nix/packages.nix                         # pinned zeroshot 16.0.0, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
@@ -21,12 +22,14 @@ factory-config/
   runtime/pi.json.in                       # worker/acceptance/code/deliver runtime plan template
   resources/                               # audited shared extension + role skills
   bootstrap-vm.sh                          # thin, rerunnable worker-VM preparation
-  bootstrap-control.sh                     # control-VM preparation (coordinator host)
+  bootstrap-control.sh                     # control-VM preparation (coordinator + dashboard units)
+  update-vms.sh                            # deploy factory-config to both VMs, restart services
   contrib/mint-app-token.sh                # mint an App installation token on a trusted machine
   docs/credentials.md                      # GitHub App, token, branch protection runbook
   docs/project-integration.md              # how a project wires in
   docs/operations.md                       # worker-VM runbook
   docs/coordinator.md                      # control-VM runbook (service, intake, recovery)
+  docs/dashboard.md                        # dashboard runbook (service, actions, env)
 ```
 
 ## Design invariants
