@@ -510,7 +510,8 @@ input[type=text], select { background:#0d1117; color:#c9d1d9;
 .logrow .badge.lv-info { background:#1f6feb33; color:#58a6ff; }
 .tgt { color:#8b949e; font-size:11px; padding-top:2px; word-break:break-all; }
 .lmsg { white-space:pre-wrap; word-break:break-word;
-     overflow-wrap:anywhere; }
+     overflow-wrap:anywhere; max-height:9.6em; overflow-y:auto;
+     padding-right:6px; }
 .ljson summary { cursor:pointer; color:#58a6ff; font-size:11px; }
 .ljson pre { margin:4px 0 4px 10px; font-size:11px; }
 .lograwline { grid-column:1/-1; white-space:pre-wrap; word-break:break-word;
@@ -567,9 +568,14 @@ function jsonSpan(s) {
   for (var i = 0, t = 0; i < s.length && t < 10; i++) {
     var c = s.charAt(i);
     if (c !== '{' && c !== '[') continue;
+    // Only spans at prose boundaries are embedded payloads — an opener
+    // hugged by : [ { , or a quote is a slice of a bigger structure,
+    // and carving it out leaks the rest of that structure as text.
+    if (i && '{[:,"\''.indexOf(s.charAt(i - 1)) >= 0) continue;
     t++;
     var e = matchJson(s, i);
     if (e < 0) continue;
+    if (e < s.length && '}],:,"\''.indexOf(s.charAt(e)) >= 0) continue;
     var v = tryJson(s.slice(i, e));
     if (v && typeof v === 'object') return [i, e, v];
   }
