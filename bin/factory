@@ -1397,6 +1397,8 @@ All commands run inside the factory profile:
                                       on stdout — the same reconcile `status`
                                       performs, rendered for machines
   factory stop [JOB_DIR]              force-stop the run, then reconcile
+                                      [--expect-run=RUN refuses a re-bound
+                                      receipt]
   factory done JOB_DIR                post-review sweep: archive evidence,
                                       remove checkout + receipt, delete the
                                       delivered remote branch once its PR is
@@ -1405,6 +1407,8 @@ All commands run inside the factory profile:
                                       verified (expired token, API failure).
                                       [--force] [--no-archive]
                                       [--keep-checkout] [--dry-run]
+                                      [--expect-run=RUN refuses a re-bound
+                                      receipt]
                                       (--force bypasses only the non-terminal
                                       run and dirty-checkout gates)
 
