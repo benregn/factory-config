@@ -1,0 +1,19 @@
+libexec/factory_job.py
+  s_a537ade608f4d3::t_a90237010619b1 112-113,436-439,443-448,452-455,459-475
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f826276a3762b1eb8b8b6b858b8904a5ecf127c1",
+  "prompts": {},
+  "sessions": {
+    "s_a537ade608f4d3": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fa2a-aa54-7594-a5b1-61cae644bd29",
+        "model": "MiniMax-M3.1-Flash"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
