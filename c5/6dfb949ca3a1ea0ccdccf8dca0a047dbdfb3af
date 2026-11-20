@@ -1,0 +1,37 @@
+tests/test_factory_job.py
+  s_fd6b5392b344d8::t_acf8a9ae9b86b1 12,120
+  s_fd6b5392b344d8::t_4a17d3837ffedb 1136
+  s_fd6b5392b344d8::t_de4f156a19232c 11,114-119,121-139
+coordinator/test_coordinator.py
+  s_fd6b5392b344d8::t_f0c01aec4ebe1a 281-283,1989-2014,2016,2018-2031
+  s_fd6b5392b344d8::t_54ab85e6dc2b27 2015,2017
+  s_94a5d87ed9ccd4::t_1325e0846a27c6 2032
+libexec/factory_job.py
+  s_fd6b5392b344d8::t_35f216ff59a68b 70,80,83,562-579,582-583,587-596,599-605,613-621,623
+bin/factory
+  s_fd6b5392b344d8::t_1d152aaf48f833 342,391,846-852,879-880,1133,1141-1143,1243-1244,1277,1282,1299,1303,1321-1322,1326,1375-1376,1381-1384,1388-1419
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c56dfb949ca3a1ea0ccdccf8dca0a047dbdfb3af",
+  "prompts": {},
+  "sessions": {
+    "s_94a5d87ed9ccd4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-5e99-702b-9173-cae864bc23d2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    },
+    "s_fd6b5392b344d8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-4dcd-745e-889b-4b13b255c904",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
