@@ -73,6 +73,27 @@ def badge(state: str) -> str:
     return f'<span class="badge st-{esc(state)}">{esc(state)}</span>'
 
 
+def hidden(nonce: str, **fields) -> str:
+    """Hidden form fields. Every POST carries the per-process CSRF nonce,
+    so it goes in with the rest of the fields."""
+    fields["nonce"] = nonce
+    return "".join(
+        f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">'
+        for k, v in fields.items()
+    )
+
+
+def button(nonce: str, job: dict, action: str, danger: bool = False,
+           **fields) -> str:
+    """One inline POST form for a job action."""
+    cls = ' class="danger"' if danger else ""
+    return (
+        f"<form class='inline' method='post' action='/action'>"
+        f"{hidden(nonce, job_id=job['id'], action=action, **fields)}"
+        f"<button type='submit'{cls}>{action}</button></form>"
+    )
+
+
 def page(title: str, body: str, refresh: int = 0) -> bytes:
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     return f"""<!doctype html><html><head><meta charset="utf-8">

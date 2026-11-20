@@ -1,10 +1,29 @@
-"""Read-only worker snapshot and bounded log adapters."""
+"""Read-only worker snapshot, run detail and bounded log adapters."""
 from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass, field
+from typing import Any
 
 from coordinator.factory_transport import FactoryError, TransientError
+
+
+@dataclass
+class JobDetail:
+    """What one job page needs from the worker, read once.
+
+    `run_id` is the run the page is about — the worker receipt wins, the
+    coordinator row is the fallback. `drift` says the two disagree, and
+    the page then refuses to offer resume.
+    """
+
+    run_id: str = ""
+    drift: bool = False
+    snapshot: dict = field(default_factory=dict)
+    status: Any = None
+    status_error: str = ""
+    checkpoints: list[str] = field(default_factory=list)
 
 
 def job_snapshot(runner, cache, ttl, job_dir: str, fresh: bool = False) -> dict:
@@ -32,6 +51,48 @@ def job_snapshot(runner, cache, ttl, job_dir: str, fresh: bool = False) -> dict:
         snap = {"_error": f"snapshot unparsable: {e}"}
     cache.put(key, snap)
     return snap
+
+
+def job_detail(runner, cache, ttl, ztool, job: dict,
+                fresh: bool = False) -> JobDetail:
+    """Read the worker side of one job page: the snapshot first, then the
+    run it binds.
+
+    The order is the contract. The snapshot decides the run id, so it is
+    read first; status and checkpoints follow, and only for a run that
+    exists. A status failure must not swallow the checkpoints — the
+    resume form needs them.
+    """
+    detail = JobDetail()
+    if job.get("job_dir"):
+        detail.snapshot = job_snapshot(
+            runner, cache, ttl, job["job_dir"], fresh=fresh)
+    snap = detail.snapshot
+    receipt = {} if "_error" in snap else (snap.get("receipt") or {})
+    rec_run = receipt.get("runId") or ""
+    db_run = job.get("run_id") or ""
+    detail.drift = bool(rec_run and db_run and rec_run != db_run)
+    detail.run_id = rec_run or db_run
+    if not detail.run_id:
+        return detail
+    try:
+        detail.status = json.loads(ztool("status", detail.run_id))
+    except (FactoryError, TransientError, json.JSONDecodeError) as e:
+        detail.status_error = str(e)
+    try:
+        data = json.loads(ztool("checkpoints", detail.run_id))
+    except (FactoryError, TransientError, json.JSONDecodeError):
+        data = None
+    items = data.get("checkpoints") if isinstance(data, dict) else data
+    if isinstance(items, list):
+        detail.checkpoints = [
+            str(c.get("id") or c.get("checkpointId") or c)
+            if isinstance(c, dict)
+            else str(c)
+            for c in items
+        ]
+    return detail
+
 
 def logs_tail(runner, cfg, log_timeout, run_id: str, lines: int) -> str:
     """Bounded tail of `zeroshot logs`. On zeroshot 16 the verb follows

@@ -1,26 +1,26 @@
-"""Job-detail page rendering and explicitly supplied read adapters."""
+"""Job-detail page rendering from already-read worker data."""
 from __future__ import annotations
 
 import json
 from urllib.parse import quote
 
 from libexec import factory_status as factory_job
-from coordinator.factory_transport import FactoryError, TransientError
 from .dashboard_assets import LOG_JS
-from .dashboard_render import badge, esc, link
+from .dashboard_render import badge, button, esc, hidden, link
 
 
-def job_detail(j, job_id, fresh, snapshot, ztool, hidden, button):
+def job_detail(j, job_id, detail, nonce):
+    """Render one job page. `detail` carries the worker reads the page
+    needs — snapshot, resolved run, status, checkpoints — so this
+    function renders and never reads."""
     head = (
         f"<h2>{link(j['issue_url'], f'{j["repo"]}#{j["issue_number"]}')}"
         f" · attempt {j['attempt']} · {badge(j['state'])}</h2>"
     )
 
     snap_html = ""
-    receipt: dict = {}
-    meta: dict = {}
     if j["job_dir"]:
-        snap = snapshot(j["job_dir"], fresh=fresh)
+        snap = detail.snapshot
         if "_error" in snap:
             snap_html = (
                 f'<div class="err">worker snapshot: {esc(snap["_error"])}</div>'
@@ -63,23 +63,26 @@ def job_detail(j, job_id, fresh, snapshot, ztool, hidden, button):
     # for a bound run, the coordinator row is the fallback. If both
     # exist and disagree the operator sees the drift and resume is
     # disabled rather than acting on one run while viewing another.
-    rec_run = receipt.get("runId") or ""
-    db_run = j["run_id"] or ""
-    drift = bool(rec_run and db_run and rec_run != db_run)
-    run_id = rec_run or db_run
-    if drift:
+    if detail.drift:
+        receipt = detail.snapshot.get("receipt") or {}
         snap_html += (
             '<div class="err">run id drift: worker receipt has '
-            f"<b>{esc(rec_run)}</b> but the coordinator row has "
-            f"<b>{esc(db_run)}</b> — verify before acting; "
-            "resume is disabled.</div>"
+            f"<b>{esc(receipt.get('runId') or '')}</b> but the coordinator "
+            f"row has <b>{esc(j['run_id'] or '')}</b> — verify before "
+            "acting; resume is disabled.</div>"
         )
 
     # run detail
     run_html = ""
+    run_id = detail.run_id
     if run_id:
-        try:
-            st = json.loads(ztool("status", run_id))
+        if detail.status_error:
+            run_html += (
+                f'<div class="err">zeroshot status: '
+                f"{esc(detail.status_error)}</div>"
+            )
+        else:
+            st = detail.status
             phase = factory_job.extract_phase(st)
             term = factory_job.terminal_result(st)
             urls = factory_job.collect_urls(st)
@@ -102,23 +105,9 @@ def job_detail(j, job_id, fresh, snapshot, ztool, hidden, button):
             for u in urls:
                 run_html += f"<dt>url</dt><dd>{link(u)}</dd>"
             run_html += "</dl>"
-        except (FactoryError, TransientError, json.JSONDecodeError) as e:
-            run_html += f'<div class="err">zeroshot status: {esc(e)}</div>'
 
         # checkpoints for the resume form
-        cps: list[str] = []
-        try:
-            data = json.loads(ztool("checkpoints", run_id))
-            items = data.get("checkpoints") if isinstance(data, dict) else data
-            if isinstance(items, list):
-                cps = [
-                    str(c.get("id") or c.get("checkpointId") or c)
-                    if isinstance(c, dict)
-                    else str(c)
-                    for c in items
-                ]
-        except (FactoryError, TransientError, json.JSONDecodeError):
-            cps = []
+        cps = detail.checkpoints
 
         log_url = f"/job/{job_id}/log?run={quote(run_id)}"
         run_html += (
@@ -139,7 +128,7 @@ def job_detail(j, job_id, fresh, snapshot, ztool, hidden, button):
         # action forms — resume is disabled on drift so the operator
         # can never act on a run other than the one being shown.
         run_html += "<h2>actions</h2>"
-        if drift:
+        if detail.drift:
             run_html += (
                 '<p class="mut small">resume disabled — '
                 "run id drift (see above)</p>"
@@ -155,17 +144,17 @@ def job_detail(j, job_id, fresh, snapshot, ztool, hidden, button):
                 )
             run_html += (
                 f"<form class='inline' method='post' action='/action'>"
-                f"{hidden(job_id=j['id'], action='resume')}"
+                f"{hidden(nonce, job_id=j['id'], action='resume')}"
                 f"{cp_field}"
                 f"<button type='submit'>Resume from checkpoint</button>"
                 f"</form>"
             )
-        run_html += button(j, "stop", danger=True)
+        run_html += button(nonce, j, "stop", danger=True)
 
     # job-level actions by state
     jb = ""
     if j["job_dir"]:
-        jb += button(j, "observe")
+        jb += button(nonce, j, "observe")
         jb += (
             '<p class="mut small">observe reconciles the receipt — '
             "it can replay a frozen submission; it is an explicit "

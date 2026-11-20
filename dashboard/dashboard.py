@@ -75,7 +75,7 @@ if not __package__:
 
 from dashboard.dashboard_actions import (ACTION_LIMIT, Action, ActionQueue, ConfirmationStore,
                                          build_action, peek_run_id, resolved_run_id)  # noqa: E402
-from dashboard import dashboard_queries, dashboard_worker_reads  # noqa: E402
+from dashboard import dashboard_worker_reads  # noqa: E402
 from dashboard.dashboard_assets import LOG_JS  # noqa: E402
 from dashboard.dashboard_views import overview  # noqa: E402
 from dashboard.dashboard_job_view import job_detail  # noqa: E402
@@ -163,16 +163,36 @@ class Dash:
 
     # -- coordinator.db, read-only: WAL lets us read beside the live service.
     def db(self) -> sqlite3.Connection:
-        return dashboard_queries.db(self.cfg.db_path)
+        conn = sqlite3.connect(f"file:{self.cfg.db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
 
     def jobs(self) -> list[dict]:
-        return dashboard_queries.jobs(self.db)
+        try:
+            with self.db() as c:
+                return [
+                    dict(r)
+                    for r in c.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+                ]
+        except sqlite3.Error:
+            return []
 
     def outbox_pending(self) -> int:
-        return dashboard_queries.outbox_pending(self.db)
+        try:
+            with self.db() as c:
+                return c.execute(
+                    "SELECT COUNT(*) n FROM outbox WHERE posted_at IS NULL"
+                ).fetchone()["n"]
+        except sqlite3.Error:
+            return 0
 
     def job(self, job_id: int) -> dict | None:
-        return dashboard_queries.job(self.db, job_id)
+        try:
+            with self.db() as c:
+                r = c.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                return dict(r) if r else None
+        except sqlite3.Error:
+            return None
 
     # -- worker snapshot: READ-ONLY `cat` of the job's receipt + meta.
     # `factory observe` is deliberately NOT called on GETs — it reconciles
@@ -181,6 +201,15 @@ class Dash:
     def job_snapshot(self, job_dir: str, fresh: bool = False) -> dict:
         return dashboard_worker_reads.job_snapshot(
             self.runner, self.cache, OBSERVE_TTL, job_dir, fresh)
+
+    # -- one job page's worth of worker reads: the snapshot first, then
+    # the run it binds (status, then checkpoints). The page renders what
+    # comes back; it never reads on its own.
+    def job_detail_reads(
+        self, j: dict, fresh: bool = False
+    ) -> dashboard_worker_reads.JobDetail:
+        return dashboard_worker_reads.job_detail(
+            self.runner, self.cache, OBSERVE_TTL, self.ztool, j, fresh)
 
     def observe(self, job_dir: str) -> str:
         return self.runner.factory(self.cfg.driver_dir, "observe", job_dir, timeout=60)
@@ -337,8 +366,8 @@ class Handler(BaseHTTPRequestHandler):
         if not j:
             self._html("job", "<p>no such job</p>", status=404)
             return
-        body = job_detail(j, job_id, fresh, d.job_snapshot, d.ztool,
-                          self._hidden, self._btn)
+        detail = d.job_detail_reads(j, fresh=fresh)
+        body = job_detail(j, job_id, detail, d.nonce)
         self._html(f"job {j['submission_key']}", body)
 
     def _logtail(self, job_id: int, shown_run: str) -> None:
@@ -425,21 +454,6 @@ class Handler(BaseHTTPRequestHandler):
         self._html("enqueue", body)
 
     # -------------------------------------------------------------- POST --
-    def _hidden(self, **fields) -> str:
-        fields["nonce"] = self.d.nonce
-        return "".join(
-            f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">'
-            for k, v in fields.items()
-        )
-
-    def _btn(self, j, action: str, danger: bool = False, **fields) -> str:
-        cls = ' class="danger"' if danger else ""
-        return (
-            f"<form class='inline' method='post' action='/action'>"
-            f"{self._hidden(job_id=j['id'], action=action, **fields)}"
-            f"<button type='submit'{cls}>{action}</button></form>"
-        )
-
     def do_POST(self) -> None:
         u = urlparse(self.path)
         if u.path != "/action":

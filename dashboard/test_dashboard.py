@@ -7,7 +7,7 @@ import subprocess
 class DashboardReadViewsTest(DashboardHarness):
     def test_dashboard_modules_import_from_repo_root(self):
         modules = ("dashboard_actions", "dashboard_assets", "dashboard_job_view",
-                   "dashboard_queries", "dashboard_render", "dashboard_views",
+                   "dashboard_render", "dashboard_views",
                    "dashboard_worker_reads", "dashboard")
         code = ("import sys; before = list(sys.path); "
                 + "; ".join(f"import dashboard.{name}" for name in modules)
@@ -68,6 +68,56 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertIn("Resume from checkpoint", body)
         code, body = self.srv.get("/job/2")
         self.assertIn("pull/13", body)              # pr link from db row
+
+    def test_job_detail_reads_worker_calls_in_order(self):
+        """The page reads the snapshot first — it decides the run id —
+        then the run's status, then its checkpoints."""
+        before = self.ssh_log()
+        code, _ = self.srv.get("/job/1?refresh=1")   # fresh: read the snapshot
+        self.assertEqual(code, 200)
+        lines = self.ssh_log()[len(before):].splitlines()
+        snap = next(i for i, l in enumerate(lines) if "receipt.json" in l)
+        status = next(i for i, l in enumerate(lines)
+                      if "zeroshot status run-42" in l)
+        cps = next(i for i, l in enumerate(lines)
+                   if "zeroshot checkpoints run-42" in l)
+        self.assertLess(snap, status)
+        self.assertLess(status, cps)
+
+    def test_job_detail_reads_nothing_without_a_run(self):
+        """No run id means no run to read: neither status nor checkpoints
+        are asked for. Job 6 has a job dir but no bound run."""
+        for job_id in (3, 6):
+            before = self.ssh_log()
+            code, body = self.srv.get(f"/job/{job_id}")
+            self.assertEqual(code, 200)
+            new = self.ssh_log()[len(before):]
+            self.assertNotIn("zeroshot status", new)
+            self.assertNotIn("zeroshot checkpoints", new)
+            self.assertNotIn("run <span", body)
+
+    def test_job_detail_reads_checkpoints_after_status_error(self):
+        """A status failure must not swallow the checkpoints — the resume
+        form needs them, and the page says the status read failed."""
+        calls = []
+
+        def ztool(*args, **kwargs):
+            calls.append(args[0])
+            if args[0] == "status":
+                raise dashboard.FactoryError("boom")
+            return '{"checkpoints":[{"id":"cp-1"}]}'
+
+        dash = self.srv.dash
+        saved = dash.ztool
+        dash.ztool = ztool
+        try:
+            code, body = self.srv.get("/job/1")
+        finally:
+            dash.ztool = saved
+        self.assertEqual(code, 200)
+        self.assertEqual(calls, ["status", "checkpoints"])
+        self.assertIn("zeroshot status: boom", body)
+        self.assertIn("cp-1", body)
 
     def test_gets_are_read_only(self):
         """A page view must never mutate — the regression guard for
