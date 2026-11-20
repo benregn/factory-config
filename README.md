@@ -229,8 +229,9 @@ scp bootstrap-vm.sh <vm>:
 ssh <vm> 'chmod +x bootstrap-vm.sh && ./bootstrap-vm.sh'
 ```
 
-(`gh api` on the VM itself works too, if `gh` is installed and authenticated
-there — it isn't required, since this path needs no repo credential on the VM.)
+See [worker setup](docs/operations.md#bootstrap-a-worker) for prerequisites,
+`--install-nix`, and signed Nix cache setup. The normal invocation writes user
+configuration; it is not a dry run. `gh` is optional on the VM.
 
 Day-2 operation on the VM — SSH observation, services, disk, sweep, and the
 acceptance checks — lives in `docs/operations.md`.

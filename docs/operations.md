@@ -8,6 +8,40 @@ Prereqs: `bootstrap-vm.sh` has run once (Nix, devenv, roots, linger,
 integrations), credentials chosen per `docs/credentials.md` §5/§6, and the
 project is cloned at the factory revision its lock pins.
 
+## Bootstrap a worker
+
+Run `bootstrap-vm.sh` as the worker account, not with `sudo`. It writes
+user configuration and installs devenv 2.4.0 if missing. It needs `curl`,
+`jq`, and `git` (`sudo apt-get install curl jq git` on Ubuntu/Debian).
+Pass `--install-nix` if Nix is absent; an existing Nix 2.35 or newer is
+reused. If the Nix daemon reports that the worker is untrusted, have an
+administrator add these signed caches to `/etc/nix/nix.conf` (merge with
+any existing settings), then run `sudo systemctl restart nix-daemon`:
+
+```ini
+extra-substituters = https://devenv.cachix.org https://cachix.cachix.org
+extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM=
+```
+
+Do not add the worker to `trusted-users` just to use a cache: Nix trust is
+root-equivalent. On an existing worker, audit and remove grants left by earlier
+bootstraps if the worker does not need them. The script does not change existing
+trust policy or restart the daemon.
+
+For an optional driver clone, pass `--driver-repo OWNER/REPO` after attaching
+that repo's exe.dev integration or provisioning an App token. An explicit
+`GH_HOST=` in `~/.config/factory/config` selects App mode even when reflection
+finds a proxy. Bootstrap verifies an existing `_driver` checkout's origin but
+never updates it; check the project's factory lock pin separately. Run `devenv
+--profile factory shell factory doctor` in the driver before staging a job.
+
+If Nix's SSH client fails on distro `GSSAPI*` options, add
+`IgnoreUnknown GSSAPI*` before any `Host` or `Include` lines in the worker's
+`~/.ssh/config`. Do not edit system SSH configuration for this workaround.
+If linger could not be verified, ask an administrator to run
+`sudo loginctl enable-linger <worker-user>` and confirm detached jobs survive
+logout before relying on them.
+
 ## Where things live
 
 | Path | Contents |

@@ -109,23 +109,24 @@ On exe.dev, `GH_HOST=github.int.exe.xyz` gives `gh` ambient credentials through
 the internal GitHub host — no App token file is needed on the VM.
 `bootstrap-vm.sh` detects this automatically: it queries
 `https://reflection.int.exe.xyz/integrations`, and when a `type: "github"`
-integration is attached it persists `GH_HOST=<host>` (parsed from the
-integration's clone URL, falling back to `github.int.exe.xyz`) into
-`~/.config/factory/config`, which `factory` and the credential helper already
-consume, and exports it in `~/.profile` so bare `gh`/`git` invocations in new
-SSH sessions get it too. `factory doctor` also hints at the integration when
-it finds one and no token file exists.
+integration is attached it takes the hostname from that integration's
+advertised clone URL and persists `GH_HOST=<host>` in
+`~/.config/factory/config` unless you already configured a value. For bare
+`gh` commands, export `GH_HOST` yourself; bootstrap leaves login startup
+files untouched. `factory doctor` also hints at the integration when it
+finds one and no token file exists.
 
 The project's locked `software-factory` input is `git+ssh://git@github.com/…`,
 but the VM has no github.com SSH key — only ambient credentials on the
 internal host. So bootstrap additionally:
 
-- seeds `~/.ssh/known_hosts` (github.com + the internal host) so no fetch can
-  pause on a host-key prompt, and
+- adds GitHub's [published Ed25519 host key](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
+  to `~/.ssh/known_hosts` without trusting keys from a network scan, and
 - sets `url."https://<internal>".insteadOf` for `git@github.com:` and
   `ssh://git@github.com/` in the global gitconfig — Nix's git fetcher honors
   git config, so the locked input fetches via the internal https host with the
-  ambient credential. `gh auth setup-git` is run too when `gh` is available.
+  ambient credential. This rewrite applies to all Git invocations by the
+  dedicated worker account. Bootstrap does not install a global credential helper.
 
 (Per-checkout alternative if a rewrite is unwanted: `devenv.local.yaml` can
 re-point `inputs.software-factory.url` at `git+https://github.int.exe.xyz/…`.)
@@ -161,11 +162,11 @@ exposed as `GH_ENTERPRISE_TOKEN` (env) plus a placeholder persisted via
 `exe-ambient`; real auth always comes from the proxy.
 
 The same auto-detection covers the **model lane**: a `llm` integration makes
-bootstrap persist `FACTORY_PI_PROVIDER=gateway` + `GATEWAY_*` fields for
-zeroshot's gateway provider (`https://llm.int.exe.xyz/v1`, keyless — the
-stored `GATEWAY_API_KEY` is the `exe-ambient` placeholder). Pick the model
-from `curl https://llm.int.exe.xyz/v1/models` via `FACTORY_PI_MODEL` if the
-defaulted first entry is not the one you want.
+bootstrap set `FACTORY_PI_PROVIDER=gateway` and `FACTORY_GATEWAY_*` defaults
+when no provider is configured and a usable model is available. The
+`FACTORY_GATEWAY_API_KEY` value `exe-ambient` is a placeholder for the keyless
+gateway. If discovery fails or the first usable entry isn't the one you want,
+set `FACTORY_PI_MODEL` to a model listed by the gateway's `/v1/models` endpoint.
 
 The proxy is **repo-scoped**: only `/repos/OWNER/REPO/...` endpoints go
 through (`/user`, `/rate_limit`-style global endpoints error with "only
