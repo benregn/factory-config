@@ -1,0 +1,68 @@
+coordinator/__init__.py
+  s_894193a8d36828::t_f8fca52c6d8905 1
+coordinator/test_factory_status_replay.py
+  s_894193a8d36828::t_577c937d4d2e34 21-22,25
+libexec/factory_locks.py
+  s_894193a8d36828::t_ab6c936ed706e4 10-16,67
+coordinator/test_coordinator_outbox.py
+  s_894193a8d36828::t_1292d7b386675e 1-5
+dashboard/dashboard.py
+  s_894193a8d36828::t_52d5b0d68d41a0 353-355,365
+  s_894193a8d36828::t_487754287cf608 68,75-76,80,82-83
+tests/run_all.py
+  s_894193a8d36828::t_84be3d23ada40e 1-28
+libexec/factory_observation.py
+  s_894193a8d36828::t_543448bbae50c8 7-13,27
+coordinator/test_coordinator_review.py
+  s_894193a8d36828::t_2ee7018b3dbab4 1-5
+README.md
+  s_894193a8d36828::t_16e4c449846a1a 14,17,23,40,43,46-48
+  s_894193a8d36828::t_0b11bd1cb5b947 49
+coordinator/test_factory_rework_env.py
+  s_894193a8d36828::t_1c26f922163dcd 21-22,25
+coordinator/coordinator.py
+  s_894193a8d36828::t_7615d42f2b6991 29,31,35,37,46
+dashboard/dashboard_test_support.py
+  s_894193a8d36828::t_0d4a33232c205c 34-35
+libexec/factory_job.py
+  s_894193a8d36828::t_79e2d06c53f96f 72-73,77,81-82,86
+dashboard/dashboard_job_view.py
+  s_894193a8d36828::t_aab5aa818699ba 12
+  s_894193a8d36828::t_50c2eac1edb667 7,86-88,96,98
+coordinator/test_config.py
+  s_894193a8d36828::t_73e144597a299b 21-22,25
+dashboard/test_dashboard.py
+  s_894193a8d36828::t_60662ce1ac1279 22-34,53-56
+coordinator/coordinator_test_support.py
+  s_894193a8d36828::t_6cf14c9038b412 21-22,25
+coordinator/test_factory_run_env.py
+  s_894193a8d36828::t_415dc2bb63fad1 21-22,25
+coordinator/test_coordinator.py
+  s_894193a8d36828::t_006525b339b193 1-5
+dashboard/test_dashboard_actions.py
+  s_894193a8d36828::t_04a2212a27122c 72,76
+coordinator/test_coordinator_intake.py
+  s_894193a8d36828::t_fa0f68952edc44 1-5
+dashboard/dashboard_views.py
+  s_894193a8d36828::t_544d5e1f403fc6 9
+dashboard/dashboard_actions.py
+  s_894193a8d36828::t_d1b3c83c6befd7 9-12,24,26,33,35,42,99,109,129
+coordinator/test_support.py
+  s_894193a8d36828::t_088f15b23e4d99 21-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "699544a38d319d8cc6ef251e866cafc6ebde6703",
+  "prompts": {},
+  "sessions": {
+    "s_894193a8d36828": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f828-dfdc-7061-9698-df6df1f72461",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
