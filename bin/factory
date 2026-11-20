@@ -19,6 +19,10 @@ set -euo pipefail
 FACTORY_HOME="${FACTORY_HOME:-@FACTORY_HOME@}"
 FACTORY_STATE_DIR="${FACTORY_STATE_DIR:-$HOME/.local/state/factory}"
 FACTORY_WORK_ROOT="${FACTORY_WORK_ROOT:-$HOME/factory-work}"
+# Child commands must use the same roots after stage/rework changes cwd.
+[[ "$FACTORY_STATE_DIR" = /* ]] || FACTORY_STATE_DIR="$PWD/$FACTORY_STATE_DIR"
+[[ "$FACTORY_WORK_ROOT" = /* ]] || FACTORY_WORK_ROOT="$PWD/$FACTORY_WORK_ROOT"
+export FACTORY_STATE_DIR FACTORY_WORK_ROOT
 FACTORY_SECRETS="$FACTORY_STATE_DIR/secrets"
 TOKEN_FILE="$FACTORY_SECRETS/github-token"
 RUNTIME_TEMPLATE="$FACTORY_HOME/runtime/pi.json.in"
@@ -53,8 +57,24 @@ pass() { printf 'PASS %s\n' "$*"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+origin_base() {
+  local ref
+  if ref="$(git symbolic-ref -q refs/remotes/origin/HEAD)" && [[ "$ref" = refs/remotes/origin/* ]]; then
+    printf '%s\n' "${ref#refs/remotes/origin/}"
+  else
+    printf 'main\n'
+  fi
+}
+
+configure_credential_helper() {
+  local host
+  host="$(cred_host)"
+  git config --local --replace-all credential.helper ''
+  git config --local --replace-all "credential.https://$host.helper" '!factory-git-credential'
+}
+
 load_config() {
-  # KEY=value lines, no expansion, no secrets.
+  # Trusted operator-owned shell configuration, not an untrusted dotenv file.
   if [ -f "$CONFIG_FILE" ]; then
     # shellcheck disable=SC1090
     . "$CONFIG_FILE"
@@ -77,7 +97,10 @@ load_config() {
   # GH_HOST selects the credential mode: set (e.g. exe.dev's internal GitHub)
   # -> gh's ambient auth for that host; unset -> GitHub App installation token.
   # Export it so gh, git helpers and the detached controller inherit the mode.
-  if [ -n "${GH_HOST:-}" ]; then export GH_HOST; fi
+  if [ -n "${GH_HOST:-}" ]; then
+    [[ "$GH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail "GH_HOST must be a hostname"
+    export GH_HOST
+  fi
 }
 
 cred_host() { printf '%s\n' "${GH_HOST:-github.com}"; }
@@ -93,11 +116,8 @@ repo_from_remote() {
   case "$url" in
     "https://$host/"*/*)
       path="${url#"https://$host/"}"; path="${path%.git}"
-      case "$path" in
-        */*/* | */ | /* | "") return 1 ;;
-        */*) printf '%s\n' "$path" ;;
-        *) return 1 ;;
-      esac
+      [[ "$path" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+      printf '%s\n' "$path"
       ;;
     *) return 1 ;;
   esac
@@ -109,8 +129,9 @@ gh_authed() {
   if [ -n "${GH_HOST:-}" ]; then
     gh "$@"
   else
-    [ -r "$TOKEN_FILE" ] || return 1
-    GH_TOKEN="$(cat "$TOKEN_FILE")" gh "$@"
+    local token
+    token="$(cat -- "$TOKEN_FILE" 2>/dev/null)" && [ -n "$token" ] || return 1
+    GH_HOST=github.com GH_TOKEN="$token" gh "$@"
   fi
 }
 
@@ -211,7 +232,7 @@ factory_token() {
     tok="$(gh auth token --hostname "$GH_HOST" 2>/dev/null || true)"
     printf '%s\n' "${tok:-exe-ambient}"
   else
-    [ -r "$TOKEN_FILE" ] && cat "$TOKEN_FILE"
+    [ -s "$TOKEN_FILE" ] && [ -r "$TOKEN_FILE" ]
   fi
 }
 
@@ -223,7 +244,7 @@ factory_token() {
 #   FACTORY_PYTHON overrides the interpreter (tests); @FACTORY_PYTHON@ is
 # substituted to the pinned interpreter at package time.
 FACTORY_PYTHON="${FACTORY_PYTHON:-@FACTORY_PYTHON@}"
-[ -x "$FACTORY_PYTHON" ] || FACTORY_PYTHON=python3
+have "$FACTORY_PYTHON" || FACTORY_PYTHON=python3
 FACTORY_JOB="${FACTORY_JOB_IMPL:-$FACTORY_HOME/libexec/factory_job.py}"
 if [ ! -f "$FACTORY_JOB" ]; then
   FACTORY_JOB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libexec/factory_job.py"
@@ -242,8 +263,9 @@ extract_run_id() { fjob extract-run-id "$1"; }
 # while it mutates the tree, and the submit mutex while it touches shared
 # connection config. All release here on any exit — a killed verb leaves a
 # stale lock the next acquire breaks by holder pid.
-RUN_LOCK_JOB=""; WS_LOCK_WS=""; SUBMIT_LOCKED=0
+RUN_LOCK_JOB=""; WS_LOCK_WS=""; SUBMIT_LOCKED=0; FEEDBACK_TMP=""
 cleanup_locks() {
+  [ -z "$FEEDBACK_TMP" ] || rm -rf -- "$FEEDBACK_TMP" || true
   [ -n "$RUN_LOCK_JOB" ] && fjob job-lock "$RUN_LOCK_JOB" release --pid="$$" || true
   [ -n "$WS_LOCK_WS" ] && fjob ws-lock "$WS_LOCK_WS" release --pid="$$" || true
   [ "$SUBMIT_LOCKED" = "1" ] && fjob submit-lock release --pid="$$" || true
@@ -266,7 +288,7 @@ doctor() {
   done
 
   local problems=0
-  local req_version
+  local req_version zs_bin zs_real zs_sibling
 
   for t in git gh jq zeroshot pi factory-git-credential; do
     if have "$t"; then
@@ -317,9 +339,11 @@ doctor() {
     fi
   done
 
-  jq -e . "$RUNTIME_TEMPLATE" >/dev/null 2>&1 \
-    && pass "runtime template is valid JSON" \
-    || { printf 'FAIL runtime template is not valid JSON\n' >&2; problems=$((problems + 1)); }
+  if jq -e 'type == "object"' "$RUNTIME_TEMPLATE" >/dev/null 2>&1; then
+    pass "runtime template is a JSON object"
+  else
+    printf 'FAIL runtime template is not a JSON object\n' >&2; problems=$((problems + 1))
+  fi
 
   if [ -f "$FACTORY_JOB" ] \
     && "$FACTORY_PYTHON" "$FACTORY_JOB" --version >/dev/null 2>&1; then
@@ -329,7 +353,11 @@ doctor() {
     problems=$((problems + 1))
   fi
 
-  [ "$tools_only" -eq 1 ] && { [ "$problems" -eq 0 ] && pass "tool checks only: OK"; return "$problems"; }
+  if [ "$tools_only" -eq 1 ]; then
+    [ "$problems" -eq 0 ] || return 1
+    pass "tool checks only: OK"
+    return 0
+  fi
 
   # Checkout checks (required when a job checkout is the cwd).
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -338,19 +366,20 @@ doctor() {
     if remote_repo="$(repo_from_remote)"; then
       pass "repository $remote_repo (https origin via $(cred_host))"
     else
-      printf 'FAIL origin is not a credential-free https://%s remote (got: %s)\n' \
-        "$(cred_host)" "$(git remote get-url origin 2>/dev/null || echo none)" >&2
+      printf 'FAIL origin is not a credential-free https://%s/OWNER/REPO remote\n' \
+        "$(cred_host)" >&2
       problems=$((problems + 1))
     fi
     if [ -n "${ALLOWED_REPO:-}" ]; then
-      [ "${remote_repo:-}" = "$ALLOWED_REPO" ] \
-        && pass "allowlist: $remote_repo is allowed" \
-        || { printf 'FAIL %s is not the allowlisted repo %s\n' "${remote_repo:-?}" "$ALLOWED_REPO" >&2; problems=$((problems + 1)); }
+      if [ "${remote_repo:-}" = "$ALLOWED_REPO" ]; then
+        pass "allowlist: $remote_repo is allowed"
+      else
+        printf 'FAIL %s is not the allowlisted repo %s\n' "${remote_repo:-?}" "$ALLOWED_REPO" >&2; problems=$((problems + 1))
+      fi
     else
       warn "FACTORY_ALLOWED_REPO unset; issue URLs will not be matched to a repository"
     fi
-    base="$(git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
-    base="${base:-main}"
+    base="$(origin_base)"
     if [ "$branch" = "$base" ]; then
       printf 'FAIL on base branch %s; run from a feature branch\n' "$base" >&2; problems=$((problems + 1))
     elif [ "$branch" = "HEAD" ]; then
@@ -358,9 +387,13 @@ doctor() {
     else
       pass "feature branch $branch (base $base)"
     fi
-    if [ -n "$(git status --porcelain)" ]; then
+    local changes
+    if ! changes="$(git status --porcelain)"; then
+      printf 'FAIL could not check whether the checkout is clean\n' >&2
+      problems=$((problems + 1))
+    elif [ -n "$changes" ]; then
       printf 'FAIL tracked/untracked changes present; checkout must be clean for delivery\n' >&2
-      git status --porcelain | head -20 | sed 's/^/     /' >&2
+      sed -n '1,20s/^/     /p' <<<"$changes" >&2
       problems=$((problems + 1))
     else
       pass "checkout clean"
@@ -406,11 +439,7 @@ doctor() {
         "$GH_HOST" "$GH_HOST" "$probe" >&2
       problems=$((problems + 1))
     fi
-    if [ -n "${ALLOWED_REPO:-}" ] && [ "$probe" != "repos/$ALLOWED_REPO" ]; then
-      gh_authed api "repos/$ALLOWED_REPO" >/dev/null 2>&1 \
-        && pass "gh reads $ALLOWED_REPO via $GH_HOST" \
-        || warn "gh API call to $ALLOWED_REPO via $GH_HOST failed"
-    elif [ -z "${ALLOWED_REPO:-}" ]; then
+    if [ -z "${ALLOWED_REPO:-}" ]; then
       warn "cannot verify repo access; set FACTORY_ALLOWED_REPO"
     fi
     note "PR author = the proxy's App identity; /user is not proxied — verify on the first delivered PR"
@@ -470,37 +499,52 @@ doctor() {
   note "worker lane: pi/$PI_PROVIDER model=$PI_MODEL effort=$PI_EFFORT"
   pi_lane_ok "$PI_PROVIDER" \
     || warn "FACTORY_PI_PROVIDER '$PI_PROVIDER' is not a pi lane — run refuses it"
-  if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+  local distinct_review=0
+  if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ] || [ "$REVIEW_MODEL" != "$PI_MODEL" ] \
+    || [ "$REVIEW_EFFORT" != "$PI_EFFORT" ] \
+    || { [ "$REVIEW_PROVIDER" = gateway ] && \
+         [ -n "${FACTORY_REVIEW_GATEWAY_BASE_URL:-}${FACTORY_REVIEW_GATEWAY_API_KEY:-}${FACTORY_REVIEW_GATEWAY_API:-}" ]; }; then
+    distinct_review=1
+  fi
+  if [ "$distinct_review" -eq 1 ]; then
     note "review lane (acceptance, code): pi/$REVIEW_PROVIDER model=$REVIEW_MODEL effort=$REVIEW_EFFORT"
     pi_lane_ok "$REVIEW_PROVIDER" \
       || warn "FACTORY_REVIEW_PROVIDER '$REVIEW_PROVIDER' is not a pi lane — run refuses it"
   fi
   if [ "$PI_PROVIDER" = "gateway" ]; then
     local gw_base="${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}"
-    [ -n "$gw_base" ] \
-      && pass "gateway endpoint configured: $gw_base" \
-      || warn "provider 'gateway': no GATEWAY_BASE_URL — factory run auto-detects the exe.dev llm integration or fails"
+    if [ -n "$gw_base" ]; then
+      pass "worker gateway endpoint configured"
+    else
+      warn "provider 'gateway': no GATEWAY_BASE_URL — factory run auto-detects the exe.dev llm integration or fails"
+    fi
   elif have zeroshot; then
     local ck
     ck="$(provider_conn_key "$PI_PROVIDER")"
-    zeroshot connection list 2>/dev/null \
-      | jq -e --arg k "$ck" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
-      && pass "zeroshot connection '$ck' registered" \
-      || warn "no '$ck' connection registered; run syncs it from env (e.g. $(provider_conn_fields "$PI_PROVIDER" | cut -d' ' -f1)) or the worker may lack credentials"
+    if zeroshot connection list 2>/dev/null \
+      | jq -e --arg k "$ck" '.connections[]? | select(.key == $k)' >/dev/null 2>&1; then
+      pass "zeroshot connection '$ck' registered"
+    else
+      warn "no '$ck' connection registered; run syncs it from env (e.g. $(provider_conn_fields "$PI_PROVIDER" | cut -d' ' -f1)) or the worker may lack credentials"
+    fi
   fi
-  if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+  if [ "$distinct_review" -eq 1 ]; then
     if [ "$REVIEW_PROVIDER" = "gateway" ]; then
       local rgw_base="${FACTORY_REVIEW_GATEWAY_BASE_URL:-${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-}}}"
-      [ -n "$rgw_base" ] \
-        && pass "review gateway endpoint configured: $rgw_base" \
-        || warn "review lane 'gateway': no base URL — set FACTORY_REVIEW_GATEWAY_BASE_URL or rely on the exe.dev llm integration"
+      if [ -n "$rgw_base" ]; then
+        pass "review gateway endpoint configured"
+      else
+        warn "review lane 'gateway': no base URL — set FACTORY_REVIEW_GATEWAY_BASE_URL or rely on the exe.dev llm integration"
+      fi
     elif have zeroshot; then
       local rck
       rck="$(provider_conn_key "$REVIEW_PROVIDER")"
-      zeroshot connection list 2>/dev/null \
-        | jq -e --arg k "$rck" '.connections[]? | select(.key == $k)' >/dev/null 2>&1 \
-        && pass "zeroshot connection '$rck' registered (review lane)" \
-        || warn "no '$rck' connection registered; run syncs the review lane from env or the reviewers may lack credentials"
+      if zeroshot connection list 2>/dev/null \
+        | jq -e --arg k "$rck" '.connections[]? | select(.key == $k)' >/dev/null 2>&1; then
+        pass "zeroshot connection '$rck' registered (review lane)"
+      else
+        warn "no '$rck' connection registered; run syncs the review lane from env or the reviewers may lack credentials"
+      fi
     fi
   fi
 
@@ -519,7 +563,7 @@ doctor() {
       printf 'FAIL headless pi request failed; check model auth/endpoint for %s/%s\n' "$PI_PROVIDER" "$PI_MODEL" >&2
       problems=$((problems + 1))
     fi
-    if [ "$REVIEW_PROVIDER" != "$PI_PROVIDER" ]; then
+    if [ "$distinct_review" -eq 1 ]; then
       if [ "$REVIEW_PROVIDER" = "gateway" ]; then
         local rgw_base="${FACTORY_REVIEW_GATEWAY_BASE_URL:-${FACTORY_GATEWAY_BASE_URL:-${GATEWAY_BASE_URL:-https://llm.int.exe.xyz/v1}}}"
         if curl -fsS --max-time 15 "$rgw_base/models" >/dev/null 2>&1; then
@@ -540,28 +584,19 @@ doctor() {
   if [ "$problems" -eq 0 ]; then pass "doctor: all checks passed"; else
     printf 'FAIL doctor: %d problem(s)\n' "$problems" >&2
   fi
-  return "$problems"
+  [ "$problems" -eq 0 ]
 }
 
 issue_parts() {
   # -> "OWNER REPO NUMBER" on stdout for a github.com issue URL;
   # prints the specific reason on stderr and returns 1 otherwise.
-  local issue_url="$1" rest owner repo number
-  case "$issue_url" in
-    https://github.com/*/issues/*)
-      rest="${issue_url#https://github.com/}"
-      owner="$(printf '%s' "$rest" | cut -d/ -f1)"
-      repo="$(printf '%s' "$rest" | cut -d/ -f2)"
-      number="$(printf '%s' "$rest" | cut -d/ -f4 | cut -d? -f1)"
-      ;;
-    *)
-      printf 'only https://github.com/OWNER/REPO/issues/N URLs are supported\n' >&2
-      return 1 ;;
-  esac
-  [[ "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || { printf 'bad owner in %s\n' "$issue_url" >&2; return 1; }
-  [[ "$repo" =~ ^[A-Za-z0-9_.-]+$ ]] || { printf 'bad repo in %s\n' "$issue_url" >&2; return 1; }
-  [[ "$number" =~ ^[0-9]+$ ]] || { printf 'bad issue number in %s\n' "$issue_url" >&2; return 1; }
-  printf '%s %s %s\n' "$owner" "$repo" "$number"
+  local url_re='^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)([?#][^[:space:][:cntrl:]]*)?$'
+  if [[ "$1" =~ $url_re ]] && [[ "${BASH_REMATCH[2]}" != . && "${BASH_REMATCH[2]}" != .. ]]; then
+    printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  else
+    printf 'only https://github.com/OWNER/REPO/issues/N URLs are supported\n' >&2
+    return 1
+  fi
 }
 
 # ------------------------------------------------------------------ stage --
@@ -580,11 +615,11 @@ stage() {
       --no-prepare) no_prepare=1; shift ;;
       -h | --help) usage 0 ;;
       -*) fail "stage: unknown flag $1" ;;
-      *) [ -z "$issue_url" ] && issue_url="$1" || fail "stage: extra argument $1"; shift ;;
+      *) [ -z "$issue_url" ] || fail "stage: extra argument $1"; issue_url="$1"; shift ;;
     esac
   done
   [ -n "$issue_url" ] || fail "stage: ISSUE_URL required"
-  [[ "$attempt" =~ ^[0-9]+$ ]] || fail "stage: --attempt N required (integer)"
+  [[ "$attempt" =~ ^(0|[1-9][0-9]*)$ ]] || fail "stage: --attempt N required (integer without leading zeros)"
 
   local owner repo number parts
   parts="$(issue_parts "$issue_url")" || fail "stage: invalid issue URL"
@@ -596,18 +631,24 @@ stage() {
   # Attempt identity matches run's job naming — a taken attempt means this
   # checkout already belongs to a job (or a leftover that needs inspection).
   local job_name="$owner-$repo-issue-$number-a$attempt"
-  [ -d "$FACTORY_STATE_DIR/jobs/$job_name" ] \
-    && fail "stage: job $job_name already exists; pick a new --attempt or inspect the old one"
-
   local host checkout branch
   host="$(cred_host)"
   checkout="$FACTORY_WORK_ROOT/$repo-issue-$number-a$attempt"
   branch="factory/issue-$number-a$attempt"
+  fjob ws-lock "$checkout" acquire --verb=stage --pid="$$"
+  WS_LOCK_WS="$checkout"
+  [ ! -e "$FACTORY_STATE_DIR/jobs/$job_name" ] \
+    || fail "stage: job $job_name already exists; pick a new --attempt or inspect the old one"
+  [ ! -L "$checkout" ] || fail "stage: checkout path must not be a symlink"
+  fjob ws-check "$checkout"
 
   if [ -d "$checkout" ]; then
     # Re-staging is allowed only against this attempt's own staged checkout —
     # same allowlisted remote, same feature branch — never an arbitrary dir.
-    local have_repo have_branch
+    local have_repo have_branch have_top
+    have_top="$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$have_top" ] && [ "$checkout" -ef "$have_top" ] \
+      || fail "stage: $checkout is not a checkout root"
     have_repo="$(cd "$checkout" 2>/dev/null && repo_from_remote || true)"
     have_branch="$(git -C "$checkout" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     if [ "$have_repo" = "$full_repo" ] && [ "$have_branch" = "$branch" ]; then
@@ -618,24 +659,22 @@ stage() {
       fail "stage: $checkout exists but is not this attempt's checkout (repo=${have_repo:-?}, branch=${have_branch:-?}); inspect or remove it"
     fi
   else
-    [ -n "${GH_HOST:-}" ] || [ -r "$TOKEN_FILE" ] \
-      || fail "stage: $TOKEN_FILE missing; mint the App token first (docs/credentials.md)"
+    if [ -z "${GH_HOST:-}" ] && ! { [ -s "$TOKEN_FILE" ] && [ -r "$TOKEN_FILE" ]; }; then
+      fail "stage: $TOKEN_FILE missing, empty or unreadable; mint the App token first (docs/credentials.md)"
+    fi
     mkdir -p "$FACTORY_WORK_ROOT"
     note "cloning $full_repo -> $checkout"
     # Same credential chain the finished checkout keeps: the audited helper
     # reads the token file itself, so no token value ever enters git argv
     # (visible in ps) — unlike an http.extraHeader Bearer value. The helper
     # covers both modes: github.com -> App token file, $GH_HOST -> gh/proxy.
-    local cred_helper
-    cred_helper="$(command -v factory-git-credential 2>/dev/null || true)"
-    cred_helper="${cred_helper:-factory-git-credential}"
+    have factory-git-credential || fail "stage: factory-git-credential missing from PATH"
     git -c credential.helper='' \
-      -c "credential.https://$host.helper=!$cred_helper" \
+      -c "credential.https://$host.helper=!factory-git-credential" \
       clone "https://$host/$full_repo.git" "$checkout" \
       || fail "stage: clone failed — proxy: test 'git ls-remote https://$host/$full_repo.git'; App: token expired or repo not installed? (docs/credentials.md)"
     local base
-    base="$(git -C "$checkout" rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
-    base="${base:-main}"
+    base="$(cd "$checkout" && origin_base)"
     git -C "$checkout" switch -c "$branch" "origin/$base" >/dev/null \
       || fail "stage: could not create $branch at origin/$base"
     note "branch $branch at origin/$base"
@@ -643,9 +682,7 @@ stage() {
 
   # Same credential chain run installs: this host only, this helper only —
   # fetches inside the checkout can never fall back to ambient credentials.
-  git -C "$checkout" config --unset-all credential.helper 2>/dev/null || true
-  git -C "$checkout" config credential.helper ''
-  git -C "$checkout" config "credential.https://$host.helper" '!factory-git-credential'
+  (cd "$checkout" && configure_credential_helper)
 
   note "checking the staged checkout's environment..."
   (cd "$checkout" && devenv --profile factory shell factory doctor) \
@@ -672,8 +709,9 @@ PASS staged
   checkout: $checkout
   branch:   $branch
 next:
-  cd $checkout && devenv --profile factory shell factory run $issue_url --attempt $attempt
 EOF
+  printf '  cd %q && devenv --profile factory shell factory run %q --attempt %q\n' \
+    "$checkout" "$issue_url" "$attempt"
 }
 
 # ------------------------------------------------------------------- run ---
@@ -685,11 +723,25 @@ run() {
       --attempt) attempt="${2:?--attempt needs a number}"; shift 2 ;;
       --attempt=*) attempt="${1#*=}"; shift ;;
       --rework) rework="${2:?--rework needs a job dir}"; shift 2 ;;
-      --rework=*) rework="${1#*=}"; shift ;;
+      --rework=*) rework="${1#*=}"; [ -n "$rework" ] || fail "run --rework: JOB_DIR required"; shift ;;
+      -h | --help) usage 0 ;;
       -*) fail "run: unknown flag $1" ;;
-      *) [ -z "$issue_url" ] && issue_url="$1" || fail "run: extra argument $1"; shift ;;
+      *) [ -z "$issue_url" ] || fail "run: extra argument $1"; issue_url="$1"; shift ;;
     esac
   done
+
+  local checkpoints_json node_conns="${FACTORY_PI_NODE_CONNECTIONS:-}"
+  case "$CHECKPOINTS" in
+    on) checkpoints_json=true ;;
+    off) checkpoints_json=false ;;
+    *) fail "run: FACTORY_CHECKPOINTS must be on|off (got $CHECKPOINTS)" ;;
+  esac
+  [[ "$DEADLINE_MINUTES" =~ ^[1-9][0-9]*$ ]] \
+    || fail "run: FACTORY_DEADLINE_MINUTES must be a positive integer"
+  if [ -z "$node_conns" ]; then node_conns='{}'; fi
+  jq -es 'length == 1 and (.[0] | type == "object" and all(.[];
+    type == "array" and all(.[]; type == "string")))' >/dev/null <<<"$node_conns" \
+    || fail "run: FACTORY_PI_NODE_CONNECTIONS must be a JSON object of connection keys to string arrays"
 
   # 1. Establish job identity and match the allowlisted repository. A normal
   # run takes it from the issue URL; a rework run inherits it from the job's
@@ -699,35 +751,35 @@ run() {
   local issue_url_frozen="" issue_title="" base_sha=""
   local workspace="" branch="" base="main"
   if [ -n "$rework" ]; then
-    job="${rework%/}"
+    [ -z "$issue_url$attempt" ] || fail "run --rework: cannot combine a job dir with ISSUE_URL or --attempt"
+    local jobs_root
+    jobs_root="$(cd -- "$FACTORY_STATE_DIR/jobs" && pwd -P)" \
+      || fail "run --rework: no jobs directory under $FACTORY_STATE_DIR"
+    job="$(CDPATH='' cd -- "$rework" && pwd -P)" || fail "run --rework: cannot open job directory"
+    [ "${job%/*}" = "$jobs_root" ] || fail "run --rework: job dir must live directly under $jobs_root"
     [ -f "$job/receipt.json" ] || fail "run --rework: $job is not a factory job directory"
     [ -f "$job/meta.json" ] || fail "run --rework: $job has no meta.json — not a submitted job"
-    case "$job" in
-      "$FACTORY_STATE_DIR/jobs/"*/*) fail "run --rework: $job is nested under a job dir" ;;
-      "$FACTORY_STATE_DIR/jobs/"*) ;;
-      *) fail "run --rework: job dir must live under $FACTORY_STATE_DIR/jobs" ;;
-    esac
     # The job lock serializes this verb per job — two concurrent reworks
     # (a coordinator retry racing a manual one) must never both pass the
     # receipt gate below. Held until this process exits.
     fjob job-lock "$job" acquire --verb=rework --pid="$$"
     RUN_LOCK_JOB="$job"
-    local meta_line meta_repo meta_num meta_attempt meta_ws meta_branch \
-      meta_base meta_key meta_issue_url meta_round
-    meta_line="$(jq -r '[.repository // "",
-      (.issue.number // 0 | tostring), (.attempt // 0 | tostring),
-      .workspace // "", .featureBranch // "", .baseBranch // "main",
-      .submissionKey // "", .issue.url // "", .issue.title // "",
-      (.rework.round // 0 | tostring)] | @tsv' "$job/meta.json")"
-    local meta_title
-    IFS=$'\t' read -r meta_repo meta_num meta_attempt meta_ws meta_branch \
-      meta_base meta_key meta_issue_url meta_title meta_round <<<"$meta_line"
-    [ -n "$meta_repo" ] && [ -n "$meta_key" ] && [ -n "$meta_ws" ] \
-      || fail "run --rework: meta.json lacks repository/submissionKey/workspace"
-    full_repo="$meta_repo"; owner="${full_repo%%/*}"; repo="${full_repo##*/}"
-    number="$meta_num"; attempt="$meta_attempt"; workspace="$meta_ws"
-    branch="$meta_branch"; base="${meta_base:-main}"; sub_key="$meta_key"
-    issue_url_frozen="$meta_issue_url"; issue_title="$meta_title"
+    # Read each field without TSV escaping or whitespace-field collapsing.
+    local meta="$job/meta.json" meta_round
+    full_repo="$(jq -er '.repository | strings | select(length > 0)' "$meta")" \
+      || fail "run --rework: meta.json lacks repository"
+    workspace="$(jq -er '.workspace | strings | select(startswith("/"))' "$meta")" \
+      || fail "run --rework: meta.json lacks an absolute workspace"
+    sub_key="$(jq -er '.submissionKey | strings | select(length > 0)' "$meta")" \
+      || fail "run --rework: meta.json lacks submissionKey"
+    branch="$(jq -er '.featureBranch | strings | select(length > 0)' "$meta")" \
+      || fail "run --rework: meta.json lacks featureBranch"
+    base="$(jq -r '.baseBranch // "main"' "$meta")"
+    number="$(jq -r '.issue.number' "$meta")"
+    issue_title="$(jq -r '.issue.title // ""' "$meta")"
+    meta_round="$(jq -r '.rework.round // 0' "$meta")"
+    [[ "$meta_round" =~ ^(0|[1-9][0-9]{0,8})$ ]] \
+      || fail "run --rework: invalid round in meta.json"
     round=$((meta_round + 1))
     [ -n "${ALLOWED_REPO:-}" ] || fail "run --rework: FACTORY_ALLOWED_REPO unset"
     [ "$full_repo" = "$ALLOWED_REPO" ] \
@@ -751,7 +803,7 @@ run() {
     fjob lineage-check "$job"
   else
     [ -n "$issue_url" ] || fail "run: ISSUE_URL required"
-    [[ "$attempt" =~ ^[0-9]+$ ]] || fail "run: --attempt N required (integer)"
+    [[ "$attempt" =~ ^(0|[1-9][0-9]*)$ ]] || fail "run: --attempt N required (integer without leading zeros)"
     local parts
     parts="$(issue_parts "$issue_url")" || fail "run: invalid issue URL"
     read -r owner repo number <<<"$parts"
@@ -803,7 +855,7 @@ run() {
   else
     fjob ws-check "$workspace"
   fi
-  remote_repo="$(repo_from_remote)" || fail "run: origin must be a https://$(cred_host) remote, got: $(git config --get remote.origin.url || echo none)"
+  remote_repo="$(repo_from_remote)" || fail "run: origin must be a credential-free https://$(cred_host)/OWNER/REPO remote"
   [ "$remote_repo" = "$full_repo" ] || fail "run: checkout repo $remote_repo != issue repo $full_repo"
 
   local current_branch
@@ -814,11 +866,12 @@ run() {
       || fail "run --rework: checkout is on '$current_branch', expected the job's delivery branch '$branch'"
   else
     branch="$current_branch"
-    base="$(git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
-    base="${base:-main}"
+    base="$(origin_base)"
     [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
   fi
-  [ -n "$(git status --porcelain)" ] && fail "run: checkout not clean; delivery requires a clean tree"
+  local changes
+  changes="$(git status --porcelain)" || fail "run: could not check whether the checkout is clean"
+  [ -z "$changes" ] || fail "run: checkout not clean; delivery requires a clean tree"
 
   # Workspace checkpoints sweep EVERY path in the checkout, ignored or not —
   # including .devenv/profiles/factory/state, where services put sockets and
@@ -834,8 +887,9 @@ run() {
       # The external dir may already hold project storage roots that
       # factory-profile env points at FACTORY_EXTERNAL_STATE; merge live
       # state over it instead of deleting.
-      cp -a "$devstate/." "$relocated/" && rm -rf "$devstate" \
-        || fail "run: could not merge $devstate into $relocated"
+      if ! cp -a "$devstate/." "$relocated/" || ! rm -rf "$devstate"; then
+        fail "run: could not merge $devstate into $relocated"
+      fi
     else
       mv "$devstate" "$relocated" \
         || fail "run: could not relocate $devstate to $relocated"
@@ -850,14 +904,15 @@ run() {
 
   # Anything still unreadable, non-traversable, or non-regular (socket/fifo/
   # device) inside the checkout kills a checkpoint mid-run, after model spend.
-  local bad_paths
-  bad_paths="$(find "$workspace" -xdev \( ! -perm -u+r -o \( -type d ! -perm -u+x \) \) -print 2>/dev/null; \
-              find "$workspace" -xdev ! -type f ! -type d ! -type l -print 2>/dev/null \
-    | sort -u | head -10)"
-  if [ -n "$bad_paths" ]; then
-    printf 'FAIL run: workspace paths will break the workspace checkpoint:\n%s\n' "$bad_paths" >&2
-    note "devenv service state already auto-relocates outside the sweep; remove or relocate these paths and retry"
-    fail "run: fix the paths above and retry"
+  if [ "$CHECKPOINTS" = on ]; then
+    local bad_paths
+    bad_paths="$(find "$workspace" -xdev \( ! -perm -u+r \
+      -o \( -type d ! -perm -u+x \) -o \( ! -type f ! -type d ! -type l \) \) -print \
+      | sed -n '1,10p')" || fail "run: could not inspect the workspace for checkpointing"
+    if [ -n "$bad_paths" ]; then
+      printf 'FAIL run: workspace paths will break the workspace checkpoint:\n%s\n' "$bad_paths" >&2
+      fail "run: remove or relocate the paths above and retry"
+    fi
   fi
 
   # git transport + API identity: per-repo credential helper scoped to the
@@ -865,28 +920,21 @@ run() {
   # Reset the inherited helper chain first — without `credential.helper ''`,
   # global helpers (osxkeychain → the operator's personal PAT) would answer
   # whenever the factory helper cannot.
-  local cred_host_cfg
-  cred_host_cfg="$(cred_host)"
-  if [ -n "$(git config --local --get-all credential.helper 2>/dev/null || true)" ] \
-    || [ "$(git config "credential.https://$cred_host_cfg.helper" || true)" != "!factory-git-credential" ]; then
-    git config --unset-all credential.helper 2>/dev/null || true
-    git config credential.helper ''
-    git config "credential.https://$cred_host_cfg.helper" '!factory-git-credential'
-    note "credential chain reset; $cred_host_cfg -> !factory-git-credential only"
-  fi
+  configure_credential_helper
   if [ -n "${GH_HOST:-}" ]; then
     # Proxy mode: no extractable token is expected; the proxy is repo-scoped,
     # so prove ambient access on the job's own repository.
     gh_authed api "repos/$full_repo" >/dev/null 2>&1 \
       || fail "run: gh API calls fail via $GH_HOST (GH_HOST=$GH_HOST gh api repos/$full_repo to debug)"
   else
-    [ -r "$TOKEN_FILE" ] || fail "run: $TOKEN_FILE missing; store the App token first (docs/credentials.md)"
+    [ -s "$TOKEN_FILE" ] && [ -r "$TOKEN_FILE" ] \
+      || fail "run: $TOKEN_FILE missing, empty or unreadable; store the App token first (docs/credentials.md)"
   fi
 
-  # Upstream must be the remote base for PR delivery.
-  if ! git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1; then
-    git branch --set-upstream-to="origin/$base" >/dev/null 2>&1 \
-      || git branch --set-upstream-to="origin/$base" || fail "run: cannot set upstream to origin/$base"
+  # A pre-existing upstream may point at the feature branch or a fork.
+  if [ "$(git rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null || true)" != "refs/remotes/origin/$base" ]; then
+    git branch --set-upstream-to="origin/$base" >/dev/null \
+      || fail "run: cannot set upstream to origin/$base"
     note "upstream -> origin/$base"
   fi
 
@@ -915,18 +963,28 @@ run() {
       receipt_state "$job" failed "issue fetch failed"
       fail "run: could not fetch issue $full_repo#$number via $(cred_host)"
     fi
+    if ! jq -es --arg n "$number" 'length == 1 and (.[0] |
+        (.number | tostring) == $n and (.title | type == "string") and
+        (.url | type == "string" and length > 0) and (.body | . == null or type == "string"))' \
+        "$job/issue.json" >/dev/null; then
+      receipt_state "$job" failed "invalid issue snapshot"
+      fail "run: invalid issue snapshot for $full_repo#$number"
+    fi
     issue_title="$(jq -r '.title' "$job/issue.json")"
     issue_url_frozen="$(jq -r '.url' "$job/issue.json")"
     base_sha="$(git rev-parse HEAD)"
     created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     input_file="$job/input.json"
 
-    jq -n \
-      --arg task "$(
+    (
+        # Backticks in this prompt are literal Markdown.
+        # shellcheck disable=SC2016
         printf 'Implement GitHub issue %s in this checkout.\n\nRepository: %s\nIssue #%s: %s\nBase revision: %s\nFeature branch: %s\n\n--- Issue body (verbatim, frozen at %s) ---\n%s\n--- End issue body ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success.\n' \
           "$issue_url_frozen" "$full_repo" "$number" "$issue_title" "$base_sha" "$branch" "$created_at" \
           "$(jq -r '.body // ""' "$job/issue.json")"
-      )" --arg issueNumber "$number" '{task: $task, issueNumber: $issueNumber}' >"$input_file"
+    ) | jq -n --rawfile task /dev/stdin --arg issueNumber "$number" \
+      '{task: ($task | rtrimstr("\n")), issueNumber: $issueNumber}' >"$input_file" \
+      || { receipt_state "$job" failed "input write failed"; fail "run: could not write input.json"; }
   else
     # Divergence guard: the remote branch may carry commits this checkout
     # lacks (a human pushed to the PR). Rework must build on them, never
@@ -936,7 +994,8 @@ run() {
     git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null \
       || fail "run --rework: cannot fetch origin/$branch — divergence cannot be verified"
     local behind
-    behind="$(git rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
+    behind="$(git rev-list --count "HEAD..refs/remotes/origin/$branch" --)" \
+      || fail "run --rework: could not compare HEAD to origin/$branch"
     [ "$behind" = "0" ] \
       || fail "run --rework: origin/$branch has $behind commit(s) this checkout lacks — merge them before rework"
 
@@ -960,8 +1019,12 @@ run() {
     # the same authorization rule the coordinator applies. Validate before
     # anything mutates: a malformed batch must not half-start a round.
     local fb_batch="${FACTORY_REWORK_FEEDBACK:-}"
-    if [ -n "$fb_batch" ] && ! jq -e . >/dev/null 2>&1 <<<"$fb_batch"; then
-      fail "run --rework: FACTORY_REWORK_FEEDBACK is not valid JSON"
+    if [ -n "$fb_batch" ] && ! jq -es 'length == 1 and (.[0] |
+        type == "object" and all(to_entries[];
+          (.key == "reviews" or .key == "pull" or .key == "issue") and
+          (.value | type == "array" and all(.[]; type == "number" and . > 0 and floor == .))))' \
+        >/dev/null 2>&1 <<<"$fb_batch"; then
+      fail "run --rework: FACTORY_REWORK_FEEDBACK is not valid JSON feedback batch (expected an object of ID arrays)"
     fi
 
     # Freeze the review verbatim — the task must never depend on mutable
@@ -971,31 +1034,23 @@ run() {
     # previous round's receipt (and the delivered run id it names)
     # authoritative, so `done` still sees the open-PR evidence it guards.
     note "freezing review feedback on PR #$pr_num..."
-    local fb_reviews fb_inline fb_convo
-    if ! fb_reviews="$(gh_authed api "repos/$full_repo/pulls/$pr_num/reviews?per_page=100")" \
-      || ! fb_inline="$(gh_authed api "repos/$full_repo/pulls/$pr_num/comments?per_page=100")" \
-      || ! fb_convo="$(gh_authed api "repos/$full_repo/issues/$pr_num/comments?per_page=100")"; then
+    # Read pages from disk: a review stream can exceed the argv size limit.
+    FEEDBACK_TMP="$(mktemp -d "$job/.feedback.XXXXXX")"
+    if ! gh_authed api "repos/$full_repo/pulls/$pr_num/reviews?per_page=100" --paginate >"$FEEDBACK_TMP/reviews" \
+      || ! gh_authed api "repos/$full_repo/pulls/$pr_num/comments?per_page=100" --paginate >"$FEEDBACK_TMP/inline" \
+      || ! gh_authed api "repos/$full_repo/issues/$pr_num/comments?per_page=100" --paginate >"$FEEDBACK_TMP/convo"; then
       fail "run --rework: could not fetch PR #$pr_num feedback"
     fi
-
-    # The runs ledger is the job's round history — `done` archives every
-    # round's logs from it. Snapshot the current receipt+meta before the
-    # receipt is re-initialized, then re-key the submission (<key>-rN: the
-    # executor dedups by key, so each round needs a fresh one).
-    jq -cn --slurpfile r "$job/receipt.json" --slurpfile m "$job/meta.json" \
-      '{supersededAt:(now|strftime("%Y-%m-%dT%H:%M:%SZ")), receipt:$r[0], meta:$m[0]}' \
-      >>"$job/runs.jsonl" \
-      || fail "run --rework: could not append to the runs ledger"
-    [ -f "$job/zeroshot.argv0" ] && cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))" || true
-    sub_key="$sub_key-r$round"
-    fjob receipt-init "$job" "$sub_key"
     created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     jq -n --arg fetched "$created_at" --argjson pr "$pr_num" --arg url "$pr_url" \
-      --argjson reviews "$fb_reviews" --argjson inline "$fb_inline" \
-      --argjson convo "$fb_convo" \
-      '{fetchedAt:$fetched, pr:{number:$pr,url:$url}, reviews:$reviews,
-        reviewComments:$inline, issueComments:$convo}' \
-      >"$job/feedback-r$round.json"
+      --slurpfile reviews "$FEEDBACK_TMP/reviews" --slurpfile inline "$FEEDBACK_TMP/inline" \
+      --slurpfile convo "$FEEDBACK_TMP/convo" '
+      def items:
+        if length > 0 and all(.[]; type == "array" and all(.[]; type == "object"))
+        then add else error("expected arrays of feedback objects") end;
+      {fetchedAt:$fetched, pr:{number:$pr,url:$url}, reviews:($reviews|items),
+        reviewComments:($inline|items), issueComments:($convo|items)}' \
+      >"$FEEDBACK_TMP/feedback.json" || fail "run --rework: invalid PR #$pr_num feedback response"
     input_file="$job/input-r$round.json"
 
     local fb_digest issue_body
@@ -1019,7 +1074,7 @@ run() {
         if $batch == null then null else ($batch[$key] // []) end;
       def pick($ids):
         if $ids == null then select(authz)
-        else select(.id as $i | $ids | index($i) != null) end;
+        else select(authz and (.id as $i | $ids | index($i) != null)) end;
       ([ .reviews[] | pick(scope("reviews")) | {t:(.submitted_at // .created_at // ""),
            s:fmt(.user.login; .submitted_at // .created_at;
                  "review: \(.state)"; .id; .body // "")} ]
@@ -1029,31 +1084,21 @@ run() {
                  .id; .body // "")} ]
        + [ .issueComments[] | pick(scope("issue")) | {t:(.created_at // ""),
            s:fmt(.user.login; .created_at; "comment"; .id; .body // "")} ])
-      | sort_by(.t) | map(.s) | join("\n\n")' "$job/feedback-r$round.json")"
-    [ -n "$fb_digest" ] || fb_digest="(no feedback items in this round's authorized batch — the frozen fetch holds the full record; inspect the PR directly if unsure what to address)"
+      | sort_by(.t) | map(.s) | join("\n\n")' "$FEEDBACK_TMP/feedback.json")"
+    [ -n "$fb_digest" ] || fb_digest="(no feedback items in this round's authorized batch)"
 
-    jq -n \
-      --arg task "$(
+    (
+        # Backticks in this prompt are literal Markdown.
+        # shellcheck disable=SC2016
         printf 'Address the human review feedback on the delivered pull request in this checkout.\n\nRepository: %s\nIssue #%s: %s\nPull request: #%s — %s (open; delivery updates the same PR)\nFeature branch: %s\nReview round: %s\n\n--- Review feedback (verbatim, frozen at %s) ---\n%s\n--- End review feedback ---\n\n--- Original issue (verbatim, context) ---\nIssue #%s: %s\n%s\n--- End original issue ---\n\nConstraints: leave all changes uncommitted in the working tree. Do not commit, branch, tag, push, or open a pull request; the graph owns delivery. Do NOT reply to, resolve, or close any pull-request conversation — trusted delivery posts responses and resolves threads. Use the project'"'"'s factory:check task (the factory_check tool, or `devenv --profile factory tasks run factory:check`) to verify before finishing, and report exactly what ran and its result. If a required service is unavailable, report it as a blocker rather than claiming success. When the graph asks for per-conversation dispositions, name each feedback item id you addressed and whether it is addressed or declined.\n' \
           "$full_repo" "$number" "$issue_title" "$pr_num" "$pr_url" "$branch" \
           "$round" "$created_at" "$fb_digest" "$number" "$issue_title" "$issue_body"
-      )" \
-      --arg issueNumber "$number" \
-      '{task: $task, issueNumber: $issueNumber}' >"$input_file"
+    ) | jq -n --rawfile task /dev/stdin --arg issueNumber "$number" \
+      '{task: ($task | rtrimstr("\n")), issueNumber: $issueNumber}' >"$FEEDBACK_TMP/input.json"
+    sub_key="$sub_key-r$round"
   fi
 
   # 4. Render the role runtime plan (immutable resource paths, no issue text).
-  local node_conns='{}'
-  if [ -n "${FACTORY_PI_NODE_CONNECTIONS:-}" ]; then
-    node_conns="$FACTORY_PI_NODE_CONNECTIONS"
-    printf '%s' "$node_conns" | jq -e . >/dev/null || fail "run: FACTORY_PI_NODE_CONNECTIONS is not valid JSON"
-  fi
-  local checkpoints_json
-  case "$CHECKPOINTS" in
-    on) checkpoints_json=true ;;
-    off) checkpoints_json=false ;;
-    *) fail "run: FACTORY_CHECKPOINTS must be on|off (got $CHECKPOINTS)" ;;
-  esac
   local delivery_conns_json=false
   [ -z "${GH_HOST:-}" ] && delivery_conns_json=true
   # Run sizes became target-owned opaque strings in zeroshot 12: local admits
@@ -1070,10 +1115,12 @@ run() {
   # pi --skill/--extension paths to the nodes their audience declares —
   # manifest > SKILL.md frontmatter > all. Resolution is fail-closed: a
   # malformed .factory/ stops the submit before any spend.
+  local runtime_file="${FEEDBACK_TMP:-$job}/runtime.json"
   local repo_res='{"worker":[],"acceptance":[],"code":[],"extensions":[]}'
   if [ -d "$workspace/.factory" ]; then
     repo_res="$(fjob repo-resources "$workspace")" \
-      || { receipt_state "$job" failed "repo resource resolution failed"; fail "run${rework:+ --rework}: could not resolve $workspace/.factory"; }
+      || { if [ -z "$rework" ]; then receipt_state "$job" failed "repo resource resolution failed"; fi
+           fail "run${rework:+ --rework}: could not resolve $workspace/.factory"; }
     note "repo resources: $(jq -r '[.worker[],.acceptance[],.code[],.extensions[]] | unique | length' <<<"$repo_res") resource(s) from .factory/"
   fi
   jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
@@ -1121,8 +1168,9 @@ run() {
             {"review-gateway":["GATEWAY_BASE_URL","GATEWAY_API_KEY","GATEWAY_API"]}
         else . end
       | if $strip_github_conn then del(.nodes.deliver.connections) else . end
-    ' "$RUNTIME_TEMPLATE" >"$job/runtime.json" \
-    || { receipt_state "$job" failed "runtime render failed"; fail "run: could not render runtime.json"; }
+    ' "$RUNTIME_TEMPLATE" >"$runtime_file" \
+    || { if [ -z "$rework" ]; then receipt_state "$job" failed "runtime render failed"; fi
+         fail "run: could not render runtime.json"; }
 
   # 5. Freeze the full submission record (meta.json stays a jq freeze here —
   # it is a write-only record; the impl module owns every READ of it).
@@ -1162,7 +1210,7 @@ run() {
     # re-rendered runtime/lane fields reflect this round's configuration.
     # Keep .runtime in sync with the normal-run literal above — adding a
     # field to only one silently drops it on rework rounds.
-    jq --argjson round "$round" --arg frozen "$created_at" \
+    if ! jq --argjson round "$round" --arg frozen "$created_at" \
       --argjson pr "$pr_num" --arg url "$pr_url" --arg key "$sub_key" \
       --arg ws "$workspace" --arg factoryRev "$factory_rev" --arg tools "$tools_pin" \
       --arg deadlineMin "$DEADLINE_MINUTES" \
@@ -1179,10 +1227,23 @@ run() {
                     review:{provider:$rprov, model:$rmodel, effort:$reffort},
                     size:(if $omit_size then null else $size end),
                     repoResources:$repoRes}' \
-      "$job/meta.json" >"$job/meta.json.tmp" \
-      && mv "$job/meta.json.tmp" "$job/meta.json" \
-      || { receipt_state "$job" failed "meta update failed"
-           fail "run --rework: could not update meta.json"; }
+      "$job/meta.json" >"$FEEDBACK_TMP/meta.json"; then
+      fail "run --rework: could not render meta.json"
+    fi
+
+    # All inputs rendered successfully. Archive the previous receipt and
+    # metadata before publishing this round's record under the job lock.
+    if [ -f "$job/zeroshot.argv0" ]; then
+      cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))"
+    fi
+    jq -cn --slurpfile r "$job/receipt.json" --slurpfile m "$job/meta.json" \
+      '{supersededAt:(now|strftime("%Y-%m-%dT%H:%M:%SZ")), receipt:$r[0], meta:$m[0]}' \
+      >>"$job/runs.jsonl" || fail "run --rework: could not append to the runs ledger"
+    fjob receipt-init "$job" "$sub_key"
+    mv "$FEEDBACK_TMP/feedback.json" "$job/feedback-r$round.json"
+    mv "$FEEDBACK_TMP/input.json" "$input_file"
+    mv "$runtime_file" "$job/runtime.json"
+    mv "$FEEDBACK_TMP/meta.json" "$job/meta.json"
   fi
   # Freeze the delivery PR head while everything needed is at hand (>=16:
   # the checked-out branch; <=15 needs the run id — re-recorded post-submit).
@@ -1190,9 +1251,11 @@ run() {
 
   # Retain a GC root for the tool/resource closure while the job is active.
   if have nix-store; then
-    nix-store --realise "$FACTORY_HOME" --add-root "$job/gc-root" --indirect >/dev/null 2>&1 \
-      && note "GC root: $job/gc-root" \
-      || warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
+    if nix-store --realise "$FACTORY_HOME" --add-root "$job/gc-root" --indirect >/dev/null 2>&1; then
+      note "GC root: $job/gc-root"
+    else
+      warn "could not pin $FACTORY_HOME GC root; avoid nix garbage collection during the job"
+    fi
   fi
 
   # The submit window mutates machine-shared config (`zeroshot connection`
@@ -1301,9 +1364,11 @@ run() {
     # placeholder so discovery resolves even if zeroshot spawns gh with a
     # scrubbed env. The value is never the real secret — the proxy injects it.
     if [ -z "$(gh auth token --hostname "$GH_HOST" 2>/dev/null || true)" ]; then
-      printf 'exe-ambient\n' | gh auth login --hostname "$GH_HOST" --git-protocol https --with-token >/dev/null 2>&1 \
-        && note "placeholder credential persisted for $GH_HOST (proxy injects real auth)" \
-        || note "could not persist placeholder credential; relying on GH_ENTERPRISE_TOKEN env"
+      if printf 'exe-ambient\n' | gh auth login --hostname "$GH_HOST" --git-protocol https --with-token >/dev/null 2>&1; then
+        note "placeholder credential persisted for $GH_HOST (proxy injects real auth)"
+      else
+        warn "could not persist placeholder credential; relying on GH_ENTERPRISE_TOKEN env"
+      fi
     fi
     GH_ENTERPRISE_TOKEN="$(factory_token)"; export GH_ENTERPRISE_TOKEN
   else
@@ -1316,7 +1381,10 @@ run() {
     ZEROSHOT_GITHUB_TOKEN_FILE="$TOKEN_FILE"; export ZEROSHOT_GITHUB_TOKEN_FILE
     unset GH_TOKEN GITHUB_TOKEN
   fi
-  printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0" 2>/dev/null || true
+  if ! printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0"; then
+    receipt_state "$job" failed "could not persist replay arguments"
+    fail "run: cannot submit without a durable replay record"
+  fi
 
   [ "$CHECKPOINTS" = off ] \
     && warn "workspace checkpoints disabled — fast iteration, but this run cannot be resumed"
@@ -1351,8 +1419,12 @@ run() {
   fjob submit-lock release --pid="$$" || true
   SUBMIT_LOCKED=0
 
+  if [ -n "$run_id" ]; then
+    pass "submitted"
+  else
+    note "submission unconfirmed; reconcile the receipt"
+  fi
   cat <<EOF
-PASS submitted
   job:            $job
   run id:         ${run_id:-UNKNOWN (submitting; reconcile first)}
   submission key: $sub_key
@@ -1450,7 +1522,10 @@ main() {
     doctor) doctor "$@" ;;
     stage) stage "$@" ;;
     run) run "$@" ;;
-    rework) run --rework "$@" ;;
+    rework)
+      case "${1:-}" in -h | --help) usage 0 ;; esac
+      [ "$#" -eq 1 ] && [ -n "$1" ] || fail "rework: exactly one JOB_DIR is required"
+      run --rework "$1" ;;
     status | observe | stop | done) fjob "$cmd" "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
