@@ -1,117 +1,73 @@
-"""Guarded completion, evidence archiving and cleanup for a worker job."""
+"""Guarded completion, evidence archiving and cleanup for a worker job.
+
+The CLI owns the arguments and the target (libexec/factory_job.py's
+`cmd_done`); this module owns the sweep itself: the job lock, the receipt
+binding check, the run/lineage/delivery gates, and the archive + cleanup.
+The external operations it needs (running the executor, querying GitHub,
+reading the executor version, the shared lineage gate) arrive as named
+arguments — this module never imports the CLI back.
+"""
 from __future__ import annotations
 
 import json
 import os
 import re
 import shutil
-import sys
 import tarfile
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 if __package__:
-    from .factory_files import _json_file, utcnow
+    from .factory_files import (_json_file, _json_maybe, _ledger_run_id,
+                                utcnow)
     from .factory_locks import lock_acquire, lock_release
     from .factory_status import (_PR_URL_RE, collect_urls, delivery_head_branch,
                                  extract_phase, get_lineage, run_terminal)
 else:
-    from factory_files import _json_file, utcnow
+    from factory_files import (_json_file, _json_maybe, _ledger_run_id, utcnow)
     from factory_locks import lock_acquire, lock_release
     from factory_status import (_PR_URL_RE, collect_urls, delivery_head_branch,
                                 extract_phase, get_lineage, run_terminal)
 
 
-@dataclass(frozen=True)
-class DoneDependencies:
-    """Paths and I/O operations supplied by the worker entry point."""
-    jobs_root: Path
-    job_lock_name: str
-    state_dir: Path
-    work_root: Path
-    live_jobs: Callable
-    list_known_jobs: Callable
-    json_maybe: Callable
-    ledger_run_id: Callable
-    run: Callable
-    lineage_obstruction: Callable
-    gh_authed: Callable
-    cred_host: Callable
-    zs_major: Callable
+def complete_job(job: Path, *, expect: str | None, force: bool, archive: bool,
+                 keep_checkout: bool, dry_run: bool, out: Any,
+                 lock_name: str, state_dir: Path, work_root: Path,
+                 run: Callable[..., Any],
+                 lineage_obstruction: Callable[..., tuple[list[str], Any]],
+                 gh_authed: Callable[..., Any], cred_host: Callable[[], str],
+                 zs_major: Callable[[], int | None]) -> int:
+    """Sweep one validated job directory.
 
-
-def cmd_done(args: list[str], out: Any, deps: DoneDependencies) -> int:
-    JOBS_ROOT, JOB_LOCK_NAME = deps.jobs_root, deps.job_lock_name
-    live_jobs, _list_known_jobs = deps.live_jobs, deps.list_known_jobs
-    force = 0
-    archive = 1
-    keep_checkout = dry_run = False
-    expect: str | None = None
-    arg = None
-    for a in args:
-        if a == "--force":
-            force = 1
-        elif a == "--no-archive":
-            archive = 0
-        elif a == "--keep-checkout":
-            keep_checkout = True
-        elif a == "--dry-run":
-            dry_run = True
-        elif a.startswith("--expect-run="):
-            expect = a.split("=", 1)[1]
-            if not expect:
-                out.fail("done: --expect-run requires a non-empty "
-                         "run id")
-        elif a in ("-h", "--help"):
-            print("factory done JOB_DIR [--force] [--no-archive] "
-                  "[--keep-checkout] [--dry-run] [--expect-run=RUN]",
-                  file=sys.stderr)
-            return 0
-        elif a.startswith("-"):
-            out.fail(f"done: unknown flag {a}")
-        elif arg is None:
-            arg = a
-        else:
-            out.fail(f"done: unexpected argument {a}")
-    if not arg:
-        live = live_jobs()
-        if len(live) == 1:
-            arg = str(live[0][0])
-            out.note(f"defaulting to the one live job: {arg}")
-        else:
-            print(f"done: pass a job dir ({len(live)} live); known jobs:",
-                  file=sys.stderr)
-            _list_known_jobs(lambda m: print(m, file=sys.stderr))
-            return 1
-    job = Path(os.path.expanduser(arg.rstrip("/")))
-    if not (job / "receipt.json").exists():
-        out.fail(f"done: {job} is not a factory job directory")
-    if not str(job).startswith(str(JOBS_ROOT) + os.sep):
-        out.fail(f"done: refusing to sweep outside {JOBS_ROOT}")
-
-    # Hold the job lock through evaluate-then-sweep: a live run/rework
-    # verb refuses the sweep outright, and no new round can bind the
-    # receipt while `done` checks and deletes.
-    lock = job / JOB_LOCK_NAME
+    `job` is already chosen and checked by the caller. The job lock is
+    taken here and released here: a live run/rework verb refuses the
+    sweep outright, and no new round can bind the receipt while the
+    sweep checks and deletes.
+    """
+    # Hold the job lock through evaluate-then-sweep.
+    lock = job / lock_name
     lock_acquire(lock, verb="done", pid=os.getpid(), wait=0,
                  out=out, label=f"done {job.name}", target=str(job))
     try:
-        return _do_done(job, expect=expect, force=bool(force),
-                        archive=bool(archive), keep_checkout=keep_checkout,
-                        dry_run=dry_run, out=out, deps=deps)
+        return _sweep(job, expect=expect, force=force, archive=archive,
+                      keep_checkout=keep_checkout, dry_run=dry_run, out=out,
+                      state_dir=state_dir, work_root=work_root, run=run,
+                      lineage_obstruction=lineage_obstruction,
+                      gh_authed=gh_authed, cred_host=cred_host,
+                      zs_major=zs_major)
     finally:
         lock_release(lock, os.getpid())
 
 
-def _do_done(job: Path, *, expect: str | None, force: bool, archive: bool,
-             keep_checkout: bool, dry_run: bool, out: Any,
-             deps: DoneDependencies) -> int:
-    STATE_DIR, WORK_ROOT = deps.state_dir, deps.work_root
-    _json_maybe, _ledger_run_id, _run = deps.json_maybe, deps.ledger_run_id, deps.run
-    lineage_obstruction, gh_authed = deps.lineage_obstruction, deps.gh_authed
-    cred_host, zs_major = deps.cred_host, deps.zs_major
+def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
+           keep_checkout: bool, dry_run: bool, out: Any,
+           state_dir: Path, work_root: Path, run: Callable[..., Any],
+           lineage_obstruction: Callable[..., tuple[list[str], Any]],
+           gh_authed: Callable[..., Any], cred_host: Callable[[], str],
+           zs_major: Callable[[], int | None]) -> int:
+    STATE_DIR, WORK_ROOT = state_dir, work_root
+    _run = run
     receipt = _json_file(job / "receipt.json")
     receipt = receipt if isinstance(receipt, dict) else {}
     meta = _json_file(job / "meta.json")
@@ -355,7 +311,7 @@ def _do_done(job: Path, *, expect: str | None, force: bool, archive: bool,
                     out.warn(f"could not delete remote branch {pr_head}; "
                              "delete it from the PR page")
 
-    # Remove the job checkout (guarded to FACTORY_WORK_ROOT) and the receipt
+    # Remove the job checkout (guarded to the work root) and the receipt
     # dir. GC root disappears with the receipt; run history stays in zeroshot
     # state.
     if keep_checkout or not workspace or not Path(workspace).is_dir():

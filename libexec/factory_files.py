@@ -17,6 +17,36 @@ def _json_file(p: Path) -> Any:
         return None
 
 
+def _json_maybe(s: str) -> Any:
+    """Parse JSON, or None when the payload is not JSON — the caller's
+    observation is inconclusive, never an exception."""
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        return None
+
+
+def _ledger_run_id(job: Path) -> str:
+    """The newest runId in the job's runs ledger — the delivery identity
+    of the last round that actually bound a run. Receipts are per-round:
+    a rework round that dies before submitting leaves a receipt with no
+    runId, and must not erase the evidence that an earlier round
+    delivered. The worker's `done` and the completion sweep read the same
+    ledger through this one reader."""
+    try:
+        lines = (job / "runs.jsonl").read_text().splitlines()
+    except OSError:
+        return ""
+    run_id = ""
+    for line in lines:
+        rec = _json_maybe(line)
+        rid = ((rec.get("receipt") or {}).get("runId")
+               if isinstance(rec, dict) else None)
+        if rid:
+            run_id = rid
+    return run_id
+
+
 def _atomic_json(p: Path, data: Any) -> None:
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps(data) + "\n")
