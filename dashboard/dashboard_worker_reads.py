@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from coordinator import FactoryError, TransientError
+from coordinator.factory_transport import FactoryError, TransientError
 
 
 def job_snapshot(runner, cache, ttl, job_dir: str, fresh: bool = False) -> dict:

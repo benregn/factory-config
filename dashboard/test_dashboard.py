@@ -1,6 +1,19 @@
 from dashboard_test_support import *  # noqa: F403
+import subprocess
 
 class DashboardReadViewsTest(DashboardHarness):
+    def test_dashboard_modules_import_from_repo_root(self):
+        modules = ("dashboard_actions", "dashboard_assets", "dashboard_job_view",
+                   "dashboard_queries", "dashboard_render", "dashboard_views",
+                   "dashboard_worker_reads", "dashboard")
+        code = "; ".join(f"import dashboard.{name}" for name in modules)
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run([sys.executable, "-c", code],
+                                cwd=Path(__file__).resolve().parent.parent,
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_overview_does_not_read_worker_after_invalid_token_timestamp(self):
         calls = []
         jobs = [{"state": "running", "token_pushed_at": "2026-01-01T00:00:00"}]
