@@ -1,0 +1,19 @@
+coordinator/test_coordinator.py
+  s_fd6b5392b344d8::t_f449824face65c 2014-2018
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ecf8189bc11dbba4853b8d4ff947bebe016d77e2",
+  "prompts": {},
+  "sessions": {
+    "s_fd6b5392b344d8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-4dcd-745e-889b-4b13b255c904",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
