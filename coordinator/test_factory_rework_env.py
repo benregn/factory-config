@@ -61,7 +61,7 @@ class FactoryReworkEnvTest(unittest.TestCase):
         self._git(self.checkout, "config",
                   f"url.file://{self.bare}.insteadOf",
                   "https://github.com/o/r")
-        self._git(self.checkout, "push", "-q", "origin", "main")
+        self._git(self.checkout, "push", "-q", "origin", "main", "factory/test")
         self.env = {
             "PATH": f"{bins}:{os.environ['PATH']}",
             "HOME": os.environ["HOME"],
@@ -94,7 +94,7 @@ class FactoryReworkEnvTest(unittest.TestCase):
         self._git(checkout, "remote", "add", "origin",
                   "https://github.com/o/r")
         self._git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
-        self._git(checkout, "branch", "-u", "origin/main")
+        self._git(checkout, "switch", "-c", "factory/test", "--track", "origin/main")
         return checkout
 
     def _run(self, env: dict) -> subprocess.CompletedProcess:
@@ -120,6 +120,51 @@ class FactoryReworkEnvTest(unittest.TestCase):
             {"state": "terminal", "runId": "run-o-r-issue-5-a1",
              "submissionKey": "o-r-issue-5-a1"}))
         return job
+
+    def test_run_rejects_untracked_files_hidden_by_git_config(self):
+        self._git(self.checkout, "config", "status.showUntrackedFiles", "no")
+        (self.checkout / "leftover.txt").write_text("not part of the checkout")
+        p = self._run(self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("checkout not clean", p.stderr)
+        self.assertFalse((self.state / "jobs").exists())
+
+    def test_rework_validation_failure_preserves_previous_round(self):
+        job = self._job_after_run(self.env)
+        names = ("receipt.json", "meta.json", "runtime.json", "zeroshot.argv0",
+                 "validate.out")
+        before = {name: (job / name).read_bytes() for name in names}
+        p = self._rework({**self.env, "ZS_VALIDATE_FAIL": "1"})
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("validation failed; previous round kept", p.stderr)
+        self.assertEqual({name: (job / name).read_bytes() for name in names}, before)
+        self.assertFalse((job / "runs.jsonl").exists())
+        self.assertFalse((job / "input-r1.json").exists())
+        self.assertFalse((self.zsdb / "o-r-issue-5-a1-r1").exists())
+        self.assertFalse(list(job.glob(".feedback.*")))
+
+        retry = self._rework(self.env)
+        self.assertEqual(retry.returncode, 0, retry.stderr + retry.stdout)
+        argv = (job / "zeroshot.argv0").read_bytes().split(b"\0")
+        self.assertEqual(Path(os.fsdecode(argv[argv.index(b"--input") + 1])).resolve(),
+                         (job / "input-r1.json").resolve())
+        self.assertEqual(Path(os.fsdecode(
+            argv[argv.index(b"--runtime-config") + 1])).resolve(),
+            (job / "runtime.json").resolve())
+
+    def test_rework_rejects_empty_or_multiple_runtime_objects(self):
+        job = self._job_after_run(self.env)
+        before = (job / "receipt.json").read_bytes()
+        template = self.factory_home / "runtime" / "pi.json.in"
+        valid = template.read_text()
+        for invalid in ("", valid + "\n" + valid):
+            with self.subTest(length=len(invalid)):
+                template.write_text(invalid)
+                p = self._rework(self.env)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("expected exactly one JSON object", p.stderr)
+                self.assertEqual((job / "receipt.json").read_bytes(), before)
+                self.assertFalse((job / "runs.jsonl").exists())
 
     def test_rework_freezes_feedback_and_submits_round_key(self):
         job = self._job_after_run(self.env)
@@ -223,8 +268,9 @@ class FactoryReworkEnvTest(unittest.TestCase):
         other = self.root / "other"
         subprocess.run(["git", "clone", "-q", f"file://{self.bare}",
                         str(other)], check=True, capture_output=True)
+        self._git(other, "switch", "factory/test")
         self._git(other, "commit", "--allow-empty", "-m", "human push")
-        self._git(other, "push", "-q", "origin", "main")
+        self._git(other, "push", "-q", "origin", "factory/test")
         p = self._rework(self.env)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("commit(s) this checkout lacks", p.stderr + p.stdout)
@@ -324,10 +370,48 @@ class FactoryReworkEnvTest(unittest.TestCase):
 
     def test_rework_rejects_malformed_batch_before_mutating(self):
         job = self._job_after_run(self.env)
-        env = {**self.env, "FACTORY_REWORK_FEEDBACK": "{not json"}
-        p = self._rework(env)
+        previous = (job / "receipt.json").read_bytes()
+        for batch in ("{not json", "null", '[]', '{"issue":"7"}'):
+            with self.subTest(batch=batch):
+                p = self._rework({**self.env, "FACTORY_REWORK_FEEDBACK": batch})
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("not valid JSON", p.stderr + p.stdout)
+                self.assertFalse((job / "runs.jsonl").exists())
+                self.assertEqual((job / "receipt.json").read_bytes(), previous)
+
+    def test_rework_rejects_nonarray_feedback_before_mutating(self):
+        job = self._job_after_run(self.env)
+        previous = (job / "receipt.json").read_bytes()
+        p = self._rework({**self.env, "GH_FEEDBACK_COMMENTS": "{}"})
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("not valid JSON", p.stderr + p.stdout)
+        self.assertIn("invalid PR #9 feedback response", p.stderr)
         self.assertFalse((job / "runs.jsonl").exists())
-        receipt = json.loads((job / "receipt.json").read_text())
-        self.assertEqual(receipt["runId"], "run-o-r-issue-5-a1")
+        self.assertFalse(list(job.glob(".feedback.*")))
+        self.assertEqual((job / "receipt.json").read_bytes(), previous)
+
+    def test_rework_render_failure_preserves_previous_round(self):
+        job = self._job_after_run(self.env)
+        previous = {name: (job / name).read_bytes()
+                    for name in ("receipt.json", "meta.json", "runtime.json")}
+        (self.factory_home / "runtime/pi.json.in").write_text('{}')
+        p = self._rework(self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("could not render runtime.json", p.stderr)
+        self.assertFalse((job / "runs.jsonl").exists())
+        for name, content in previous.items():
+            self.assertEqual((job / name).read_bytes(), content)
+
+    def test_rework_reads_later_feedback_pages_and_rechecks_authorization(self):
+        job = self._job_after_run(self.env)
+        comments = '\n'.join(json.dumps([{
+            "id": i, "body": f"comment {i}", "user": {"type": "User", "login": "t"},
+            "author_association": association,
+        }]) for i, association in ((7, "NONE"), (8, "OWNER")))
+        p = self._rework({**self.env, "GH_FEEDBACK_COMMENTS": comments,
+                         "FACTORY_REWORK_FEEDBACK": '{"issue":[7,8]}'})
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        feedback = json.loads((job / "feedback-r1.json").read_text())
+        self.assertEqual([c["id"] for c in feedback["issueComments"]], [7, 8])
+        task = json.loads((job / "input-r1.json").read_text())["task"]
+        self.assertNotIn("comment 7", task)
+        self.assertIn("comment 8", task)

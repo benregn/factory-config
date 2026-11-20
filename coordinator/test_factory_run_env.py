@@ -128,7 +128,7 @@ class FactoryRunEnvTest(unittest.TestCase):
                        check=True, capture_output=True)
         subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"],
                        check=True, capture_output=True)
-        subprocess.run(git + ["branch", "-u", "origin/main"],
+        subprocess.run(git + ["switch", "-c", "factory/test", "--track", "origin/main"],
                        check=True, capture_output=True)
         return checkout
 
@@ -141,6 +141,41 @@ class FactoryRunEnvTest(unittest.TestCase):
              "--attempt", str(attempt)],
             capture_output=True, text=True, env=env,
             cwd=str(cwd or self.checkout))
+
+    def test_bad_run_config_does_not_create_job(self):
+        for key, value in (("FACTORY_CHECKPOINTS", "oops"),
+                           ("FACTORY_DEADLINE_MINUTES", "0"),
+                           ("FACTORY_PI_NODE_CONNECTIONS", '{"github":null}')):
+            with self.subTest(key=key):
+                p = self._run(1, {**self.env, key: value})
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn(key, p.stderr)
+                self.assertFalse((self.state / "jobs").exists())
+
+    def test_stage_rejects_non_issue_path_before_creating_state(self):
+        p = subprocess.run(
+            ["bash", str(self.factory), "stage", "https://github.com/o/r/issues/5/extra",
+             "--attempt", "1"], capture_output=True, text=True, env=self.env,
+            cwd=self.checkout)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("invalid issue URL", p.stderr)
+        self.assertFalse((self.state / "locks").exists())
+
+    def test_stage_respects_workspace_lock(self):
+        env = {**self.env, "FACTORY_WORK_ROOT": str(self.root / "work")}
+        checkout = self.root / "work" / "r-issue-5-a1"
+        checkout.parent.mkdir()
+        self.checkout.rename(checkout)
+        subprocess.run(
+            [sys.executable, str(self.factory.parent.parent / "libexec/factory_job.py"),
+             "ws-lock", str(checkout), "acquire", "--verb=run", f"--pid={os.getpid()}"],
+            check=True, capture_output=True, env=env)
+        p = subprocess.run(
+            ["bash", str(self.factory), "stage", "https://github.com/o/r/issues/5",
+             "--attempt", "1", "--no-services", "--no-prepare"],
+            capture_output=True, text=True, env=env, cwd=self.root)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("locked by run", p.stderr)
 
     def test_second_job_admitted_while_first_active(self):
         # The contract this file exists to prove: a second DISTINCT job is

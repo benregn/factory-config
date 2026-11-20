@@ -52,6 +52,9 @@ case "$1" in
         # Dump the admission env: the authority contract is proven by what
         # the zeroshot process actually inherits.
         env | sort > "${ZS_ENV_LOG:-/dev/null}"
+        if [ "${ZS_VALIDATE_FAIL:-0}" = 1 ]; then
+          echo 'validation refused' >&2; exit 1
+        fi
         exit 0 ;;
     esac
     # Real submit/replay path: dump the inherited env separately so tests

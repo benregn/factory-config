@@ -547,6 +547,8 @@ def cmd_live_jobs(args: list[str], out: Out) -> int:
                      "broken automatically on next acquire")
     if LOCKS_DIR.is_dir():
         for lock in sorted(LOCKS_DIR.iterdir()):
+            if lock.name == ".guard":
+                continue
             if lock.exists() and not lock_held(lock):
                 out.warn(f"stale lock {lock.name} under {LOCKS_DIR} — "
                          "broken automatically on next acquire")

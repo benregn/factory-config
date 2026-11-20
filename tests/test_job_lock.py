@@ -1,3 +1,6 @@
+import fcntl
+import hashlib
+
 from factory_job_test_support import *  # noqa: F403
 from factory_job_test_support import _run_entry
 
@@ -52,6 +55,30 @@ class JobLockTest(unittest.TestCase):
                         "startedAt": "2024-06-01T00:00:00Z",
                         "target": str(self.job)}))
         return lock
+
+    def test_workspace_lock_cannot_reclaim_holder_during_publication(self):
+        locks = self.state / "locks"
+        locks.mkdir()
+        lock = locks / ("ws-" + hashlib.sha256(
+            str(self.ws.resolve()).encode()).hexdigest()[:16])
+        with (locks / ".guard").open("ab") as guard:
+            fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
+            lock.mkdir()
+            contender = subprocess.Popen(
+                [sys.executable, str(IMPL), "ws-lock", str(self.ws),
+                 "acquire", "--verb=stage", f"--pid={os.getpid()}"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=self.env)
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    contender.communicate(timeout=0.5)
+                (lock / "holder").write_text(json.dumps({
+                    "pid": os.getpid(), "verb": "run"}))
+            finally:
+                fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+                _, stderr = contender.communicate(timeout=5)
+        self.assertNotEqual(contender.returncode, 0)
+        self.assertIn("locked by run", stderr)
 
     def test_acquire_held_release_cycle(self):
         p = self._job_lock("acquire", "--verb=run", f"--pid={os.getpid()}")
@@ -152,7 +179,7 @@ class JobLockTest(unittest.TestCase):
         p = self._verb("ws-lock", str(self.ws), "acquire",
                        f"--pid={os.getpid()}")
         self.assertEqual(p.returncode, 0, p.stderr)
-        locks = list((self.state / "locks").iterdir())
+        locks = [p for p in (self.state / "locks").iterdir() if p.is_dir()]
         self.assertEqual(len(locks), 1)
         self.assertTrue(locks[0].name.startswith("ws-"))
         p = self._verb("ws-lock", str(self.ws), "held")
