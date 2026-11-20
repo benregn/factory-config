@@ -187,7 +187,6 @@ let
       test -f $out/share/factory/libexec/factory_status.py
       test -f $out/share/factory/libexec/factory_observation.py
       test -f $out/share/factory/libexec/factory_done.py
-      test -f $out/share/factory/libexec/factory_liveness.py
       # Run from outside the source tree; a missing job is an expected error.
       mkdir -p "$TMPDIR/override" "$TMPDIR/elsewhere"
       cp $out/share/factory/libexec/*.py "$TMPDIR/override/"
