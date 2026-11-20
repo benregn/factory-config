@@ -1,0 +1,32 @@
+dashboard/dashboard_job_view.py
+  s_44ba0ff84b4f4e::t_d453987f6b50d4 1,9,12-15,23,66-67,70-72,77,79-85,110,131,147,152,157
+dashboard/dashboard_render.py
+  s_44ba0ff84b4f4e::t_bd33b8fc5878d1 76-96
+dashboard/dashboard.py
+  s_44ba0ff84b4f4e::t_07e8f63e6b337a 78,166-168,171-178,181-187,190-195,205-213,369-370
+dashboard/test_dashboard.py
+  s_44ba0ff84b4f4e::t_1f9c968a9b0bff 10,72-75,77-106,108-118,120
+  s_44ba0ff84b4f4e::t_77c26c74318d2a 76,107,119
+  s_44ba0ff84b4f4e::t_4f92a2ec0ec006 121
+dashboard/dashboard_worker_reads.py
+  s_44ba0ff84b4f4e::t_418945e00c2250 96
+  s_44ba0ff84b4f4e::t_548eaea6d2624c 77
+  s_44ba0ff84b4f4e::t_7b6e50b049a7f3 1,6-7,12-28,55-76,78-94
+  s_44ba0ff84b4f4e::t_cb27104713afb9 95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b444ec156ecd09b110da82e0201dee9a22b03856",
+  "prompts": {},
+  "sessions": {
+    "s_44ba0ff84b4f4e": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fa17-7551-7594-a5b1-61c76e9abcfd",
+        "model": "MiniMax-M3.1-Flash"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
