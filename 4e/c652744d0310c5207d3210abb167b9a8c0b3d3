@@ -1,0 +1,31 @@
+docs/coordinator.md
+  s_5002a8785bb12c::t_fd5d82e430e48a 335-340,347-349
+update-vms.sh
+  s_5002a8785bb12c::t_ff142e79633657 114-134,147-161,174-175,184,194-198,212-214,216,244,265,279-280,297-303,342
+  s_5002a8785bb12c::t_1c5cc0f83efe98 225
+  s_5002a8785bb12c::t_26a16d488f410e 226-232,338-340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4ec652744d0310c5207d3210abb167b9a8c0b3d3",
+  "prompts": {},
+  "sessions": {
+    "s_5002a8785bb12c": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-6419-7586-9bc8-05b6ae01febe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    },
+    "s_8c818d9e8c9102": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-58dd-74c5-83a2-c9e30747a1c0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
