@@ -25,42 +25,32 @@ import happens conditionally in `devenv.nix` (next step).
 ## 1b. `devenv.nix` — import the profile only where the factory is installed
 
 ```nix
-{ pkgs, lib, config, ... }:
+{ inputs, lib, ... }:
 
 let
-  factoryLocked =
-    let lock = builtins.fromJSON (builtins.readFile ./devenv.lock);
-    in lock.nodes.software-factory.locked or null;
-  factorySrc =
-    if factoryLocked != null
-       && builtins.pathExists "${builtins.getEnv "HOME"}/.config/factory/config"
-    then builtins.fetchTree {
-      type = "git";
-      inherit (factoryLocked) url rev narHash;
-    }
-    else null;
-  factorySrcOk =
-    factorySrc != null && (builtins.tryEval (builtins.deepSeq factorySrc.outPath true)).success;
+  home = builtins.getEnv "HOME";
+  factoryEnabled = home != "" && builtins.pathExists "${home}/.config/factory/config";
 in
 {
-  imports = lib.optional factorySrcOk (factorySrc + "/profiles/factory/devenv.nix");
+  imports = lib.optional factoryEnabled (inputs.software-factory + "/profiles/factory/devenv.nix");
   # ... rest of the project config
 }
 ```
 
 The marker is `~/.config/factory/config`, which `bootstrap-vm.sh` creates on
 every machine it provisions — opting in is exactly "ran the bootstrap". With
-no marker the fetch thunk is never forced: CI and other machines evaluate the
-project without the private repo and without credentials. `tryEval` degrades
-to "no profile" rather than a broken eval if the fetch still fails (e.g. no
-SSH access on an opted-in machine). The lock stays the single source of truth
-for the pinned revision — `devenv update software-factory` works unchanged.
+no marker the Nix import does not fetch the private repo. Commit an up-to-date
+`devenv.lock`: creating or updating the lock may still require SSH access even
+without the marker. With the marker present, a fetch failure is reported by
+Devenv; fix SSH access or remove the marker to opt out.
 
-Use a published, pushed factory revision — the project's `devenv.lock` pins it
-for both local and VM execution. For local factory development, temporarily
-replace the `builtins.fetchTree` in the project's `devenv.nix` with a path
-literal (`factorySrc = if ... then ../factory-config else null;`) and never
-commit it — the lock entry keeps honest provenance for everyone else.
+Use `devenv update software-factory` to pin a published revision. To test an
+unpublished change locally on an opted-in machine, override the input for
+that invocation without changing the project's pin:
+
+```sh
+devenv --override-input software-factory path:../factory-config --profile factory shell factory doctor
+```
 
 ## 2. `devenv.nix` — define the two tasks inside `profiles.factory.module`
 
@@ -98,29 +88,26 @@ of the workspace checkpoint sweep. The resolved target is exported to the
 profile as `env.FACTORY_EXTERNAL_STATE`. Projects that validate canonical
 (symlink-free) storage paths must point those roots at the resolved location
 rather than at `config.devenv.state`, which has a symlink ancestor once
-relocated:
+relocated. If you need these variables, use the function form below instead
+of the attribute-set definition in step 2:
 
 ```nix
-profiles.factory.module.env =
-  let
-    stateRoot =
-      let override = builtins.getEnv "FACTORY_STATE_DIR";
-      in if override != "" then override
-         else "${builtins.getEnv "HOME"}/.local/state/factory";
-    external = "${stateRoot}/devenv-state/${builtins.baseNameOf (toString config.devenv.root)}";
-  in
-  {
-    SOUND_SHELF_DEV_STORAGE_ROOT = "${external}/media";
-    SOUND_SHELF_DEV_UPLOAD_ROOT = "${external}/uploads";
+profiles.factory.module = { config, ... }: {
+  tasks = {
+    "factory:prepare".exec = "project-setup";
+    "factory:check".exec = "project-check";
   };
+  env.SOUND_SHELF_DEV_STORAGE_ROOT = "${config.env.FACTORY_EXTERNAL_STATE}/media";
+  env.SOUND_SHELF_DEV_UPLOAD_ROOT = "${config.env.FACTORY_EXTERNAL_STATE}/uploads";
+};
 ```
 
 Use direct definitions, not `lib.mkDefault`: the base profile's own
 `mkDefault` values for the same keys would collide at equal priority.
 
-A profile module's own env cannot be read back via `config.env` at that
-level, so the project mirrors the layout — the comment in
-`profiles/factory/devenv.nix` documents the same computation.
+Use the `config` argument on the profile function, not the one from the
+outer `devenv.nix` module. Only the profile function sees the merged
+`FACTORY_EXTERNAL_STATE` value.
 
 ## 3. Verify before the first run
 
@@ -130,16 +117,16 @@ devenv --profile factory shell factory doctor
 devenv --profile factory up -d      # services first — prepare may need them (e.g. Postgres)
 devenv --profile factory tasks run factory:prepare
 devenv --profile factory tasks run factory:check
-devenv update                       # or enter any shell to refresh devenv.lock
+devenv update software-factory      # refresh this input without bumping unrelated pins
 git add devenv.yaml devenv.nix devenv.lock && git commit
 ```
 
 Commit and push the input/import/lock change before any PR-delivery run: the
-selected job base must contain it, and CI must still pass — it will, because
-the profile import is gated on `~/.config/factory/config`, which exists only on
-bootstrapped machines. `factory` commands exist only inside
-`devenv --profile factory shell`; on a machine without the marker the profile
-simply doesn't exist, which is the correct signal to run the bootstrap first.
+selected job base must contain it. CI should use the committed lock and
+run without `~/.config/factory/config`. On a machine without the marker,
+project-defined tasks may still define a profile named `factory`, but it
+won't contain the factory tools. On an opted-in machine, run them with
+`devenv --profile factory shell`.
 
 ## What stays out of the project
 

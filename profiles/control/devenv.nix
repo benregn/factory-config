@@ -5,7 +5,7 @@
 # Control needs no executor packages (zeroshot/pi/tools) — it never runs a job
 # itself. It drives the worker's `factory` verbs over SSH argv and talks to
 # GitHub through `gh` with an in-memory minted installation token.
-{ pkgs, lib, config, ... }:
+{ pkgs, lib, ... }:
 
 {
   profiles.control.module = {
@@ -20,8 +20,8 @@
       # repo-scoped internal proxies on the worker.
       pkgs.gh
 
-      pkgs.openssh  # ssh client: the entire worker command surface
-      pkgs.sqlite   # ad-hoc queries over coordinator.db (ops dashboard)
+      pkgs.openssh # ssh client: the entire worker command surface
+      pkgs.sqlite # ad-hoc queries over coordinator.db (ops dashboard)
 
       # contrib/mint-app-token.sh requirements
       pkgs.openssl
@@ -35,8 +35,11 @@
     ];
 
     # Coordinator state root; the service resolves the DB inside it.
-    env.FACTORY_CONTROL_STATE =
-      let home = builtins.getEnv "HOME";
-      in "${home}/.local/state/factory-control";
+    env.FACTORY_CONTROL_STATE = lib.mkDefault (
+      let
+        override = builtins.getEnv "FACTORY_CONTROL_STATE";
+      in
+      if override != "" then override else "${builtins.getEnv "HOME"}/.local/state/factory-control"
+    );
   };
 }
