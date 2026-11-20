@@ -1,0 +1,35 @@
+dashboard/__init__.py
+  s_7ba5c95f02cb11::t_1a282569f16a09 1
+dashboard/dashboard.py
+  s_7ba5c95f02cb11::t_11449ee765a1fb 73-86
+dashboard/dashboard_views.py
+  s_7ba5c95f02cb11::t_924cf2f4a43ec8 6
+dashboard/dashboard_test_support.py
+  s_7ba5c95f02cb11::t_710264b3d751a5 34
+dashboard/test_dashboard.py
+  s_7ba5c95f02cb11::t_dcd154af6a6ffb 2,5-16
+dashboard/dashboard_actions.py
+  s_7ba5c95f02cb11::t_c7a528b6c95397 11-13
+dashboard/dashboard_render.py
+  s_7ba5c95f02cb11::t_ab76c72b062e31 8-9
+dashboard/dashboard_job_view.py
+  s_7ba5c95f02cb11::t_5d4ff68ae20353 7-10
+dashboard/dashboard_worker_reads.py
+  s_7ba5c95f02cb11::t_cad186828bd906 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3184f2f3901652e676cbd71dca183efe66c47a84",
+  "prompts": {},
+  "sessions": {
+    "s_7ba5c95f02cb11": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1f5e9-3665-7724-8cf0-9d0ee49d047e",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
