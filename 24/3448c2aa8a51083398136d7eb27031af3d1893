@@ -1,0 +1,27 @@
+tests/test_bootstrap_vm.py
+  s_94a5d87ed9ccd4::t_8555835cde0a7c 74,157-185,210-237
+  s_94a5d87ed9ccd4::t_aa1bc37216a8d0 238
+docs/credentials.md
+  s_94a5d87ed9ccd4::t_71801b58d703e9 129-132,169-175
+docs/operations.md
+  s_94a5d87ed9ccd4::t_08923971c45686 34-36
+bootstrap-vm.sh
+  s_94a5d87ed9ccd4::t_e9bc8d3dc4e523 282-283
+  s_94a5d87ed9ccd4::t_9c317a746dd298 226,232,242-272,275-276,280-281,284-285,288-290,293,302,307,318,321-323,339-362,377-386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "243448c2aa8a51083398136d7eb27031af3d1893",
+  "prompts": {},
+  "sessions": {
+    "s_94a5d87ed9ccd4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-5e99-702b-9173-cae864bc23d2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
