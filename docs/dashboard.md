@@ -125,28 +125,11 @@ manual step.
 
 ## systemd unit
 
-`bootstrap-control.sh` installs and enables
-`factory-dashboard.service` next to the coordinator unit (and starts it
-with `--start`); `update-vms.sh` restarts it on deploy when the unit
-exists. The unit bootstrap writes:
-
-```ini
-# ~/.config/systemd/user/factory-dashboard.service
-[Unit]
-Description=factory dashboard (loopback-only web overview)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-EnvironmentFile=%h/.config/factory-control/env
-WorkingDirectory=%h/factory-control/factory-config
-ExecStart=%h/.nix-profile/bin/devenv --profile control shell -- python3 -u dashboard/dashboard.py
-Restart=always
-RestartSec=15
-
-[Install]
-WantedBy=default.target
-```
+`bootstrap-control.sh` writes `~/.config/systemd/user/factory-dashboard.service`
+next to the coordinator unit. Both are enabled and started only with `--start`,
+after the bootstrap checks pass. The generated unit uses the detected devenv
+path and the control profile. `update-vms.sh` restarts the dashboard on deploy
+when its unit exists.
 
 The dashboard reads the same env file as the coordinator, so after
 editing `~/.config/factory-control/env` restart both units:
