@@ -339,7 +339,7 @@ doctor() {
     fi
   done
 
-  if jq -e 'type == "object"' "$RUNTIME_TEMPLATE" >/dev/null 2>&1; then
+  if jq -es 'length == 1 and (.[0] | type == "object")' "$RUNTIME_TEMPLATE" >/dev/null 2>&1; then
     pass "runtime template is a JSON object"
   else
     printf 'FAIL runtime template is not a JSON object\n' >&2; problems=$((problems + 1))
@@ -388,7 +388,7 @@ doctor() {
       pass "feature branch $branch (base $base)"
     fi
     local changes
-    if ! changes="$(git status --porcelain)"; then
+    if ! changes="$(git status --porcelain --untracked-files=all --ignore-submodules=none)"; then
       printf 'FAIL could not check whether the checkout is clean\n' >&2
       problems=$((problems + 1))
     elif [ -n "$changes" ]; then
@@ -843,7 +843,13 @@ run() {
   fi
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "run: not inside a git work tree"
   local remote_repo
-  workspace="$(git rev-parse --show-toplevel)"
+  local checkout_root
+  checkout_root="$(git rev-parse --show-toplevel)"
+  if [ -n "$rework" ] && ! [ "$workspace" -ef "$checkout_root" ]; then
+    fail "run --rework: recorded workspace is not the checkout root"
+  fi
+  workspace="$checkout_root"
+  cd -- "$workspace"
   # The checkout lock serializes this verb's tree mutations on the
   # workspace; ws-check then proves no OTHER live job's meta names this
   # checkout — the invariant the machine marker gave: never two runs over
@@ -870,7 +876,8 @@ run() {
     [ "$branch" = "$base" ] && fail "run: on base branch $base; use a feature branch"
   fi
   local changes
-  changes="$(git status --porcelain)" || fail "run: could not check whether the checkout is clean"
+  changes="$(git status --porcelain --untracked-files=all --ignore-submodules=none)" \
+    || fail "run: could not check whether the checkout is clean"
   [ -z "$changes" ] || fail "run: checkout not clean; delivery requires a clean tree"
 
   # Workspace checkpoints sweep EVERY path in the checkout, ignored or not —
@@ -1123,7 +1130,7 @@ run() {
            fail "run${rework:+ --rework}: could not resolve $workspace/.factory"; }
     note "repo resources: $(jq -r '[.worker[],.acceptance[],.code[],.extensions[]] | unique | length' <<<"$repo_res") resource(s) from .factory/"
   fi
-  jq --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
+  jq -es --arg home "$FACTORY_HOME" --arg prov "$PI_PROVIDER" --arg model "$PI_MODEL" \
     --arg effort "$PI_EFFORT" --arg rprov "$REVIEW_PROVIDER" --arg rmodel "$REVIEW_MODEL" \
     --arg reffort "$REVIEW_EFFORT" --arg size "$RUN_SIZE" --argjson conns "$node_conns" \
     --argjson checkpoints "$checkpoints_json" \
@@ -1131,7 +1138,9 @@ run() {
     --argjson omit_size "$omit_size" --argjson repo_res "$repo_res" \
     --argjson review_lane "$review_lane" --argjson review_gw "$review_gw" '
       def argpairs($flag): map([$flag, .]) | add // [];
-      walk(if type == "string" then
+      if length == 1 and (.[0] | type == "object") then .[0]
+      else error("runtime template: expected exactly one JSON object") end
+      | walk(if type == "string" then
         gsub("__FACTORY_HOME__"; $home) | gsub("__PI_PROVIDER__"; $prov) |
         gsub("__PI_MODEL__"; $model) | gsub("__PI_EFFORT__"; $effort) |
         gsub("__REVIEW_MODEL__"; $rmodel) | gsub("__REVIEW_EFFORT__"; $reffort) |
@@ -1230,24 +1239,9 @@ run() {
       "$job/meta.json" >"$FEEDBACK_TMP/meta.json"; then
       fail "run --rework: could not render meta.json"
     fi
-
-    # All inputs rendered successfully. Archive the previous receipt and
-    # metadata before publishing this round's record under the job lock.
-    if [ -f "$job/zeroshot.argv0" ]; then
-      cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))"
-    fi
-    jq -cn --slurpfile r "$job/receipt.json" --slurpfile m "$job/meta.json" \
-      '{supersededAt:(now|strftime("%Y-%m-%dT%H:%M:%SZ")), receipt:$r[0], meta:$m[0]}' \
-      >>"$job/runs.jsonl" || fail "run --rework: could not append to the runs ledger"
-    fjob receipt-init "$job" "$sub_key"
-    mv "$FEEDBACK_TMP/feedback.json" "$job/feedback-r$round.json"
-    mv "$FEEDBACK_TMP/input.json" "$input_file"
-    mv "$runtime_file" "$job/runtime.json"
-    mv "$FEEDBACK_TMP/meta.json" "$job/meta.json"
   fi
-  # Freeze the delivery PR head while everything needed is at hand (>=16:
-  # the checked-out branch; <=15 needs the run id — re-recorded post-submit).
-  record_delivery_head "$job"
+
+  if [ -z "$rework" ]; then record_delivery_head "$job"; fi
 
   # Retain a GC root for the tool/resource closure while the job is active.
   if have nix-store; then
@@ -1280,12 +1274,12 @@ run() {
                           "${FACTORY_GATEWAY_API_KEY:-}" \
                           "${FACTORY_GATEWAY_API:-}")"
       if [ -z "$gw_base" ]; then
-        receipt_state "$job" failed "gateway provider has no base URL"
+        if [ -z "$rework" ]; then receipt_state "$job" failed "gateway provider has no base URL"; fi
         fail "run: provider 'gateway' needs FACTORY_GATEWAY_BASE_URL (or an attached exe.dev llm integration)"
       fi
       note "gateway endpoint: $gw_base"
       if ! sync_gateway_conn gateway "$gw_base" "$gw_key" "$gw_api"; then
-        receipt_state "$job" failed "gateway connection set failed"
+        if [ -z "$rework" ]; then receipt_state "$job" failed "gateway connection set failed"; fi
         fail "run: could not register gateway connection"
       fi
       note "zeroshot connection 'gateway' synced ($gw_base, api=$gw_api)"
@@ -1302,11 +1296,11 @@ run() {
                         "${FACTORY_REVIEW_GATEWAY_API_KEY:-${FACTORY_GATEWAY_API_KEY:-}}" \
                         "${FACTORY_REVIEW_GATEWAY_API:-${FACTORY_GATEWAY_API:-}}")"
     if [ -z "$rgw_base" ]; then
-      receipt_state "$job" failed "review gateway provider has no base URL"
+      if [ -z "$rework" ]; then receipt_state "$job" failed "review gateway provider has no base URL"; fi
       fail "run: review lane 'gateway' needs FACTORY_REVIEW_GATEWAY_BASE_URL (or FACTORY_GATEWAY_BASE_URL / an attached exe.dev llm integration)"
     fi
     if ! sync_gateway_conn review-gateway "$rgw_base" "$rgw_key" "$rgw_api"; then
-      receipt_state "$job" failed "review-gateway connection set failed"
+      if [ -z "$rework" ]; then receipt_state "$job" failed "review-gateway connection set failed"; fi
       fail "run: could not register review-gateway connection"
     fi
     note "zeroshot connection 'review-gateway' synced ($rgw_base, api=$rgw_api)"
@@ -1324,11 +1318,12 @@ run() {
   # connection declaration.
   local delivery_token
   delivery_token="$(factory_token)" \
-    || { receipt_state "$job" failed "no delivery token"; fail "run: no delivery token available"; }
+    || { if [ -z "$rework" ]; then receipt_state "$job" failed "no delivery token"; fi
+         fail "run: no delivery token available"; }
   if [ -n "${GH_HOST:-}" ]; then
     if ! printf '{"GH_TOKEN":%s}' "$(jq -Rn --arg t "$delivery_token" '$t')" \
       | zeroshot connection set github --json-stdin >/dev/null 2>&1; then
-      receipt_state "$job" failed "zeroshot connection set failed"
+      if [ -z "$rework" ]; then receipt_state "$job" failed "zeroshot connection set failed"; fi
       fail "run: could not register github connection"
     fi
     note "zeroshot connection 'github' synced"
@@ -1353,8 +1348,6 @@ run() {
     run --title "$title"
     --template software-change --pr
     --cwd "$workspace"
-    --input "$input_file"
-    --runtime-config "$job/runtime.json"
     --submission-key "$sub_key"
     --source-provider source.github
     --source-base-url "https://$(cred_host)"
@@ -1376,23 +1369,53 @@ run() {
     # issuance, so mid-run pushes to it are picked up without stopping the
     # run. Must be an absolute path outside the workspace; never export a
     # static GH_TOKEN here — it would shadow the file in the frozen env.
-    [ "${TOKEN_FILE#/}" != "$TOKEN_FILE" ] \
-      || { receipt_state "$job" failed "token file path must be absolute: $TOKEN_FILE"; fail "run: relative token file path"; }
     ZEROSHOT_GITHUB_TOKEN_FILE="$TOKEN_FILE"; export ZEROSHOT_GITHUB_TOKEN_FILE
     unset GH_TOKEN GITHUB_TOKEN
   fi
-  if ! printf '%s\0' "${zs_args[@]}" >"$job/zeroshot.argv0"; then
-    receipt_state "$job" failed "could not persist replay arguments"
-    fail "run: cannot submit without a durable replay record"
-  fi
+  local prep_dir="${FEEDBACK_TMP:-$job}" validate_input="$input_file"
+  if [ -n "$rework" ]; then validate_input="$prep_dir/input.json"; fi
 
   [ "$CHECKPOINTS" = off ] \
     && warn "workspace checkpoints disabled — fast iteration, but this run cannot be resumed"
   note "validating submission..."
-  if ! zeroshot "${zs_args[@]}" --validate-only >"$job/validate.out" 2>&1; then
+  if ! zeroshot "${zs_args[@]}" --input "$validate_input" --runtime-config "$runtime_file" \
+      --validate-only >"$prep_dir/validate.out" 2>&1; then
+    sed 's/^/     /' "$prep_dir/validate.out" | tail -20 >&2
+    if [ -n "$rework" ]; then fail "run --rework: validation failed; previous round kept at $job"; fi
     receipt_state "$job" failed "validate-only failed"
-    sed 's/^/     /' "$job/validate.out" | tail -20 >&2
     fail "run: validation failed; receipt kept at $job (locks released; fix and rerun)"
+  fi
+
+  # Replay must use the published paths, not the transient validation files.
+  zs_args+=(--input "$input_file" --runtime-config "$job/runtime.json")
+  if ! printf '%s\0' "${zs_args[@]}" >"$prep_dir/zeroshot.argv0"; then
+    if [ -z "$rework" ]; then receipt_state "$job" failed "could not persist replay arguments"; fi
+    fail "run: cannot submit without replay arguments"
+  fi
+
+  if [ -n "$rework" ]; then
+    # Keep the previous receipt authoritative until validation succeeds.
+    # Once publication starts, a crash leaves a non-submitted (prepared)
+    # receipt; reconciliation must not replay a partially published round.
+    local artifact
+    for artifact in "feedback-r$round.json" "input-r$round.json" runtime.json meta.json \
+        validate.out zeroshot.argv0 "zeroshot.argv0.r$((round - 1))"; do
+      [ ! -d "$job/$artifact" ] || fail "run --rework: expected a file, got directory $job/$artifact"
+    done
+    if [ -f "$job/zeroshot.argv0" ]; then
+      cp "$job/zeroshot.argv0" "$job/zeroshot.argv0.r$((round - 1))"
+    fi
+    jq -cn --slurpfile r "$job/receipt.json" --slurpfile m "$job/meta.json" \
+      '{supersededAt:(now|strftime("%Y-%m-%dT%H:%M:%SZ")), receipt:$r[0], meta:$m[0]}' \
+      >>"$job/runs.jsonl" || fail "run --rework: could not append to the runs ledger"
+    fjob receipt-init "$job" "$sub_key"
+    mv "$prep_dir/feedback.json" "$job/feedback-r$round.json"
+    mv "$validate_input" "$input_file"
+    mv "$runtime_file" "$job/runtime.json"
+    mv "$prep_dir/meta.json" "$job/meta.json"
+    mv "$prep_dir/validate.out" "$job/validate.out"
+    mv "$prep_dir/zeroshot.argv0" "$job/zeroshot.argv0"
+    record_delivery_head "$job"
   fi
   receipt_state "$job" validated
 
