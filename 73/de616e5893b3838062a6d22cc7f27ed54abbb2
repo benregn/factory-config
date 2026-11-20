@@ -1,0 +1,22 @@
+.diffmap/specs/trim-python-modularization/README.md
+  s_45f8fe914d63dc::t_5a0be253e36974 7
+.diffmap/specs/trim-python-modularization/03-worker-completion.md
+  s_45f8fe914d63dc::t_d0558cffb09eec 1,5,7,9,11-29,33-36,38-57,60-64
+  s_45f8fe914d63dc::t_c85efc58e1647c 30-32,37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "73de616e5893b3838062a6d22cc7f27ed54abbb2",
+  "prompts": {},
+  "sessions": {
+    "s_45f8fe914d63dc": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fa32-9ad1-7594-a5b1-61cfcdcd9716",
+        "model": "MiniMax-M3.1-Flash"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
