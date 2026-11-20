@@ -33,8 +33,10 @@ class UpdateVmsBumpTest(unittest.TestCase):
         self._git(self.bump, "init", "-b", "main")
         self._git(self.bump, "config", "gc.auto", "0")
         (self.bump / "devenv.lock").write_text(json.dumps(
-            {"nodes": {"software-factory":
-                       {"locked": {"rev": "aaaaaaaabbbbbbbb"}}}}))
+            {"root": "root", "nodes": {
+                "root": {"inputs": {"software-factory": "software-factory"}},
+                "software-factory": {"locked": {"rev": "aaaaaaaabbbbbbbb"}},
+            }}))
         self._git(self.bump, "add", "devenv.lock")
         self._git(self.bump, "commit", "-m", "base")
         self.bump_origin = root / "bump-origin.git"
@@ -93,7 +95,7 @@ fi
         self._git(self.bump, "add", "unrelated.txt")
         p = self._update()
         self.assertEqual(p.returncode, 1)
-        self.assertIn("unrelated staged", p.stderr + p.stdout)
+        self.assertIn("needs a clean tracked checkout", p.stderr + p.stdout)
         self.assertEqual(self._git_out(self.bump, "rev-parse", "HEAD"),
                          self._git_out(self.bump_origin, "rev-parse", "main"))
 
@@ -103,7 +105,7 @@ fi
         (self.bump / "unrelated.txt").write_text("x")
         p = self._update()
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertIn("bumped to cccccccc", p.stdout)
+        self.assertIn("Published software-factory pin cccccccc", p.stderr)
         self.assertEqual(
             self._git_out(self.bump, "diff", "--name-only", "HEAD~1", "HEAD"),
             "devenv.lock")
@@ -139,11 +141,14 @@ class UpdateVmsDashboardTest(unittest.TestCase):
         self._git_origin(self.home, root, "home-origin.git")
         # The "remote" checkouts the ssh stub's commands really run in:
         # each needs an origin+upstream for the deploy's fetch/pull/merge.
-        self.control_repo = self._repo(root / "control-repo", root)
+        self.control_repo = root / "control-repo"
+        self._git(root, "clone", str(root / "home-origin.git"), str(self.control_repo))
         self.worker_driver = self._repo(root / "worker-driver", root)
         (self.worker_driver / "devenv.lock").write_text(json.dumps(
-            {"nodes": {"software-factory":
-                       {"locked": {"rev": "aaaaaaaabbbbbbbb"}}}}))
+            {"root": "root", "nodes": {
+                "root": {"inputs": {"software-factory": "software-factory"}},
+                "software-factory": {"locked": {"rev": "aaaaaaaabbbbbbbb"}},
+            }}))
         self._git(self.worker_driver, "add", "devenv.lock")
         self._git(self.worker_driver, "commit", "-m", "lock")
         self._git(self.worker_driver, "push", "-q", "-u", "origin", "main")
@@ -162,8 +167,13 @@ printf '%s\\n' "$*" >> "$SYSTEMCTL_LOG"
 [ "${1:-}" = "--user" ] || exit 0
 verb="$2"; unit="${!#}"
 case "$verb" in
-  cat)            [ "$unit" = factory-dashboard.service ] \\
-                    && [ ! -e "$DASH_PRESENT" ] && exit 1; exit 0 ;;
+  show)           if [ "$3" = --property=WorkingDirectory ]; then
+                    printf '%s\\n' "$FACTORY_CONTROL_REPO"
+                  elif [ "$unit" = factory-dashboard.service ] && [ ! -e "$DASH_PRESENT" ]; then
+                    echo not-found
+                  else
+                    echo loaded
+                  fi ;;
   restart|is-active)
                   [ "$unit" = factory-dashboard.service ] \\
                     && [ -e "$DASH_FAIL" ] && exit 1; exit 0 ;;
@@ -239,7 +249,7 @@ esac
         # deploy must succeed with a pointer at bootstrap, not a restart.
         p = self._deploy()
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertIn("factory-dashboard.service not installed", p.stdout)
+        self.assertIn("factory-dashboard.service not installed", p.stderr)
         self.assertNotIn("restart factory-dashboard.service",
                          self._logged_systemctl())
 
@@ -248,5 +258,9 @@ esac
         (self.tmp / "dash-fail").touch()
         p = self._deploy()
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertIn("WARN dashboard not active", p.stdout)
+        self.assertIn("WARN dashboard not active", p.stderr)
         self.assertIn("== done", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
