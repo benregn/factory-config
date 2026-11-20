@@ -328,15 +328,32 @@ then control:
                 --push --bump ~/projects/sound-shelf
 
 # or hosts via env: FACTORY_CONTROL_HOST / FACTORY_WORKER_HOST
-# --dry-run prints every remote command; --rev pins the control checkout
+# --dry-run prints the plan without contacting Git remotes or VMs
+# --rev pins the control checkout to a detached commit
 ```
 
-The worker's `factory` binary is the `software-factory` input pinned in
-`_driver`'s `devenv.lock` — a plain `_driver` pull is a no-op for factory
-code until the target repo's pin is bumped and pushed (`--bump` runs
-`devenv update software-factory` + commit + push for you). The control
-clone is a direct `git pull` plus `systemctl --user restart
-factory-coordinator`.
+The worker fast-forwards `_driver` to its configured upstream and evaluates
+its factory profile before control restarts. The worker's `factory` binary
+comes from `software-factory` in `_driver/devenv.lock`; updating the driver
+alone will not pick up new factory code unless that upstream pin changed.
+`--bump` requires a clean tracked target checkout at its upstream tip. It
+runs `devenv update software-factory`, commits only `devenv.lock`, and pushes
+to that upstream. When updating the worker, the script checks that the
+fetched driver contains the resulting pin before changing the checkout.
+
+The control clone normally fast-forwards to the fetched `origin/main` commit
+and restarts the coordinator and, if installed, the dashboard. The script
+refuses dirty VM checkouts, except for ordinary modifications to the worker
+lockfile, which it discards after a successful fetch and fast-forward check.
+Use `--skip-control` or `--skip-worker` to deploy only one VM. `--push`
+explicitly permits publishing local factory-config HEAD to `origin/main`;
+without it, a normal control deployment requires HEAD to be published already.
+
+Run only one deployment at a time. A later failure does not roll back commits,
+pushes, or checkout updates that succeeded earlier. If worker profile evaluation
+fails, fix it before retrying; the coordinator has not restarted. If the
+coordinator fails to start, the script prints its recent journal. Dashboard
+failures are warnings. Run `./update-vms.sh --help` for all overrides.
 
 ## Smoke checks
 
