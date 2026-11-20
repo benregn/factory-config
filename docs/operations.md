@@ -31,7 +31,9 @@ trust policy or restart the daemon.
 For an optional driver clone, pass `--driver-repo OWNER/REPO` after attaching
 that repo's exe.dev integration or provisioning an App token. An explicit
 `GH_HOST=` in `~/.config/factory/config` selects App mode even when reflection
-finds a proxy. Bootstrap verifies an existing `_driver` checkout's origin but
+finds a proxy. If the file has no `GH_HOST` assignment, invoking bootstrap
+with `GH_HOST=` also selects and saves App mode. Bootstrap verifies an
+existing `_driver` checkout's origin but
 never updates it; check the project's factory lock pin separately. Run `devenv
 --profile factory shell factory doctor` in the driver before staging a job.
 
