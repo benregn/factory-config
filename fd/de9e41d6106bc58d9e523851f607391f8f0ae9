@@ -1,0 +1,26 @@
+bootstrap-control.sh
+  s_8c818d9e8c9102::t_d879ffa79a1454 40,98-102,152,282-283,306-313,317-320,322-326,369-370,379-384,387-388,431-439,450
+  s_8c818d9e8c9102::t_f5bd19b0d8fe53 103-104,107,314-315,321
+  s_8c818d9e8c9102::t_8fe97919881214 105-106
+tests/test_bootstrap_control.py
+  s_8c818d9e8c9102::t_858e0dd4618608 7,41,50-55,72-75,86-92,98-106,111,118-121,172,201-260
+  s_8c818d9e8c9102::t_4a08e550e96988 261
+docs/coordinator.md
+  s_8c818d9e8c9102::t_a94bc40267e51d 59-60,72-75,78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fdde9e41d6106bc58d9e523851f607391f8f0ae9",
+  "prompts": {},
+  "sessions": {
+    "s_8c818d9e8c9102": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-58dd-74c5-83a2-c9e30747a1c0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
