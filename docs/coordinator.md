@@ -30,10 +30,10 @@ bootstrapped per `docs/operations.md`.
 
 ```sh
 scp bootstrap-control.sh app.private-key.pem <control-vm>:~/
-ssh -A <control-vm>   # -A lets bootstrap register the worker key with exe.dev itself
+ssh <control-vm>    # Log in as the control service user; no agent forwarding
 ./bootstrap-control.sh --repo OWNER/REPO --worker factory-runner \
   --app-id N --installation-id M --app-key app.private-key.pem \
-  [--token-file tok | --install-nix | --rev SHA | --start]
+  [--token-file tok] [--install-nix] [--rev SHA]
 ```
 
 `--app-key` is copied into `~/.config/factory-control/` and the env file
@@ -41,24 +41,45 @@ points there — you can remove the home-dir original afterward.
 
 **Then**
 
-1. If the ssh probe warns, register the printed `~/.ssh/factory-control.pub`
-   with exe.dev — worker VMs authenticate through the exe.dev gateway against
-   account-registered keys, not the VM's `authorized_keys`. Run the printed
-   `ssh exe.dev ssh-key add --vm=<worker>` command from any machine with
-   account access (or run the whole bootstrap under `ssh -A` and it registers
-   itself), then re-run the script (idempotent).
-2. Review `~/.config/factory-control/env`.
-3. `systemctl --user start factory-coordinator.service` (skip if
-   `--start`), watch `journalctl --user -fu factory-coordinator.service`.
-   `factory-dashboard.service` is installed alongside — same start or
-   `--start` covers it; reach it via `ssh -L 7878:localhost:7878`
-   (`docs/dashboard.md`).
-4. Smoke: `coordinator.py list` inside the control profile — see Smoke
-   checks below.
+1. Verify the worker host key via a trusted source and add it to the control
+   user's `~/.ssh/known_hosts`. Bootstrap never seeds host keys from the network.
+   From a machine with exe.dev account access, register the control VM's public
+   key for just the worker VM:
 
-The script is rerunnable: re-running after fixing a flagged problem
-resumes where it left off, and never duplicates env entries or ssh
-config blocks.
+   ```sh
+   ssh <control-vm> 'cat ~/.ssh/factory-control.pub' |
+     ssh exe.dev ssh-key add --vm=<worker-vm-name>
+   ```
+
+2. Review `~/.config/factory-control/env`. Bootstrap keeps existing settings;
+   change them there as literal single-line `KEY=value` entries (no shell
+   quoting or continuations). It leaves existing worker SSH aliases alone;
+   edit `~/.ssh/config` if one needs a different host or identity.
+3. Rerun with `--start` to enable linger and start both services after the
+   profile build, worker SSH probe, and control-role GitHub App mint succeed.
+   Without `--start`, the script writes the units but leaves activation and
+   boot enablement unchanged. Watch `journalctl --user -fu factory-coordinator`.
+   Reach the dashboard via `ssh -L 7878:localhost:7878 <control-vm>`
+   (`docs/dashboard.md`).
+4. Smoke: run `coordinator.py list` inside the control profile (see below).
+
+Bootstrap does not grant Nix daemon trust or edit system SSH configuration.
+If the control profile needs a binary cache, ask the VM administrator to
+configure its substituter and signing key. `--install-nix` verifies the pinned
+installer before running it.
+
+Reruns refuse dirty checkouts and failed fetches for moving refs. An already
+present full commit SHA can be used offline for checkout. On an active VM,
+choose a maintenance window: a rerun can update the checkout without
+restarting or stopping existing services. Use a fresh `--token-file` for
+GitHub HTTPS fetches as needed, or configure durable clone access separately.
+
+On VMs bootstrapped with the old script, verify previously seeded SSH host keys
+before relying on them. Review any old `trusted-users` changes with the VM
+administrator. Remove the old checkout-local `credential.https://github.com.helper`
+and empty `credential.helper` settings if they point to the old bootstrap setup,
+then delete its `~/.config/factory-control/clone-credential-helper` and expired
+`~/.local/state/factory-control/secrets/github-token`.
 
 ## Topology
 
@@ -76,7 +97,6 @@ config blocks.
 | `~/.config/factory-control/env`                      | Coordinator configuration (`systemd EnvironmentFile`).     |
 | `~/.config/factory-control/app.private-key.pem`      | GitHub App private key, 0600.                              |
 | `~/.local/state/factory-control/coordinator.db`      | Jobs, comment outbox (SQLite WAL).                         |
-| `~/.local/state/factory-control/secrets/`            | 0700 dir; holds the re-clone token if token auth was used. |
 | `~/.ssh/factory-control{,.pub}`                      | Dedicated worker keypair; `Host` block in `~/.ssh/config`. |
 | `~/.config/systemd/user/factory-coordinator.service` | The coordinator unit.                                      |
 | `~/.config/systemd/user/factory-dashboard.service`   | The dashboard unit (`docs/dashboard.md`).                  |
