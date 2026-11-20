@@ -56,7 +56,8 @@ points there — you can remove the home-dir original afterward.
    quoting or continuations). It leaves existing worker SSH aliases alone;
    edit `~/.ssh/config` if one needs a different host or identity.
 3. Rerun with `--start` to enable linger and start both services after the
-   profile build, worker SSH probe, and control-role GitHub App mint succeed.
+   profile build, service entrypoint syntax checks, worker SSH probe, and
+   control-role GitHub App mint succeed.
    Without `--start`, the script writes the units but leaves activation and
    boot enablement unchanged. Watch `journalctl --user -fu factory-coordinator`.
    Reach the dashboard via `ssh -L 7878:localhost:7878 <control-vm>`
@@ -68,11 +69,13 @@ If the control profile needs a binary cache, ask the VM administrator to
 configure its substituter and signing key. `--install-nix` verifies the pinned
 installer before running it.
 
-Reruns refuse dirty checkouts and failed fetches for moving refs. An already
-present full commit SHA can be used offline for checkout. On an active VM,
+Reruns refuse dirty checkouts and refuse to overwrite ignored files. A branch
+or tag is fetched from `origin` for that run; a stale local ref is not a
+fallback. Use `origin/<branch>` or `refs/tags/<tag>` to disambiguate names.
+An already present full commit SHA can be used offline. On an active VM,
 choose a maintenance window: a rerun can update the checkout without
 restarting or stopping existing services. Use a fresh `--token-file` for
-GitHub HTTPS fetches as needed, or configure durable clone access separately.
+GitHub HTTPS fetches as needed, or configure durable access separately.
 
 On VMs bootstrapped with the old script, verify previously seeded SSH host keys
 before relying on them. Review any old `trusted-users` changes with the VM

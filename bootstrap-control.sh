@@ -37,7 +37,7 @@ Usage: bootstrap-control.sh --repo OWNER/REPO --worker HOST [options]
   --installation-id N  GitHub App installation ID
   --app-key PATH       Copy an App private key to the control configuration
   --token-file PATH    Use a short-lived token for this run's GitHub clone/fetch
-  --rev REV            Revision to check out detached (default origin/main)
+  --rev REV            Full commit SHA or remote branch/tag (default origin/main)
   --install-nix        Install the pinned multi-user Nix release if absent
   --start              After verification, enable linger and enable/start both units
   -h, --help           Show this help
@@ -95,6 +95,16 @@ for tool in git flock install mktemp ssh ssh-keygen; do
   command -v "$tool" >/dev/null || fail "$tool is required"
 done
 SSH_BIN=$(type -P ssh)
+case $PIN_REV in
+  origin/*) remote_ref="refs/heads/${PIN_REV#origin/}" ;;
+  *) remote_ref=$PIN_REV ;;
+esac
+# Validate even short names as ref components, not refspecs or Git expressions.
+if [[ $PIN_REV =~ ^[a-fA-F0-9]{40}$ ]]; then
+  remote_ref=${PIN_REV,,}
+elif [[ $remote_ref == +* ]] || ! git check-ref-format "refs/bootstrap/$remote_ref" >/dev/null 2>&1; then
+  fail '--rev must be a full commit SHA or remote branch/tag name'
+fi
 for file in "$APP_KEY_SRC" "$TOKEN_FILE"; do
   [[ -z $file || ( -f $file && -r $file && -s $file ) ]] || fail 'credential input must be a readable, nonempty regular file'
 done
@@ -139,7 +149,7 @@ private_dir "$CONFIG_DIR"
 private_dir "$STATE_DIR"
 owned_file "$ENV_FILE"
 declare -A config=()
-managed='^(FACTORY_ALLOWED_REPO|FACTORY_CONTROL_(WORKER|DRIVER|DB|SSH_BIN)|FACTORY_APP_(ID|INSTALLATION_ID|KEY))$'
+managed='^(FACTORY_ALLOWED_REPO|FACTORY_CONTROL_(WORKER|DRIVER|DB|SSH_BIN|MINT_BIN)|FACTORY_APP_(ID|INSTALLATION_ID|KEY))$'
 if [[ -f $ENV_FILE ]]; then
   chmod 600 "$ENV_FILE"
   while IFS= read -r line || [[ -n $line ]]; do
@@ -269,8 +279,8 @@ repo_git() {
     GIT_TERMINAL_PROMPT=0 git "$@"
   fi
 }
-resolve_revision() {
-  git -C "$1" rev-parse --verify --end-of-options "$PIN_REV^{commit}"
+resolve_commit() {
+  git -C "$target" rev-parse --verify --end-of-options "$1^{commit}"
 }
 
 if [[ -e $CHECKOUT || -L $CHECKOUT ]]; then
@@ -282,10 +292,6 @@ if [[ -e $CHECKOUT || -L $CHECKOUT ]]; then
     "$GITHUB_URL"|"$EXE_URL"|"git@github.com:$REPO_SLUG.git") ;;
     *) fail "unexpected origin in $CHECKOUT; expected $REPO_SLUG" ;;
   esac
-  # An already present full commit ID is safe to use offline; moving refs aren't.
-  if [[ ! $PIN_REV =~ ^[a-fA-F0-9]{40}$ ]] || ! resolve_revision "$CHECKOUT" >/dev/null 2>&1; then
-    repo_git -C "$CHECKOUT" fetch --prune origin || fail 'fetch failed; cannot verify the requested revision'
-  fi
   target=$CHECKOUT
 else
   if [[ -n $TOKEN_FILE ]]; then
@@ -297,10 +303,27 @@ else
     fail 'attach the exe.dev GitHub integration or supply --token-file to clone the private repo'
   fi
   target=$WORK/checkout
-  repo_git clone --no-checkout -- "$origin" "$target" || fail 'clone failed; check repository access and token expiry'
+  git init --quiet -- "$target"
+  git -C "$target" remote add origin "$origin"
 fi
-commit=$(resolve_revision "$target") || fail "revision is not a commit: $PIN_REV"
-git -C "$target" checkout --quiet --detach "$commit" || fail "could not check out $PIN_REV"
+
+# Fetch exactly the requested ref and check out what Git actually received.
+# An already present full commit ID can be used offline, but moving refs cannot.
+commit=''
+if [[ $PIN_REV =~ ^[a-fA-F0-9]{40}$ ]]; then
+  commit=$(resolve_commit "$remote_ref" 2>/dev/null) || commit=''
+  [[ $commit == "$remote_ref" ]] || commit=''
+fi
+if [[ -z $commit ]]; then
+  repo_git -C "$target" fetch --no-tags --no-recurse-submodules origin "$remote_ref" \
+    || fail "fetch failed for $PIN_REV; check the revision, repository access, and token expiry"
+  commit=$(resolve_commit FETCH_HEAD) || fail "revision is not a commit: $PIN_REV"
+  if [[ $PIN_REV =~ ^[a-fA-F0-9]{40}$ && $commit != "$remote_ref" ]]; then
+    fail "fetch did not return the requested commit: $PIN_REV"
+  fi
+fi
+git -C "$target" checkout --quiet --no-overwrite-ignore --no-recurse-submodules --detach "$commit" \
+  || fail "could not check out $PIN_REV"
 if [[ $target != "$CHECKOUT" ]]; then mv -T -- "$target" "$CHECKOUT"; fi
 say "PASS factory-config at $commit ($PIN_REV)"
 
@@ -343,7 +366,8 @@ fi
 # Only probe the configured worker, without accepting new host keys or using a forwarded agent.
 worker_ready=0
 if "$SSH_BIN" -o BatchMode=yes -o StrictHostKeyChecking=yes \
-    -o ConnectTimeout=8 -o IdentityAgent=none -o ForwardAgent=no -- "$WORKER" true 9<&-; then
+    -o UpdateHostKeys=no -o ControlPath=none -o ConnectTimeout=8 \
+    -o IdentityAgent=none -o ForwardAgent=no -- "$WORKER" true 9<&-; then
   worker_ready=1
   say "PASS SSH to $WORKER"
 else
@@ -352,10 +376,16 @@ fi
 
 # Verify the runtime and credentials before even installing or reloading units.
 run_control() { (cd "$CHECKOUT" && "$DEVENV_BIN" --profile control shell -- "$@" 9<&-); }
-run_control python3 --version || fail 'control profile failed to build; check Nix and cache configuration'
+run_control python3 -c 'import sys
+for path in sys.argv[1:]:
+    with open(path, "rb") as source:
+        compile(source.read(), path, "exec")
+' coordinator/coordinator.py dashboard/dashboard.py \
+  || fail 'control profile or service entrypoint check failed; check the revision, Nix, and cache configuration'
 app_ready=0
 if [[ -n ${config[FACTORY_APP_ID]-} && -n ${config[FACTORY_APP_INSTALLATION_ID]-} && -r ${config[FACTORY_APP_KEY]:-} ]]; then
-  if run_control contrib/mint-app-token.sh --app-id "${config[FACTORY_APP_ID]}" \
+  if [[ -n ${config[FACTORY_CONTROL_MINT_BIN]-contrib/mint-app-token.sh} ]] &&
+      run_control "${config[FACTORY_CONTROL_MINT_BIN]-contrib/mint-app-token.sh}" --app-id "${config[FACTORY_APP_ID]}" \
       --installation-id "${config[FACTORY_APP_INSTALLATION_ID]}" \
       --key "${config[FACTORY_APP_KEY]}" --repos "$ALLOWED_REPO" --role control >/dev/null; then
     app_ready=1
@@ -398,6 +428,15 @@ RestartSec=15
 WantedBy=default.target
 EOF
 }
+# Check activation prerequisites before replacing any service files.
+manager_ready=0
+if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+  manager_ready=1
+fi
+if (( DO_START )); then
+  (( manager_ready )) || fail '--start needs an accessible systemd user manager'
+  command -v loginctl >/dev/null || fail '--start needs loginctl'
+fi
 UNIT_DIR="$HOME/.config/systemd/user"
 [[ ! -L $UNIT_DIR ]] || fail "refusing symlink at $UNIT_DIR"
 mkdir -p -- "$UNIT_DIR"
@@ -408,14 +447,12 @@ render_unit 'Factory dashboard (loopback web overview)' dashboard/dashboard.py >
 write_file "$UNIT_DIR/$UNIT" 644 < "$WORK/$UNIT"
 write_file "$UNIT_DIR/$DASH_UNIT" 644 < "$WORK/$DASH_UNIT"
 
-if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+if (( manager_ready )); then
   systemctl --user daemon-reload || fail 'could not reload the systemd user manager'
 else
-  (( ! DO_START )) || fail '--start needs an accessible systemd user manager'
   warn 'systemd --user unavailable; unit files were written but not loaded'
 fi
 if (( DO_START )); then
-  command -v loginctl >/dev/null || fail '--start needs loginctl'
   run_user=$(id -un)
   if [[ $(loginctl show-user "$run_user" -p Linger --value 2>/dev/null) != yes ]]; then
     loginctl enable-linger "$run_user" || fail "could not enable linger for $run_user"
