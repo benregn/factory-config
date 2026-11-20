@@ -69,11 +69,11 @@ class DashboardActionsTest(DashboardHarness):
 
     def test_confirm_expires(self):
         nonce = self.srv.dash.nonce
+        self.srv.dash._confirmations.clock = lambda: 0
         code, body = self.srv.post(
             {"action": "stop", "job_id": "1", "nonce": nonce})
         token = self.confirm_token(body)
-        ts, fields = self.srv.dash._confirms[token]
-        self.srv.dash._confirms[token] = (ts - 9999, fields)
+        self.srv.dash._confirmations.clock = lambda: 9999
         code, body = self.srv.post(
             {"nonce": nonce, "confirmed": "1", "confirm_id": token})
         self.assertEqual(code, 400)

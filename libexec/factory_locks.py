@@ -7,7 +7,13 @@ import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
+
+if TYPE_CHECKING:
+    if __package__:
+        from .factory_job import Out
+    else:
+        from factory_job import Out
 
 if __package__:
     from .factory_files import _atomic_json, _json_file, utcnow
@@ -58,7 +64,7 @@ def _remove_lock(lock: Path) -> None:
 
 
 def lock_acquire(lock: Path, *, verb: str, pid: int, wait: float,
-                 out: Any, label: str, target: str = "") -> None:
+                 out: Out, label: str, target: str = "") -> None:
     """Take `lock` or fail. Reclaim stale locks without racing another
     process between mkdir and publishing its holder."""
     deadline = time.monotonic() + max(wait, 0.0)

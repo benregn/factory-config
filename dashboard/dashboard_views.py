@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from .dashboard_render import ago, badge, deadline_cell, esc, iso_z, link, parse_iso
 
 
-def overview(jobs, unit, probe, pending, run_table, db_path, token_refresh_seconds, in_flight):
+def overview(*, jobs, unit, probe, pending, run_table, db_path, token_refresh_seconds, in_flight):
     token = "n/a"
     running = [j for j in jobs if j["state"] in in_flight]
     pushed = [parse_iso(j["token_pushed_at"]) for j in running]

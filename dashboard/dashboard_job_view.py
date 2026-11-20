@@ -4,12 +4,12 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
-from libexec import factory_status as factory_job
+from libexec import factory_status
 from .dashboard_assets import LOG_JS
 from .dashboard_render import badge, button, esc, hidden, link
 
 
-def job_detail(j, job_id, detail, nonce):
+def job_detail(*, j, job_id, detail, nonce):
     """Render one job page. `detail` carries the worker reads the page
     needs — snapshot, resolved run, status, checkpoints — so this
     function renders and never reads."""
@@ -83,9 +83,9 @@ def job_detail(j, job_id, detail, nonce):
             )
         else:
             st = detail.status
-            phase = factory_job.extract_phase(st)
-            term = factory_job.terminal_result(st)
-            urls = factory_job.collect_urls(st)
+            phase = factory_status.extract_phase(st)
+            term = factory_status.terminal_result(st)
+            urls = factory_status.collect_urls(st)
             run_html += (
                 f"<h2>run <span class='mut'>{esc(run_id)}</span>"
                 f"</h2><dl class='kv'>"
@@ -93,9 +93,9 @@ def job_detail(j, job_id, detail, nonce):
             )
             if term is not None:
                 run_html += (
-                    f"<dt>terminal</dt><dd>{esc(factory_job.term_text(term))}</dd>"
+                    f"<dt>terminal</dt><dd>{esc(factory_status.term_text(term))}</dd>"
                 )
-            lin = factory_job.get_lineage(st)
+            lin = factory_status.get_lineage(st)
             if lin.get("resumedFrom") or lin.get("successorRunId"):
                 run_html += (
                     f"<dt>lineage</dt><dd>"

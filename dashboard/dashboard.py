@@ -56,7 +56,6 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import re
 import secrets
 import sqlite3
@@ -66,24 +65,22 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 if not __package__:
     sys.path.insert(0, str(_REPO))
 
-from dashboard.dashboard_actions import (ACTION_LIMIT, Action, ActionQueue, ConfirmationStore,
-                                         build_action, peek_run_id, resolved_run_id)  # noqa: E402
+from dashboard.dashboard_actions import (Action, ActionQueue, ConfirmationStore,
+                                         build_action)  # noqa: E402
 from dashboard import dashboard_worker_reads  # noqa: E402
-from dashboard.dashboard_assets import LOG_JS  # noqa: E402
 from dashboard.dashboard_views import overview  # noqa: E402
 from dashboard.dashboard_job_view import job_detail  # noqa: E402
-from dashboard.dashboard_render import (utcnow, parse_iso, iso_z, ago, deadline_cell,
-                                        esc, link, badge, page, confirm_page)  # noqa: E402
+from dashboard.dashboard_render import (esc, link, badge, page, confirm_page)  # noqa: E402
 
-from libexec import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
-from coordinator.coordinator import (ISSUE_URL_RE, Config, FactoryError, Runner,
+from libexec import factory_job  # noqa: E402
+from coordinator.coordinator import (Config, FactoryError, Runner,
                                      TransientError)  # noqa: E402
 
 COORDINATOR_PY = Path(
@@ -152,8 +149,6 @@ class Dash:
         # and resolved targets captured at preview time. Single-use —
         # confirm_take pops it whether or not the action proceeds.
         self._confirmations = ConfirmationStore(CONFIRM_SECONDS)
-        self._confirms = self._confirmations.items
-        self._confirms_lock = self._confirmations.lock
 
     def confirm_issue(self, pending: dict) -> str:
         return self._confirmations.issue(pending)
@@ -355,9 +350,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _overview(self) -> None:
         d = self.d
-        body = overview(d.jobs(), d.coordinator_unit(), d.worker_probe(),
-                        d.outbox_pending, d.run_table, d.cfg.db_path,
-                        d.cfg.token_refresh_seconds, IN_FLIGHT)
+        body = overview(jobs=d.jobs(), unit=d.coordinator_unit(), probe=d.worker_probe(),
+                        pending=d.outbox_pending, run_table=d.run_table, db_path=d.cfg.db_path,
+                        token_refresh_seconds=d.cfg.token_refresh_seconds, in_flight=IN_FLIGHT)
         self._html("overview", body, refresh=d.refresh_seconds)
 
     def _job(self, job_id: int, fresh: bool = False) -> None:
@@ -367,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
             self._html("job", "<p>no such job</p>", status=404)
             return
         detail = d.job_detail_reads(j, fresh=fresh)
-        body = job_detail(j, job_id, detail, d.nonce)
+        body = job_detail(j=j, job_id=job_id, detail=detail, nonce=d.nonce)
         self._html(f"job {j['submission_key']}", body)
 
     def _logtail(self, job_id: int, shown_run: str) -> None:

@@ -31,7 +31,8 @@ _spec = importlib.util.spec_from_file_location(
 dashboard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dashboard)
 
-from coordinator.coordinator import SCHEMA, Config  # noqa: E402
+from coordinator.coordinator import Config  # noqa: E402
+from coordinator.factory_storage import SCHEMA  # noqa: E402
 
 STUB_SSH = r"""#!/usr/bin/env bash
 set -uo pipefail

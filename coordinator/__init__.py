@@ -1,0 +1,1 @@
+"""Factory coordinator package."""

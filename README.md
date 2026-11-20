@@ -11,13 +11,16 @@ factory-config/
   profiles/factory/devenv.nix              # defines profiles.factory; importing does not activate it
   profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
+  coordinator/factory_*.py                # config, models, storage, transport
   coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
   dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
+  dashboard/dashboard_*.py                  # actions, rendering, assets and worker reads
   nix/packages.nix                         # pinned zeroshot 16.0.0, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
                                            # (+ the factory.job/v1 machine contract)
+  libexec/factory_*.py                     # worker primitives and extracted workflows
   bin/factory-git-credential               # git credential helper (plumbing, not a workflow command)
   runtime/pi.json.in                       # worker/acceptance/code/deliver runtime plan template
   resources/                               # audited shared extension + role skills
@@ -34,14 +37,15 @@ factory-config/
 
 ## Tests
 
-Run each discovery root explicitly; root-level unittest discovery finds only
-the dashboard suite:
+Run all discovery roots in separate processes:
 
 ```sh
-python3 -m unittest discover -s tests -q
-python3 -m unittest discover -s dashboard -q
-python3 -m unittest discover -s coordinator -q
+python3 tests/run_all.py
 ```
+
+The runner works from any working directory and reports a failure if any suite
+fails. Root-level `unittest discover` does not include the worker tests; use
+the runner for a complete result.
 
 The worker's `FACTORY_JOB_IMPL` override points to an entry script. When
 using an override from this version, deploy all accompanying `factory_*.py`

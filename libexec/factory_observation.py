@@ -4,7 +4,13 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    if __package__:
+        from .factory_job import Ctx
+    else:
+        from factory_job import Ctx
 
 if __package__:
     from .factory_files import _json_file, parse_iso, utcnow
@@ -18,7 +24,7 @@ else:
 CONTRACT = "factory.job/v1"
 _TERM_BAD = re.compile(r"(?i)fail|stop|cancel|abort|error")
 
-def build_observation(job: Path, ctx: Any, zs_major) -> dict[str, Any]:
+def build_observation(job: Path, ctx: Ctx, zs_major) -> dict[str, Any]:
     """Assemble factory.job/v1 from the post-reconcile receipt, meta, and
     this pass's run-status observation."""
     receipt = _json_file(job / "receipt.json")

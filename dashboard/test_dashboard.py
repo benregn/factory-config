@@ -19,6 +19,19 @@ class DashboardReadViewsTest(DashboardHarness):
                                 env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_coordinator_support_and_dashboard_share_module_identity(self):
+        code = ("import coordinator.coordinator_test_support as support; "
+                "import dashboard.dashboard_test_support as dashboard; "
+                "from coordinator.coordinator import Config, State; "
+                "assert support.Config is dashboard.Config is Config; "
+                "assert support.State is State")
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run([sys.executable, "-c", code],
+                                cwd=Path(__file__).resolve().parent.parent,
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_script_starts_from_another_directory(self):
         script = Path(__file__).resolve().parent / "dashboard.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -37,8 +50,10 @@ class DashboardReadViewsTest(DashboardHarness):
         calls = []
         jobs = [{"state": "running", "token_pushed_at": "2026-01-01T00:00:00"}]
         with self.assertRaises(TypeError):
-            dashboard.overview(jobs, "unit", "probe", lambda: calls.append("outbox"),
-                               lambda: calls.append("runs"), "db", 2400, {"running"})
+            dashboard.overview(jobs=jobs, unit="unit", probe="probe",
+                               pending=lambda: calls.append("outbox"),
+                               run_table=lambda: calls.append("runs"), db_path="db",
+                               token_refresh_seconds=2400, in_flight={"running"})
         self.assertEqual(calls, [])
 
     def test_overview_lists_jobs_by_group(self):

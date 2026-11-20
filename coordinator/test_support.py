@@ -18,9 +18,9 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
-from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from coordinator.worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
+from coordinator.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
 # The fake worker always admits run id "run-42"; its delivery head is the

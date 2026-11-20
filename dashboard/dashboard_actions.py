@@ -6,7 +6,10 @@ import re
 import secrets
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .dashboard import Dash
 
 from coordinator.coordinator import ISSUE_URL_RE
 from coordinator.factory_transport import FactoryError, TransientError
@@ -18,24 +21,25 @@ ACTION_LIMIT = 50
 class ConfirmationStore:
     """Single-use, time-limited server-side action confirmations."""
 
-    def __init__(self, ttl: int) -> None:
+    def __init__(self, ttl: int, clock: Callable[[], float] = time.time) -> None:
         self.ttl = ttl
+        self.clock = clock
         self.items: dict[str, tuple[float, dict]] = {}
         self.lock = threading.Lock()
 
     def issue(self, pending: dict) -> str:
         token = secrets.token_hex(8)
         with self.lock:
-            self.items[token] = (time.time(), pending)
+            self.items[token] = (self.clock(), pending)
             for k, (ts, _) in list(self.items.items()):
-                if time.time() - ts > self.ttl:
+                if self.clock() - ts > self.ttl:
                     del self.items[k]
         return token
 
     def take(self, token: str) -> dict | None:
         with self.lock:
             hit = self.items.pop(token, None)
-        if not hit or time.time() - hit[0] > self.ttl:
+        if not hit or self.clock() - hit[0] > self.ttl:
             return None
         return hit[1]
 
@@ -92,7 +96,7 @@ class ActionQueue:
 
 
 
-def peek_run_id(d: Any, j: dict, fresh: bool = False) -> str:
+def peek_run_id(d: Dash, j: dict, fresh: bool = False) -> str:
     """Receipt runId if bound, else the coordinator row, else "" — no
     drift check; used where "" is a valid expectation."""
     rrid = ""
@@ -102,7 +106,7 @@ def peek_run_id(d: Any, j: dict, fresh: bool = False) -> str:
     return rrid or j.get("run_id") or ""
 
 
-def resolved_run_id(d: Any, j: dict, fresh: bool = False) -> str:
+def resolved_run_id(d: Dash, j: dict, fresh: bool = False) -> str:
     """Same rule as the job page: receipt runId is worker truth, the
     coordinator row is the fallback, disagreement is drift and blocks."""
     rrid = ""
@@ -122,7 +126,7 @@ def resolved_run_id(d: Any, j: dict, fresh: bool = False) -> str:
 
 
 def build_action(
-    d: Any, fields: dict, stored: dict | None
+    d: Dash, fields: dict, stored: dict | None
 ) -> tuple[str, str, object, dict]:
     """(label, shown command, thunk, resolved targets).
 

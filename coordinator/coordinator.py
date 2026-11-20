@@ -26,31 +26,24 @@ from __future__ import annotations
 
 if __package__:
     from .factory_config import Config
-    from .factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
+    from .factory_models import (State, IN_FLIGHT_STATES, JOB_CONTRACT,
                                  Job, utcnow, iso, parse_iso)
-    from .factory_storage import SCHEMA, Database
+    from .factory_storage import Database
     from .factory_transport import FactoryError, TransientError, Runner
 else:
     from factory_config import Config
-    from factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
+    from factory_models import (State, IN_FLIGHT_STATES, JOB_CONTRACT,
                                 Job, utcnow, iso, parse_iso)
-    from factory_storage import SCHEMA, Database
+    from factory_storage import Database
     from factory_transport import FactoryError, TransientError, Runner
 
 import argparse
 import hashlib
 import json
-import os
 import re
-import shlex
-import sqlite3
-import subprocess
 import sys
 import time
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from enum import StrEnum
-from pathlib import Path
+from datetime import timedelta
 from typing import Any
 
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")

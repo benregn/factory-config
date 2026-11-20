@@ -18,11 +18,11 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from coordinator.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
-from test_support import *  # noqa: F403
+from coordinator.test_support import *  # noqa: F403
 
 class CoordinatorHarness(unittest.TestCase):
     def setUp(self) -> None:

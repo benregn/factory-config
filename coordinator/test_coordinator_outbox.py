@@ -1,4 +1,8 @@
-from coordinator_test_support import *  # noqa: F403
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from coordinator.coordinator_test_support import *  # noqa: F403, E402
 
 
 class CoordinatorOutboxTest(CoordinatorHarness):
