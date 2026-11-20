@@ -240,11 +240,16 @@ case "$1" in
     case "$*" in
       *pulls/*/reviews*)   printf '%s' "${GH_FEEDBACK_REVIEWS:-[]}" ;;
       *pulls/*/comments*)  printf '%s' "${GH_FEEDBACK_INLINE:-[]}" ;;
-      *issues/*/comments*) printf '%s' "${GH_FEEDBACK_COMMENTS:-[]}" ;;
+      *issues/*/comments*)
+        if [[ "$*" = *' --paginate'* ]]; then
+          printf '%s' "${GH_FEEDBACK_COMMENTS:-[]}"
+        else
+          printf '%s\n' "${GH_FEEDBACK_COMMENTS:-[]}" | head -1
+        fi ;;
       *) exit 0 ;;
     esac ;;
   issue)
-    echo '{"number":5,"title":"Fix thing","body":"do it","url":"https://github.com/o/r/issues/5","author":{"login":"t"},"labels":[],"state":"OPEN","createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z"}' ;;
+    printf '{"number":%s,"title":"Fix thing","body":"do it","url":"https://github.com/o/r/issues/%s"}\n' "$3" "$3" ;;
   pr)
     case "$2" in
       list) printf '%s' "${GH_PR_LIST:-[]}" ;;
