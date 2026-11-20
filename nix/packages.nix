@@ -47,16 +47,15 @@ let
 
   system = pkgs.stdenv.hostPlatform.system;
   zsTarget =
-    zeroshotRelease.${system} or (throw
-      "factory: no pinned zeroshot binary for ${system}; extend zeroshotRelease in nix/packages.nix");
+    zeroshotRelease.${system}
+      or (throw "factory: no pinned zeroshot binary for ${system}; extend zeroshotRelease in nix/packages.nix");
 
   zeroshot = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "zeroshot";
     version = versions.zeroshot;
 
     src = pkgs.fetchurl {
-      url =
-        "https://github.com/the-open-engine/zeroshot/releases/download/v${finalAttrs.version}/zeroshot-v${finalAttrs.version}-${zsTarget.target}.tar.gz";
+      url = "https://github.com/the-open-engine/zeroshot/releases/download/v${finalAttrs.version}/zeroshot-v${finalAttrs.version}-${zsTarget.target}.tar.gz";
       inherit (zsTarget) sha256;
     };
 
@@ -77,16 +76,18 @@ let
 
     doInstallCheck = true;
     installCheckPhase = ''
-      $out/bin/zeroshot --version | grep -F "${finalAttrs.version}" >/dev/null
-      test -x $out/libexec/restic
+      runHook preInstallCheck
+      version="$($out/bin/zeroshot --version)"
+      test "$version" = "zeroshot ${finalAttrs.version}"
+      $out/libexec/restic version
+      runHook postInstallCheck
     '';
 
     meta.mainProgram = "zeroshot";
   });
 
   piTarball = pkgs.fetchurl {
-    url =
-      "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-${versions.pi}.tgz";
+    url = "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-${versions.pi}.tgz";
     hash = "sha512-xNDZ5kqowO6Z03FS2gwAkPEGk1ssxVcYKQ6qZId84mFEvwACvvyc2l0vAMOS+c5zvxLRMLBE9r4y44IGYkMJaQ==";
   };
 
@@ -102,6 +103,7 @@ let
     pname = "pi-coding-agent";
     version = versions.pi;
     src = piSrc;
+    nodejs = piNode;
 
     npmDepsHash = "sha256-7lexpEvkAZ9dbqLdMebzLzkKGx2/IP313jgNlpQIC94=";
 
@@ -119,7 +121,12 @@ let
       cp -R . "$out/lib/node_modules/@earendil-works/pi-coding-agent"
       makeBinaryWrapper ${piNode}/bin/node $out/bin/pi \
         --add-flags "$out/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" \
-        --prefix PATH : ${lib.makeBinPath [ pkgs.ripgrep pkgs.fd ]} \
+        --prefix PATH : ${
+          lib.makeBinPath [
+            pkgs.ripgrep
+            pkgs.fd
+          ]
+        } \
         --set-default PI_SKIP_VERSION_CHECK 1 \
         --set-default PI_TELEMETRY 0
       runHook postInstall
@@ -127,7 +134,10 @@ let
 
     doInstallCheck = true;
     installCheckPhase = ''
-      HOME=$TMPDIR $out/bin/pi --version | grep -F "${finalAttrs.version}" >/dev/null
+      runHook preInstallCheck
+      version="$(HOME=$TMPDIR $out/bin/pi --version)"
+      test "$version" = "${finalAttrs.version}"
+      runHook postInstallCheck
     '';
 
     meta.mainProgram = "pi";
@@ -136,7 +146,18 @@ let
   tools = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "factory-tools";
     version = versions.tools;
-    src = lib.cleanSource ../.;
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../README.md
+        ../bin/factory
+        ../bin/factory-git-credential
+        ../docs
+        ../libexec/factory_job.py
+        ../resources
+        ../runtime
+      ];
+    };
 
     dontBuild = true;
 
@@ -155,11 +176,13 @@ let
 
     doInstallCheck = true;
     installCheckPhase = ''
+      runHook preInstallCheck
       test -x $out/bin/factory
       test -f $out/share/factory/runtime/pi.json.in
       test -f $out/share/factory/resources/extensions/common.ts
       test -f $out/share/factory/libexec/factory_job.py
       ${pkgs.jq}/bin/jq -e . $out/share/factory/runtime/pi.json.in >/dev/null
+      runHook postInstallCheck
     '';
 
     meta.mainProgram = "factory";
@@ -167,18 +190,25 @@ let
 
   # `gh` replacement for the factory profile: answers instance-wide API calls
   # (meta, graphql) that repo-scoped GitHub proxies cannot serve. The real gh
-  # stays in the closure through the @REAL_GH@ reference; every other call is
-  # exec'd through unchanged. Low priority: in envs that also carry a real gh
-  # (e.g. profiles.control over the dev shell), the real gh must win — the
-  # shim only serves proxy-scoped worker environments.
-  ghShim = pkgs.lib.lowPrio (pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
-    mkdir -p $out/bin
-    substitute ${../bin/gh-repo-proxy-shim} $out/bin/gh \
-      --replace-fail "@REAL_GH@" "${pkgs.gh}/bin/gh"
-    chmod 755 $out/bin/gh
-  '');
+  # stays in the closure through the @REAL_GH@ reference. Give the shim
+  # priority over a consuming project's ordinary gh only in profiles.factory.
+  ghShim = lib.hiPrio (
+    pkgs.runCommand "gh-repo-proxy-shim-${versions.tools}" { } ''
+      mkdir -p $out/bin
+      substitute ${../bin/gh-repo-proxy-shim} $out/bin/gh \
+        --replace-fail "@REAL_GH@" "${pkgs.gh}/bin/gh"
+      chmod 755 $out/bin/gh
+    ''
+  );
 
 in
 {
-  inherit zeroshot pi tools ghShim versions piNode;
+  inherit
+    zeroshot
+    pi
+    tools
+    ghShim
+    versions
+    piNode
+    ;
 }

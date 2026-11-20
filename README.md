@@ -7,7 +7,7 @@ guide. It contains **no secrets and nothing mutable**.
 
 ```
 factory-config/
-  devenv.nix / devenv.yaml / devenv.lock   # development shell for the factory itself
+  devenv.nix / devenv.yaml / devenv.lock   # selects the factory or control environment
   profiles/factory/devenv.nix              # defines profiles.factory; importing does not activate it
   profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
@@ -287,15 +287,25 @@ check and sweeps directly. Other flags: `--dry-run`, `--keep-checkout`,
 
 Only while idle: bump versions/hashes in `nix/packages.nix` (zeroshot
 SHA256SUMS, pi tarball integrity + vendored lockfile), test in this repo's own
-`devenv shell`/`devenv test`, commit+tag, then let the project's lock move to
+`devenv --profile factory test`, commit+tag, then let the project's lock move to
 the new revision. Never run an unpinned updater (`pi update`, `zeroshot
 self-update`) against the store packages. Keep the previous closure's GC root
 until its jobs are swept (`factory done` releases job roots).
 
+## Developing this repository
+
+Use `devenv --profile factory shell` for the worker tools, and
+`devenv --profile control shell` for the coordinator and dashboard. A plain
+shell here does not load either set of tools. `devenv --profile factory test`
+and `devenv --profile control test` smoke-test the two environments.
+
+This repository's nixpkgs pin supports Linux and Apple Silicon macOS, not
+Intel macOS (`x86_64-darwin`). The Zeroshot package still has an Intel release
+entry for consumers on a compatible nixpkgs pin.
+
 ## devenv version
 
-Pin **2.4.0** (`v2.4.0` is the newest tag upstream at pin time; the spec's ≥2.4.1
-does not exist yet). YAML `imports:` of a private input path is avoided on
-purpose — it resolves eagerly and would make CI fetch the private repo; the
-conditional `fetchTree` import in `devenv.nix` is the supported pattern on this
-release. Re-verify when 2.4.1+ ships.
+The bootstrap scripts pin **2.4.0**. On that version, YAML `imports:`
+resolves private input paths eagerly. Use the conditional
+`inputs.software-factory` import in `devenv.nix` so CI with an up-to-date
+lockfile can evaluate without credentials for the factory repo.
