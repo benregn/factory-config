@@ -68,20 +68,22 @@ whose truth is merely unclear. `status --json` is an alias.
 from __future__ import annotations
 
 if __package__:
-    from .factory_done import DoneDependencies, cmd_done as _cmd_done
+    from .factory_done import complete_job
     from .factory_observation import CONTRACT, build_observation as _build_observation
     from .factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
                                  run_terminal, terminal_result, term_text)
     from .factory_resources import cmd_repo_resources
-    from .factory_files import _atomic_json, _json_file, parse_iso, utcnow
+    from .factory_files import (_atomic_json, _json_file, _json_maybe,
+                                _ledger_run_id, parse_iso, utcnow)
     from .factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 else:
-    from factory_done import DoneDependencies, cmd_done as _cmd_done
+    from factory_done import complete_job
     from factory_observation import CONTRACT, build_observation as _build_observation
     from factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
                                 run_terminal, terminal_result, term_text)
     from factory_resources import cmd_repo_resources
-    from factory_files import _atomic_json, _json_file, parse_iso, utcnow
+    from factory_files import (_atomic_json, _json_file, _json_maybe,
+                               _ledger_run_id, parse_iso, utcnow)
     from factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 
 import hashlib
@@ -161,13 +163,6 @@ def _run(argv: list[str], *, env: dict[str, str] | None = None,
         if isinstance(tout, bytes):
             tout = tout.decode(errors="replace")
         return subprocess.CompletedProcess(argv, 124, tout, f"timeout: {te}")
-
-
-def _json_maybe(s: str) -> Any:
-    try:
-        return json.loads(s)
-    except json.JSONDecodeError:
-        return None
 
 
 def cred_host() -> str:
@@ -377,26 +372,6 @@ def lineage_obstruction(out: Out, verb: str, run_id: str,
         out.note(f"resume lineage terminal "
                  f"({len(chain)} runs): {', '.join(chain)}")
     return chain, runs
-
-
-def _ledger_run_id(job: Path) -> str:
-    """The newest runId in the job's runs ledger — the delivery identity
-    of the last round that actually bound a run. Receipts are per-round:
-    a rework round that dies before submitting leaves a receipt with no
-    runId, and must not erase the evidence that an earlier round
-    delivered."""
-    try:
-        lines = (job / "runs.jsonl").read_text().splitlines()
-    except OSError:
-        return ""
-    run_id = ""
-    for line in lines:
-        rec = _json_maybe(line)
-        rid = ((rec.get("receipt") or {}).get("runId")
-               if isinstance(rec, dict) else None)
-        if rid:
-            run_id = rid
-    return run_id
 
 
 # ------------------------------------------------------------- reconcile --
@@ -923,14 +898,61 @@ def cmd_lineage_check(args: list[str], out: Out) -> int:
 
 
 def cmd_done(args: list[str], out: Out) -> int:
-    deps = DoneDependencies(
-        jobs_root=JOBS_ROOT, job_lock_name=JOB_LOCK_NAME,
-        state_dir=STATE_DIR, work_root=WORK_ROOT, live_jobs=live_jobs,
-        list_known_jobs=_list_known_jobs, json_maybe=_json_maybe,
-        ledger_run_id=_ledger_run_id, run=_run,
-        lineage_obstruction=lineage_obstruction, gh_authed=gh_authed,
-        cred_host=cred_host, zs_major=zs_major)
-    return _cmd_done(args, out, deps)
+    """`factory done [JOB_DIR] [--force] [--no-archive] [--keep-checkout]
+    [--dry-run] [--expect-run=RUN]` — the CLI owns the arguments and the
+    target; the completion module owns the lock, the gates and the sweep."""
+    force = 0
+    archive = 1
+    keep_checkout = dry_run = False
+    expect: str | None = None
+    arg = None
+    for a in args:
+        if a == "--force":
+            force = 1
+        elif a == "--no-archive":
+            archive = 0
+        elif a == "--keep-checkout":
+            keep_checkout = True
+        elif a == "--dry-run":
+            dry_run = True
+        elif a.startswith("--expect-run="):
+            expect = a.split("=", 1)[1]
+            if not expect:
+                out.fail("done: --expect-run requires a non-empty "
+                         "run id")
+        elif a in ("-h", "--help"):
+            print("factory done JOB_DIR [--force] [--no-archive] "
+                  "[--keep-checkout] [--dry-run] [--expect-run=RUN]",
+                  file=sys.stderr)
+            return 0
+        elif a.startswith("-"):
+            out.fail(f"done: unknown flag {a}")
+        elif arg is None:
+            arg = a
+        else:
+            out.fail(f"done: unexpected argument {a}")
+    if not arg:
+        live = live_jobs()
+        if len(live) == 1:
+            arg = str(live[0][0])
+            out.note(f"defaulting to the one live job: {arg}")
+        else:
+            print(f"done: pass a job dir ({len(live)} live); known jobs:",
+                  file=sys.stderr)
+            _list_known_jobs(lambda m: print(m, file=sys.stderr))
+            return 1
+    job = Path(os.path.expanduser(arg.rstrip("/")))
+    if not (job / "receipt.json").exists():
+        out.fail(f"done: {job} is not a factory job directory")
+    if not str(job).startswith(str(JOBS_ROOT) + os.sep):
+        out.fail(f"done: refusing to sweep outside {JOBS_ROOT}")
+    return complete_job(job, expect=expect, force=bool(force),
+                        archive=bool(archive), keep_checkout=keep_checkout,
+                        dry_run=dry_run, out=out, lock_name=JOB_LOCK_NAME,
+                        state_dir=STATE_DIR, work_root=WORK_ROOT, run=_run,
+                        lineage_obstruction=lineage_obstruction,
+                        gh_authed=gh_authed, cred_host=cred_host,
+                        zs_major=zs_major)
 
 
 def main(argv: list[str]) -> int:

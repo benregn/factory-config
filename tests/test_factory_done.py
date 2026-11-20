@@ -66,6 +66,14 @@ class FactoryJobDoneTest(unittest.TestCase):
             capture_output=True, text=True,
             env={**self.env, **extra_env})
 
+    def _done_args(self, *args: str,
+                   **extra_env: str) -> subprocess.CompletedProcess:
+        """`factory done` without a job dir — the CLI's own selection."""
+        return subprocess.run(
+            [sys.executable, str(IMPL), "done", *args],
+            capture_output=True, text=True,
+            env={**self.env, **extra_env})
+
     def _list_file(self, *runs: dict) -> str:
         f = Path(self.tmp.name) / "zs-list.json"
         f.write_text(json.dumps({"runs": list(runs)}))
@@ -258,6 +266,94 @@ class FactoryJobDoneTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn("never submitted", p.stdout + p.stderr)
         self.assertTrue(job.exists())
+
+    # ------------------------------------------------------------- CLI ---
+    def test_done_defaults_to_the_one_live_job(self):
+        # No job dir given: the CLI picks the one live job itself and
+        # says so — the completion module never sees the ambiguity.
+        job = self._job()
+        (job / "receipt.json").write_text(json.dumps(
+            {"state": "active", "submissionKey": job.name,
+             "runId": "run-7"}))
+        p = self._done_args(
+            "--dry-run",
+            ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn(f"defaulting to the one live job: {job}", p.stdout)
+        self.assertIn("dry-run: would rm -rf", p.stdout)
+
+    def test_done_without_target_lists_known_jobs(self):
+        # No live job: no target is a diagnostic with the known jobs
+        # listed, not a refusal to sweep something.
+        job = self._job()
+        p = self._done_args()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("done: pass a job dir (0 live)", p.stderr)
+        self.assertIn(str(job), p.stderr)
+        self.assertTrue(job.exists())
+
+    def test_done_help_lists_the_accepted_flags(self):
+        p = self._done_args("--help")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("factory done JOB_DIR", p.stderr)
+        for flag in ("--force", "--no-archive", "--keep-checkout",
+                     "--dry-run", "--expect-run"):
+            self.assertIn(flag, p.stderr)
+
+    def test_done_rejects_a_directory_that_is_not_a_job(self):
+        # An invalid target is refused before any lock or sweep.
+        stray = Path(self.tmp.name) / "not-a-job"
+        stray.mkdir()
+        p = self._done_args(str(stray))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("is not a factory job directory", p.stderr)
+        self.assertFalse((stray / "run.lock").exists())
+
+    def test_done_refuses_a_job_outside_the_jobs_root(self):
+        outside = Path(self.tmp.name) / "elsewhere"
+        outside.mkdir()
+        (outside / "receipt.json").write_text(json.dumps(
+            {"state": "terminal", "submissionKey": "x", "runId": "run-7"}))
+        p = self._done_args(str(outside))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("refusing to sweep outside", p.stderr)
+        self.assertTrue((outside / "receipt.json").exists())
+
+    def test_done_rejects_unknown_flags_and_extra_arguments(self):
+        job = self._job()
+        p = self._done(job, "--nope")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("unknown flag --nope", p.stderr)
+        p = self._done(job, str(job))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("unexpected argument", p.stderr)
+
+    def test_done_dry_run_keeps_job_and_checkout(self):
+        job = self._job()
+        ws = self.work / "r-issue-5-a1"
+        p = self._done(job, "--dry-run",
+                       ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn(f"dry-run: would rm -rf {job}", p.stdout)
+        self.assertTrue(job.exists())
+        self.assertTrue(ws.exists())
+
+    def test_done_releases_the_lock_on_failure(self):
+        # A refusal inside the sweep must not leave the job locked —
+        # the next `done` (or `stop`) has to be able to take it.
+        job = self._job()
+        p = self._done(job, "--expect-run=run-OTHER",
+                       ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(p.returncode, 1)
+        self.assertFalse((job / "run.lock").exists())
+        self.assertTrue((job / "receipt.json").exists())
+
+    def test_done_releases_the_lock_after_a_dry_run(self):
+        job = self._job()
+        p = self._done(job, "--dry-run",
+                       ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertFalse((job / "run.lock").exists())
 
     # ----------------------------------------------------- lineage-check --
     def _lc(self, job: Path, *args: str,
