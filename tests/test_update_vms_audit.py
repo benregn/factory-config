@@ -11,6 +11,13 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "update-vms.sh"
 
 
+def lockfile(rev):
+    return json.dumps({"root": "root", "nodes": {
+        "root": {"inputs": {"software-factory": "software-factory"}},
+        "software-factory": {"locked": {"rev": rev}},
+    }})
+
+
 class UpdateVMsTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -24,7 +31,8 @@ class UpdateVMsTest(unittest.TestCase):
         self.log.touch()
         self.env = dict(os.environ, HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1",
                         GIT_CONFIG_GLOBAL=os.devnull, PATH=f"{self.bin}:{os.environ['PATH']}",
-                        CALL_LOG=str(self.log), FACTORY_CONTROL_HOST="control",
+                        CALL_LOG=str(self.log), CONTROL_CHECKOUT=str(self.home / "control's clone"),
+                        FACTORY_CONTROL_HOST="control",
                         FACTORY_WORKER_HOST="worker", FACTORY_DEVENV_BIN="~/mock bin/devenv",
                         FACTORY_CONTROL_REPO="~/control's clone", FACTORY_WORKER_DRIVER="~/worker clone")
         self.mock("ssh", '''while [ "$1" != -- ]; do shift; done
@@ -34,6 +42,8 @@ exec sh -c "$2"
 ''')
         self.mock("systemctl", '''echo "systemctl $*" >> "$CALL_LOG"
 case "$*" in
+  *WorkingDirectory*coordinator*) printf '%s\\n' "${COORDINATOR_DIR:-$CONTROL_CHECKOUT}" ;;
+  *WorkingDirectory*dashboard*) printf '%s\\n' "${DASHBOARD_DIR:-$CONTROL_CHECKOUT}" ;;
   *' show '*coordinator*) echo "${COORDINATOR_STATE:-loaded}" ;;
   *' show '*dashboard*) echo "${DASHBOARD_STATE:-loaded}" ;;
   *'is-active'*coordinator*) exit "${COORDINATOR_RESULT:-0}" ;;
@@ -43,13 +53,18 @@ esac
         self.mock("journalctl", 'echo "journalctl $*" >> "$CALL_LOG"\nexit "${JOURNAL_RESULT:-0}"\n')
         self.mock("sleep", "exit 0\n")
         self.mock("devenv", '''echo "devenv $*" >> "$CALL_LOG"
+write_lock() {
+  printf '{"root":"root","nodes":{"root":{"inputs":{"software-factory":"software-factory"}},"software-factory":{"locked":{"rev":"%s"}}}}\\n' "$1" > devenv.lock
+}
 case "$*" in
   'update software-factory')
     [ "${BUMP_RESULT:-0}" = 0 ] || exit "$BUMP_RESULT"
     if [ -n "${NEXT_PIN:-}" ]; then
-      printf '{"nodes":{"software-factory":{"locked":{"rev":"%s"}}}}\\n' "$NEXT_PIN" > devenv.lock
+      write_lock "$NEXT_PIN"
     fi ;;
-  '--profile factory shell factory help') exit "${PROFILE_RESULT:-0}" ;;
+  '--profile factory shell factory help')
+    if [ -n "${PROFILE_PIN:-}" ]; then write_lock "$PROFILE_PIN"; fi
+    exit "${PROFILE_RESULT:-0}" ;;
   *) exit 99 ;;
 esac
 ''')
@@ -86,7 +101,7 @@ esac
         return source, origin
 
     def change_pin(self, repo, rev):
-        (repo / "devenv.lock").write_text(json.dumps({"nodes": {"software-factory": {"locked": {"rev": rev}}}}))
+        (repo / "devenv.lock").write_text(lockfile(rev))
         self.git(repo, "add", "devenv.lock")
         self.git(repo, "commit", "-qm", f"pin {rev}")
 
@@ -151,6 +166,15 @@ esac
         self.deploy("--bump", "target repo", error="not at its upstream tip")
         self.assertNotIn("devenv", self.log.read_text())
 
+    def test_bump_does_not_publish_if_hook_changes_committed_pin(self):
+        self.env["NEXT_PIN"] = "new-pin"
+        hook = self.bump / ".git" / "hooks" / "pre-commit"
+        hook.write_text(f"#!/bin/sh\ncat > devenv.lock <<'EOF'\n{lockfile('hook-pin')}\nEOF\ngit add devenv.lock\n")
+        hook.chmod(0o755)
+        before = self.git(self.worker_origin, "rev-parse", "HEAD")
+        self.deploy("--bump", "target repo", error="commit changed the expected pin")
+        self.assertEqual(self.git(self.worker_origin, "rev-parse", "HEAD"), before)
+
     def test_bump_refuses_worker_upstream_with_different_pin(self):
         # Give the alternate upstream the same initial history, but not the bump.
         alt = self.root / "alternate.git"
@@ -171,6 +195,14 @@ esac
         self.env["COORDINATOR_STATE"] = "not-found"
         self.deploy(error="factory-coordinator.service is not loaded")
         self.assertEqual(self.log.read_text().count("ssh "), 1)
+
+    def test_coordinator_in_another_checkout_stops_before_worker_or_push(self):
+        self.env["COORDINATOR_DIR"] = str(self.local)
+        self.change_pin(self.local, "unpublished")
+        before = self.git(self.control_origin, "rev-parse", "HEAD")
+        self.deploy("--push", error="coordinator.service WorkingDirectory does not match")
+        self.assertNotIn("ssh worker", self.log.read_text())
+        self.assertEqual(self.git(self.control_origin, "rev-parse", "HEAD"), before)
 
     def test_worker_only_does_not_require_published_factory_config(self):
         self.change_pin(self.local, "unpublished")
@@ -206,6 +238,30 @@ esac
         self.deploy("--skip-control", error="could not fetch worker upstream")
         self.assertEqual((self.worker / "devenv.lock").read_text(), "dirty lock")
 
+    def test_broken_worker_upstream_stops_before_either_push(self):
+        self.change_pin(self.local, "unpublished")
+        self.git(self.worker, "remote", "set-url", "drivers", str(self.root / "absent.git"))
+        control_tip = self.git(self.control_origin, "rev-parse", "HEAD")
+        bump_tip = self.git(self.worker_origin, "rev-parse", "HEAD")
+        self.env["NEXT_PIN"] = "bumped"
+        self.deploy("--push", "--bump", "target repo", error="could not fetch worker upstream")
+        self.assertEqual(self.git(self.control_origin, "rev-parse", "HEAD"), control_tip)
+        self.assertEqual(self.git(self.worker_origin, "rev-parse", "HEAD"), bump_tip)
+
+    def test_worker_resolves_root_input_instead_of_assuming_a_node_name(self):
+        lock = json.loads(lockfile("wrong-node"))
+        lock["nodes"]["root"]["inputs"].update({"software-factory": ["alias"], "alias": "software-factory_2"})
+        lock["nodes"]["software-factory_2"] = {"locked": {"rev": "resolved-pin"}}
+        (self.bump / "devenv.lock").write_text(json.dumps(lock))
+        self.git(self.bump, "commit", "-qam", "use a differently named node")
+        self.git(self.bump, "push", "-q")
+        self.assertIn("old-pin -> resolved-pin", self.deploy("--skip-control"))
+
+    def test_worker_pin_drift_without_bump_never_restarts_control(self):
+        self.env["PROFILE_PIN"] = "substituted-pin"
+        self.deploy(error="after evaluation has pin substituted-pin, expected old-pin")
+        self.assertNotIn("systemctl --user restart", self.log.read_text())
+
     def test_worker_profile_failure_never_restarts_control(self):
         self.env["PROFILE_RESULT"] = "1"
         self.deploy(error="profile evaluation failed")
@@ -229,10 +285,25 @@ esac
         self.deploy(error="ahead of or diverged from origin/main")
         self.assertNotIn("factory help", self.log.read_text())
 
+    def test_diverged_control_stops_before_publishing(self):
+        self.change_pin(self.control, "vm-only")
+        self.change_pin(self.local, "unpublished")
+        before = self.git(self.control_origin, "rev-parse", "HEAD")
+        self.deploy("--push", error="ahead of or diverged from origin/main")
+        self.assertEqual(self.git(self.control_origin, "rev-parse", "HEAD"), before)
+        self.assertNotIn("factory help", self.log.read_text())
+
     def test_control_reports_coordinator_failure_and_prints_journal(self):
         self.env["COORDINATOR_RESULT"] = "1"
         self.deploy("--skip-worker", error="coordinator.service did not start")
         self.assertIn("journalctl --user -u factory-coordinator.service -n 20", self.log.read_text())
+        self.assertNotIn("restart factory-dashboard.service", self.log.read_text())
+
+    def test_dashboard_in_another_checkout_warns_and_is_not_restarted(self):
+        self.env["DASHBOARD_DIR"] = str(self.local)
+        output = self.deploy("--skip-worker")
+        self.assertIn("dashboard.service WorkingDirectory does not match", output)
+        self.assertIn("coordinator-active", output)
         self.assertNotIn("restart factory-dashboard.service", self.log.read_text())
 
     def test_optional_dashboard_and_journal_failures_are_warnings(self):

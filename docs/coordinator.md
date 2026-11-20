@@ -332,17 +332,21 @@ then control:
 # --rev pins the control checkout to a detached commit
 ```
 
-The worker fast-forwards `_driver` to its configured upstream and evaluates
-its factory profile before control restarts. The worker's `factory` binary
-comes from `software-factory` in `_driver/devenv.lock`; updating the driver
-alone will not pick up new factory code unless that upstream pin changed.
+Before publishing, the script checks that the worker can fast-forward
+`_driver` to its configured upstream. The worker updates and evaluates its
+factory profile before control restarts. It checks that `devenv.lock` still
+has the fetched `software-factory` revision after evaluation. Updating the
+driver alone will not pick up new factory code unless that upstream pin
+changed.
 `--bump` requires a clean tracked target checkout at its upstream tip. It
 runs `devenv update software-factory`, commits only `devenv.lock`, and pushes
 to that upstream. When updating the worker, the script checks that the
 fetched driver contains the resulting pin before changing the checkout.
 
 The control clone normally fast-forwards to the fetched `origin/main` commit
-and restarts the coordinator and, if installed, the dashboard. The script
+and restarts the coordinator and, if installed, the dashboard. The coordinator
+unit must use the selected checkout as its `WorkingDirectory`. A dashboard
+that points elsewhere is left running as-is, with a warning. The script
 refuses dirty VM checkouts, except for ordinary modifications to the worker
 lockfile, which it discards after a successful fetch and fast-forward check.
 Use `--skip-control` or `--skip-worker` to deploy only one VM. `--push`

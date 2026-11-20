@@ -111,8 +111,27 @@ upstream() {
 
 lock_rev() {
   python3 -c 'import json, sys
-rev = json.load(sys.stdin)["nodes"]["software-factory"]["locked"]["rev"]
-if not isinstance(rev, str) or not rev.strip():
+lock = json.load(sys.stdin)
+nodes = lock["nodes"]
+
+# A root input names a node, which may be suffixed or reached via follows.
+def resolve(node, name, seen):
+    key = (node, name)
+    if key in seen:
+        raise ValueError("cycle in lockfile inputs")
+    ref = nodes[node]["inputs"][name]
+    if isinstance(ref, str):
+        return ref
+    if not isinstance(ref, list) or not ref:
+        raise ValueError("invalid lockfile input reference")
+    node = lock["root"]
+    for part in ref:
+        node = resolve(node, part, seen | {key})
+    return node
+
+node = resolve(lock["root"], "software-factory", set())
+rev = nodes[node]["locked"]["rev"]
+if not isinstance(rev, str) or not rev.strip() or len(rev.splitlines()) != 1:
     raise ValueError("missing software-factory revision")
 print(rev)'
 }
@@ -123,6 +142,21 @@ fetch_tip() {
 
 require_ff() {
   git merge-base --is-ancestor HEAD "$1" || fail "$PWD is ahead of or diverged from $2; refusing to update"
+}
+
+unit_uses_checkout() {
+  local dir
+  dir=$(systemctl --user show --property=WorkingDirectory --value "$1") || return 1
+  [[ "$dir" = /* ]] || return 1
+  dir=$(cd -P -- "$dir" && pwd -P) || return 1
+  [ "$dir" = "$PWD" ]
+}
+
+check_coordinator() {
+  local unit=factory-coordinator.service load_state
+  load_state=$(systemctl --user show --property=LoadState --value "$unit") || fail 'cannot query the coordinator user unit'
+  [ "$load_state" = loaded ] || fail "$unit is not loaded (LoadState: $load_state); check bootstrap-control.sh"
+  unit_uses_checkout "$unit" || fail "$unit WorkingDirectory does not match $PWD; check bootstrap-control.sh"
 }
 
 restart_services() {
@@ -137,6 +171,8 @@ restart_services() {
     note 'WARN could not determine dashboard unit status'
   elif [ "$load_state" = not-found ]; then
     note 'note: factory-dashboard.service not installed; re-run bootstrap-control.sh to add it'
+  elif ! unit_uses_checkout "$dashboard"; then
+    note "WARN $dashboard WorkingDirectory does not match $PWD; not restarting it"
   elif systemctl --user restart "$dashboard" && sleep 2 && systemctl --user is-active --quiet "$dashboard"; then
     say 'dashboard-active'
   else
@@ -145,7 +181,7 @@ restart_services() {
 }
 
 remote_main() {
-  local role="$1" phase="$2" repo="$3" value="$4" required="$5" tip old new bin branch
+  local role="$1" phase="$2" repo="$3" value="$4" required="$5" tip old new pin bin branch
   enter_repo "$(home_path "$repo")"
   check_remote_tree "$role"
   if [ "$role" = worker ]; then
@@ -153,12 +189,13 @@ remote_main() {
     if [[ "$bin" != */* ]]; then bin=$(command -v -- "$bin") || fail "devenv not found on PATH: $value"; fi
     [ -x "$bin" ] && [ ! -d "$bin" ] || fail "devenv is not executable: $bin"
     upstream
-    [ "$phase" = deploy ] || return 0
     tip=$(fetch_tip "$upstream_remote" "$upstream_ref") || fail 'could not fetch worker upstream'
     require_ff "$tip" "$upstream_remote/$upstream_ref"
-    if [ -n "$required" ]; then
-      new=$(git show "$tip:devenv.lock" | lock_rev) || fail 'could not read the fetched worker pin'
-      [ "$new" = "$required" ] || fail "worker upstream has pin $new, expected $required; check that --bump targets the driver's upstream"
+    pin=$(git show "$tip:devenv.lock" | lock_rev) || fail 'could not read the fetched worker pin'
+    # Refetch at deploy time to include a bump published after preflight.
+    [ "$phase" = deploy ] || return 0
+    if [ -n "$required" ] && [ "$pin" != "$required" ]; then
+      fail "worker upstream has pin $pin, expected $required; check that --bump targets the driver's upstream"
     fi
     old=$(lock_rev 2>/dev/null < devenv.lock) || old=''
     check_remote_tree worker
@@ -172,17 +209,11 @@ remote_main() {
     [ "$(git rev-parse HEAD)" = "$tip" ] || fail 'worker HEAD changed during the update'
     git log -1 --oneline
     "$bin" --profile factory shell factory help >/dev/null || fail 'worker checkout updated, but profile evaluation failed; control was not restarted'
+    [ "$(git rev-parse HEAD)" = "$tip" ] || fail 'worker HEAD changed during profile evaluation'
+    new=$(lock_rev < devenv.lock) || fail 'could not verify worker pin after evaluation'
+    [ "$new" = "$pin" ] || fail "worker lockfile after evaluation has pin $new, expected $pin"
     say 'profile-eval-ok'
-    if new=$(lock_rev 2>/dev/null < devenv.lock); then
-      if [ -n "$required" ] && [ "$new" != "$required" ]; then
-        fail "worker actually evaluated pin $new, expected $required"
-      fi
-      if [ "$old" != "$new" ]; then say "software-factory pin: ${old:-unknown} -> $new"; else say "software-factory pin: $new (unchanged)"; fi
-    elif [ -n "$required" ]; then
-      fail 'could not verify worker pin after evaluation'
-    else
-      note 'WARN could not read the worker pin after evaluation'
-    fi
+    if [ "$old" != "$new" ]; then say "software-factory pin: ${old:-unknown} -> $new"; else say "software-factory pin: $new (unchanged)"; fi
     return 0
   fi
 
@@ -191,10 +222,14 @@ remote_main() {
     [[ -z "$branch" || "$branch" = refs/heads/main ]] || fail "control checkout is on $branch, not main"
   fi
   case "$phase" in
-    preflight)
-      local load_state
-      load_state=$(systemctl --user show --property=LoadState --value factory-coordinator.service) || fail 'cannot query the coordinator user unit'
-      [ "$load_state" = loaded ] || fail "factory-coordinator.service is not loaded (LoadState: $load_state); check bootstrap-control.sh" ;;
+    preflight) check_coordinator ;;
+    publish-preflight)
+      # Before publishing, the VM may not have the proposed commit yet. It
+      # must be able to fast-forward to the existing tip or the proposed one.
+      tip=$(fetch_tip origin refs/heads/main) || fail 'could not fetch control origin/main'
+      if ! git merge-base --is-ancestor HEAD "$required" 2>/dev/null; then
+        require_ff "$tip" origin/main
+      fi ;;
     plan)
       if [ -n "$value" ]; then
         git fetch --quiet --tags origin >&2
@@ -206,6 +241,7 @@ remote_main() {
         say "$tip"
       fi ;;
     deploy)
+      check_coordinator
       if [ -n "$value" ]; then
         git checkout --detach --no-overwrite-ignore "$required"
       else
@@ -226,7 +262,7 @@ ssh_vm() {
   for arg; do cmd+=" '${arg//\'/\'\\\'\'}'"; done
   {
     printf '%s\n' 'set -euo pipefail' 'unset CDPATH' 'export GIT_TERMINAL_PROMPT=0'
-    declare -f say fail note home_path enter_repo check_remote_tree upstream lock_rev fetch_tip require_ff restart_services remote_main
+    declare -f say fail note home_path enter_repo check_remote_tree upstream lock_rev fetch_tip require_ff unit_uses_checkout check_coordinator restart_services remote_main
     printf '%s\n' 'remote_main "$@" </dev/null'
   } | ssh -T -o BatchMode=yes -o ConnectTimeout=15 -- "$host" "$cmd" || fail "$1 $2 failed on $host"
 }
@@ -240,6 +276,8 @@ bump_preflight() (
   dirty=$(git status --porcelain=v1 --untracked-files=no)
   [ -z "$dirty" ] || fail '--bump needs a clean tracked checkout'
   upstream
+  upstream_tip=$(fetch_tip "$upstream_remote" "$upstream_ref") || fail 'could not fetch bump upstream'
+  [ "$(git rev-parse HEAD)" = "$upstream_tip" ] || fail '--bump checkout is not at its upstream tip; sync it before bumping (or publish a previous bump)'
 )
 
 bump_pin() (
@@ -256,7 +294,13 @@ bump_pin() (
     note "Pin already current: $new"
   else
     git commit -m "Bump software-factory input to ${new:0:7}" -- devenv.lock >&2
-    git push -- "$upstream_remote" "HEAD:$upstream_ref" >&2
+    commit=$(git rev-parse --verify HEAD)
+    [ "$(git rev-list --parents -n 1 "$commit")" = "$commit $local_tip" ] &&
+      [ "$(git diff-tree --no-commit-id --name-only -r "$local_tip" "$commit")" = devenv.lock ] ||
+      fail '--bump did not create exactly one lockfile-only commit; inspect it before pushing'
+    committed_pin=$(git show "$commit:devenv.lock" | lock_rev) || fail 'could not read the committed bump pin'
+    [ "$committed_pin" = "$new" ] || fail '--bump commit changed the expected pin; inspect it before pushing'
+    git push --no-follow-tags --recurse-submodules=no -- "$upstream_remote" "$commit:$upstream_ref" >&2
     note "Published software-factory pin $new"
   fi
   say "$new"
@@ -291,8 +335,11 @@ if [ "$PUSH" = 1 ] || { [ "$SKIP_CONTROL" = 0 ] && [ -z "$REV" ]; }; then
   if ! git -C "$HERE" merge-base --is-ancestor "$LOCAL_HEAD" "$ORIGIN_HEAD"; then
     [ "$PUSH" = 1 ] || fail 'factory-config HEAD is not published on origin/main; sync your branch or use --push'
     git -C "$HERE" merge-base --is-ancestor "$ORIGIN_HEAD" "$LOCAL_HEAD" || fail 'factory-config HEAD has diverged from origin/main; reconcile before pushing'
+    if [ "$SKIP_CONTROL" = 0 ] && [ -z "$REV" ]; then
+      ssh_vm "$CONTROL_HOST" control publish-preflight "$CONTROL_REPO" '' "$LOCAL_HEAD"
+    fi
     say '== push: factory-config HEAD -> origin/main'
-    git -C "$HERE" push origin "$LOCAL_HEAD:refs/heads/main"
+    git -C "$HERE" push --no-follow-tags --recurse-submodules=no origin "$LOCAL_HEAD:refs/heads/main"
   fi
   LOCAL_DIRTY=$(git -C "$HERE" status --porcelain)
   if [ -n "$LOCAL_DIRTY" ]; then note 'WARN uncommitted factory-config changes will not be deployed'; fi
