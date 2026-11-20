@@ -23,8 +23,7 @@ REPO = Path(__file__).parent.parent
 IMPL = REPO / "libexec" / "factory_job.py"
 FIXTURES = Path(__file__).parent / "fixtures" / "status"
 
-sys.path.insert(0, str(REPO / "coordinator"))
-from test_support import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
+from coordinator.worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
 
 
 def write_exe(path: Path, body: str) -> str:

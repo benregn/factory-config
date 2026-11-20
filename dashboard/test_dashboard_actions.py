@@ -1,4 +1,7 @@
-from dashboard_test_support import *  # noqa: F403
+if __package__:
+    from .dashboard_test_support import *  # noqa: F403
+else:
+    from dashboard_test_support import *  # noqa: F403
 
 class DashboardActionsTest(DashboardHarness):
     def test_post_requires_nonce(self):

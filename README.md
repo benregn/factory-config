@@ -34,8 +34,8 @@ factory-config/
 
 ## Tests
 
-Run each discovery root explicitly; root-level unittest discovery does not
-find these suites:
+Run each discovery root explicitly; root-level unittest discovery finds only
+the dashboard suite:
 
 ```sh
 python3 -m unittest discover -s tests -q

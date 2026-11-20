@@ -70,7 +70,8 @@ from urllib.parse import parse_qs, quote, urlparse
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
-sys.path.insert(0, str(_REPO))
+if not __package__:
+    sys.path.insert(0, str(_REPO))
 
 from dashboard.dashboard_actions import (ACTION_LIMIT, Action, ActionQueue, ConfirmationStore,
                                          build_action, peek_run_id, resolved_run_id)  # noqa: E402

@@ -1,4 +1,7 @@
-from dashboard_test_support import *  # noqa: F403
+if __package__:
+    from .dashboard_test_support import *  # noqa: F403
+else:
+    from dashboard_test_support import *  # noqa: F403
 import subprocess
 
 class DashboardReadViewsTest(DashboardHarness):
@@ -6,13 +9,29 @@ class DashboardReadViewsTest(DashboardHarness):
         modules = ("dashboard_actions", "dashboard_assets", "dashboard_job_view",
                    "dashboard_queries", "dashboard_render", "dashboard_views",
                    "dashboard_worker_reads", "dashboard")
-        code = "; ".join(f"import dashboard.{name}" for name in modules)
+        code = ("import sys; before = list(sys.path); "
+                + "; ".join(f"import dashboard.{name}" for name in modules)
+                + "; assert sys.path == before, (before, sys.path)")
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
         result = subprocess.run([sys.executable, "-c", code],
                                 cwd=Path(__file__).resolve().parent.parent,
                                 env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_script_starts_from_another_directory(self):
+        script = Path(__file__).resolve().parent / "dashboard.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env.pop("PYTHONPATH", None)
+            env.update(FACTORY_DASHBOARD_HOST="127.0.0.1",
+                       FACTORY_DASHBOARD_PORT="0",
+                       FACTORY_CONTROL_ENV=str(Path(tmp) / "no-env"))
+            with self.assertRaises(subprocess.TimeoutExpired) as stopped:
+                subprocess.run([sys.executable, "-u", str(script)], cwd=tmp,
+                               env=env, capture_output=True, timeout=2)
+            self.assertIn(b"factory dashboard on http://127.0.0.1:0",
+                          stopped.exception.stdout or b"")
 
     def test_overview_does_not_read_worker_after_invalid_token_timestamp(self):
         calls = []
