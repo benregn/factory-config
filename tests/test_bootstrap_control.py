@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -37,6 +38,7 @@ class ControlBootstrapTest(unittest.TestCase):
             "LOG": str(self.log),
             "FIXTURE": str(self.repo),
             "REAL_GIT": GIT,
+            "REAL_PYTHON": sys.executable,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "Test",
             "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -45,7 +47,12 @@ class ControlBootstrapTest(unittest.TestCase):
         }
         self.git(self.repo, "init", "-b", "main")
         (self.repo / "README").write_text("fixture\n")
-        self.git(self.repo, "add", "README")
+        (self.repo / ".gitignore").write_text("local-cache\n")
+        for entrypoint in ("coordinator/coordinator.py", "dashboard/dashboard.py"):
+            path = self.repo / entrypoint
+            path.parent.mkdir()
+            path.write_text("pass\n")
+        self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-m", "fixture")
         self.stub("uname", "echo Linux")
         if not shutil.which("flock"):
@@ -62,15 +69,12 @@ fi
 case "$*" in */integrations) echo '{"type":"github"}';; *) exit 99;; esac
 ''')
         self.stub("git", '''
-for arg; do
-  case "$arg" in clone|fetch) action=$arg; break;; esac
-done
-case "${action:-}" in
-  clone)
+args=()
+while (( $# )) && [[ $1 != fetch ]]; do args+=("$1"); shift; done
+if [[ ${1:-} == fetch ]]; then
+    echo fetch >> "$LOG"
     if [ -n "${FACTORY_BOOTSTRAP_TOKEN_FILE:-}" ]; then
       # Exercise Git's real credential protocol offline with the supplied flags.
-      args=()
-      while [ "$1" != clone ]; do args+=("$1"); shift; done
       creds=$(printf 'protocol=https\\nhost=github.com\\npath=benregn/factory-config.git\\n\\n' |
         "$REAL_GIT" "${args[@]}" credential fill) || exit 90
       [[ "$creds" == *$'\\npassword=ghs_fixture' ]] || exit 91
@@ -79,32 +83,42 @@ case "${action:-}" in
       [[ "$wrong" != *ghs_fixture* ]] || exit 93
       echo token-scoped >> "$LOG"
     fi
-    while [ "$1" != clone ]; do shift; done
-    "$REAL_GIT" clone --no-checkout "$FIXTURE" "$5" &&
-      "$REAL_GIT" -C "$5" remote set-url origin "$4"
-    ;;
-  fetch) echo fetch >> "$LOG"; exit "${FAIL_FETCH:-0}";;
-  *) exec "$REAL_GIT" "$@";;
-esac
+    if [[ ${FAIL_FETCH:-0} != 0 ]]; then exit "$FAIL_FETCH"; fi
+    exec "$REAL_GIT" \
+      -c "url.$FIXTURE.insteadOf=https://github.com/benregn/factory-config.git" \
+      -c "url.$FIXTURE.insteadOf=https://github.int.exe.xyz/benregn/factory-config.git" \
+      "${args[@]}" "$@"
+fi
+exec "$REAL_GIT" "${args[@]}"
 ''')
         self.stub("nix", "echo 'nix (Nix) 2.35.6'")
         self.stub("devenv", '''
 case "$*" in
   --version) echo 'devenv 2.4.0';;
-  *'python3 --version') echo build >> "$LOG"; exit "${FAIL_BUILD:-0}";;
-  *'--repos owner/repo --role control') echo mint >> "$LOG"; echo ghs_discard; exit "${FAIL_MINT:-0}";;
+  '--profile control shell -- python3 -c '*)
+    echo build >> "$LOG"
+    [[ ${FAIL_BUILD:-0} == 0 ]] || exit "$FAIL_BUILD"
+    shift 5
+    exec "$REAL_PYTHON" "$@";;
+  '--profile control shell -- contrib/mint-app-token.sh '*|\
+  '--profile control shell -- ./custom-mint '*)
+    [[ "$*" == *'--repos owner/repo --role control' ]] || exit 94
+    echo "mint $5" >> "$LOG"; echo ghs_discard; exit "${FAIL_MINT:-0}";;
   *) exit 94;;
 esac
 ''')
         self.stub("ssh", '''
-case "$*" in *'StrictHostKeyChecking=yes'*'IdentityAgent=none'*'-- worker true') ;;
+case "$*" in *'StrictHostKeyChecking=yes'*'UpdateHostKeys=no'*'ControlPath=none'*'IdentityAgent=none'*'-- worker true') ;;
   *) exit 95;; esac
 echo ssh >> "$LOG"
 exit "${FAIL_SSH:-0}"
 ''')
         self.stub("systemctl", '''
 echo "$*" >> "$LOG"
-case "$*" in *restart*) exit "${FAIL_RESTART:-0}";; esac
+case "$*" in
+  *show-environment*) exit "${FAIL_MANAGER:-0}";;
+  *restart*) exit "${FAIL_RESTART:-0}";;
+esac
 ''')
         self.stub("loginctl", '''
 echo "loginctl $*" >> "$LOG"
@@ -155,7 +169,7 @@ case "$1" in show-user) echo no;; esac
     def test_start_follows_build_mint_and_ssh(self):
         output = self.run_bootstrap(*self.flags, "--start")
         actions = self.log.read_text().splitlines()
-        for required in ("ssh", "build", "mint"):
+        for required in ("ssh", "build", "mint contrib/mint-app-token.sh"):
             self.assertLess(actions.index(required), actions.index("--user daemon-reload"))
         self.assertIn("PASS active and enabled", output)
         self.assertNotIn("ghs_discard", output)
@@ -183,6 +197,67 @@ case "$1" in show-user) echo no;; esac
         output = self.run_bootstrap(success=False)
         self.assertIn("local changes", output)
         self.assertEqual((self.checkout / "README").read_text(), "local change\n")
+
+    def test_start_with_unavailable_manager_leaves_existing_units_alone(self):
+        self.run_bootstrap(*self.flags)
+        unit = self.units / "factory-coordinator.service"
+        unit.write_text("existing unit\n")
+        self.log.write_text("")
+        output = self.run_bootstrap("--start", success=False, FAIL_MANAGER="1")
+        self.assertIn("accessible systemd user manager", output)
+        self.assertEqual(unit.read_text(), "existing unit\n")
+        self.assertNotIn("--user daemon-reload", self.log.read_text())
+
+    def test_start_checks_effective_mint_command(self):
+        self.run_bootstrap(*self.flags)
+        env = self.config / "env"
+        with env.open("a") as f:
+            f.write("FACTORY_CONTROL_MINT_BIN=./custom-mint\n")
+        self.log.write_text("")
+        self.run_bootstrap("--start")
+        self.assertIn("mint ./custom-mint", self.log.read_text())
+
+    def test_start_rejects_broken_service_entrypoint(self):
+        (self.repo / "dashboard/dashboard.py").write_text("syntax error!\n")
+        self.git(self.repo, "commit", "-am", "break dashboard")
+        output = self.run_bootstrap(*self.flags, "--start", success=False)
+        self.assertIn("service entrypoint check failed", output)
+        self.assertFalse(self.units.exists())
+
+    def test_moving_tag_uses_remote_commit_and_deleted_tag_fails(self):
+        self.git(self.repo, "tag", "deploy")
+        self.run_bootstrap(*self.flags, "--rev", "refs/tags/deploy")
+        old = self.git(self.checkout, "rev-parse", "HEAD")
+        self.git(self.checkout, "tag", "deploy", old)
+        self.git(self.repo, "commit", "--allow-empty", "-m", "new release")
+        new = self.git(self.repo, "rev-parse", "HEAD")
+        self.git(self.repo, "tag", "-f", "deploy", new)
+        self.run_bootstrap("--rev", "refs/tags/deploy")
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), new)
+        self.assertEqual(self.git(self.checkout, "rev-parse", "refs/tags/deploy"), old)
+        self.git(self.repo, "tag", "-d", "deploy")
+        self.run_bootstrap("--rev", "refs/tags/deploy", success=False)
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), new)
+
+    def test_full_sha_can_be_reused_offline(self):
+        sha = self.git(self.repo, "rev-parse", "HEAD")
+        self.run_bootstrap(*self.flags, "--rev", sha)
+        self.log.write_text("")
+        self.run_bootstrap("--rev", sha.upper(), FAIL_FETCH="1")
+        self.assertNotIn("fetch", self.log.read_text())
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), sha)
+
+    def test_checkout_preserves_ignored_files(self):
+        self.run_bootstrap(*self.flags)
+        head = self.git(self.checkout, "rev-parse", "HEAD")
+        local_cache = self.checkout / "local-cache"
+        local_cache.write_text("operator data\n")
+        (self.repo / "local-cache").write_text("now tracked upstream\n")
+        self.git(self.repo, "add", "-f", "local-cache")
+        self.git(self.repo, "commit", "-m", "track previously ignored path")
+        self.run_bootstrap(success=False)
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), head)
+        self.assertEqual(local_cache.read_text(), "operator data\n")
 
     def test_clone_token_is_not_persisted(self):
         output = self.run_bootstrap(*self.flags, "--token-file", str(self.token))
