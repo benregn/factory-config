@@ -126,7 +126,10 @@ internal host. So bootstrap additionally:
   `ssh://git@github.com/` in the global gitconfig — Nix's git fetcher honors
   git config, so the locked input fetches via the internal https host with the
   ambient credential. This rewrite applies to all Git invocations by the
-  dedicated worker account. Bootstrap does not install a global credential helper.
+  dedicated worker account. If bootstrap reports a conflicting `insteadOf`
+  rule, inspect the worker's Git configuration and remove or correct the
+  stale rule before rerunning. Bootstrap does not replace existing rules or
+  install a global credential helper.
 
 (Per-checkout alternative if a rewrite is unwanted: `devenv.local.yaml` can
 re-point `inputs.software-factory.url` at `git+https://github.int.exe.xyz/…`.)
@@ -163,10 +166,13 @@ exposed as `GH_ENTERPRISE_TOKEN` (env) plus a placeholder persisted via
 
 The same auto-detection covers the **model lane**: a `llm` integration makes
 bootstrap set `FACTORY_PI_PROVIDER=gateway` and `FACTORY_GATEWAY_*` defaults
-when no provider is configured and a usable model is available. The
-`FACTORY_GATEWAY_API_KEY` value `exe-ambient` is a placeholder for the keyless
-gateway. If discovery fails or the first usable entry isn't the one you want,
-set `FACTORY_PI_MODEL` to a model listed by the gateway's `/v1/models` endpoint.
+when no provider or gateway settings are already configured and it can
+save or reuse a model in the worker config. The `FACTORY_GATEWAY_API_KEY`
+value `exe-ambient` is a placeholder for the keyless gateway. To select a
+model yourself, add a literal `FACTORY_PI_MODEL=vendor/model` assignment to
+`~/.config/factory/config`, using an ID from the gateway's `/v1/models`
+endpoint. If you've already set gateway fields, finish configuring that
+provider manually.
 
 The proxy is **repo-scoped**: only `/repos/OWNER/REPO/...` endpoints go
 through (`/user`, `/rate_limit`-style global endpoints error with "only

@@ -71,7 +71,7 @@ if [[ " $* " = *' clone -- '* ]]; then
   fi
   "$REAL_GIT" init -q "${*: -1}"
   "$REAL_GIT" -C "${*: -1}" remote add origin "${@: -2:1}"
-elif [[ "$1" != ls-remote ]]; then
+elif [[ " $* " != *' ls-remote '* || " $* " = *' ls-remote --get-url '* ]]; then
   exec "$REAL_GIT" "$@"
 fi
 ''')
@@ -154,6 +154,35 @@ fi
         self.assertEqual(before, (self.config.read_text(), (self.home / ".gitconfig").read_text()))
         self.run_bootstrap("--driver-repo", "acme/driver-x", error="existing _driver must be a checkout of")
 
+    def test_conflicting_ssh_rules_are_not_replaced(self):
+        self.reflection({"type": "github", "help": "git clone https://github.int.exe.xyz/acme/driver.git"})
+        git_config = self.home / ".gitconfig"
+        for prefix in ("ssh://git@github.com/", "git@github.com:acme/"):
+            with self.subTest(prefix=prefix):
+                before = f'[url "https://old.int.exe.xyz/"]\n\tinsteadOf = {prefix}\n'
+                git_config.write_text(before)
+                self.run_bootstrap("--driver-repo", "acme/driver", error="conflicting Git insteadOf rule")
+                self.assertEqual(git_config.read_text(), before)
+                self.assertFalse(self.driver.exists())
+                self.assertFalse(self.config.exists())
+
+    def test_https_rewrite_is_rejected_before_cloning(self):
+        (self.home / ".gitconfig").write_text(
+            '[url "https://mirror.example/"]\n\tinsteadOf = https://github.com/\n')
+        self.run_bootstrap("--driver-repo", "acme/driver", error="conflicting Git insteadOf rule")
+        self.assertNotIn("clone --", self.log.read_text())
+        self.assertFalse(self.config.exists())
+
+    def test_existing_driver_with_multiple_origins_is_rejected(self):
+        self.reflection({"type": "github", "help": "git clone https://github.int.exe.xyz/acme/driver.git"})
+        self.driver.mkdir(parents=True)
+        subprocess.run([GIT, "init", "-q", str(self.driver)], env=self.env, check=True)
+        for url in ("https://github.int.exe.xyz/acme/other.git", "https://github.int.exe.xyz/acme/driver.git"):
+            subprocess.run([GIT, "-C", str(self.driver), "config", "--add", "remote.origin.url", url],
+                           env=self.env, check=True)
+        self.run_bootstrap("--driver-repo", "acme/driver", error="exactly one origin URL")
+        self.assertFalse(self.config.exists())
+
     def test_failed_discovery_leaves_existing_mode_and_missing_driver_fails(self):
         self.env["REFLECTION"] = "invalid JSON"
         self.run_bootstrap("--driver-repo", "acme/driver", error="requires an attached GitHub integration")
@@ -177,6 +206,35 @@ fi
         self.assertIn("clone -- https://github.com/acme/driver.git", log)
         self.assertNotIn("fake-test-token", log)
         self.assertFalse((self.home / ".gitconfig").exists())
+
+    def test_empty_gh_host_environment_persists_app_mode(self):
+        self.reflection({"type": "github", "help": "git clone https://github.int.exe.xyz/acme/driver.git"})
+        self.env["GH_HOST"] = ""
+        self.run_bootstrap()
+        del self.env["GH_HOST"]
+        self.run_bootstrap()
+        self.assertEqual(self.config.read_text().strip(), "GH_HOST=")
+        self.assertFalse((self.home / ".gitconfig").exists())
+
+    def test_environment_only_model_does_not_switch_provider(self):
+        self.reflection({"type": "llm", "help": "curl https://llm.int.exe.xyz/v1/models"})
+        self.env["FACTORY_PI_MODEL"] = "session/model"
+        self.assertIn("gateway defaults skipped", self.run_bootstrap())
+        self.assertNotIn("FACTORY_PI_PROVIDER", self.config.read_text())
+
+    def test_empty_model_and_custom_gateway_are_preserved(self):
+        self.reflection({"type": "llm", "help": "curl https://llm.int.exe.xyz/v1/models"})
+        self.env["MODELS"] = '{"data":[{"id":"discovered/model"}]}'
+        self.config.parent.mkdir(parents=True)
+        for before in ("FACTORY_PI_MODEL=\n", "FACTORY_GATEWAY_BASE_URL=https://other.example/v1\n"):
+            with self.subTest(config=before):
+                self.config.write_text(before)
+                self.run_bootstrap()
+                self.assertEqual(self.config.read_text(), before)
+        self.config.write_text("export FACTORY_PI_MODEL=chosen/model # operator choice\n")
+        self.run_bootstrap()
+        self.assertIn("FACTORY_PI_PROVIDER=gateway", self.config.read_text())
+        self.assertNotIn("discovered/model", self.config.read_text())
 
     def test_missing_models_do_not_switch_provider(self):
         self.reflection({"type": "llm", "help": "curl https://llm.int.exe.xyz/v1/models"})

@@ -223,13 +223,13 @@ for help in "${github_candidates[@]}"; do
 done
 
 config_has() { grep -qsE "^[[:blank:]]*(export[[:blank:]]+)?$1=" "$config"; }
-config_default() { config_has "$1" || append_line "$config" "$1=$2"; }
+config_assignment() { grep -E "^[[:blank:]]*(export[[:blank:]]+)?$1=" "$config" | tail -n 1; }
 # A simple explicit GH_HOST assignment (including empty for App mode) wins.
 # Do not source shell code during bootstrap. Reject ambiguous GH_HOST values
 # rather than probing or rewriting against a different host than factory uses.
 host_line_re='^[[:blank:]]*(export[[:blank:]]+)?GH_HOST=([A-Za-z0-9.-]*)([[:blank:]]+(#.*)?)?$'
 if config_has GH_HOST; then
-  host_line="$(grep -E '^[[:blank:]]*(export[[:blank:]]+)?GH_HOST=' "$config" | tail -n 1)"
+  host_line="$(config_assignment GH_HOST)"
   [[ $host_line =~ $host_line_re ]] || fail "use a literal GH_HOST=hostname (or GH_HOST=) in $config"
   github_host="${BASH_REMATCH[2]}"
 else
@@ -239,25 +239,58 @@ if [[ -n $github_host && ! $github_host =~ ^${HOST_RE}$ ]]; then
   fail 'proxy mode in this bootstrap requires an exe.dev .int.exe.xyz hostname; unset GH_HOST for App mode'
 fi
 
-# Verify the actual driver root and raw origin; never update or clobber an
-# existing directory or assume a nested repo belongs to the requested project.
+# Resolve Git URL rewrites without making a network request. Do not print the
+# resolved URL: an existing Git rule may include credentials.
+resolve_git_url() {
+  git -C "$1" ls-remote --get-url -- "$2" || fail 'could not resolve Git URL; check Git configuration'
+}
+require_git_url() {
+  local resolved
+  resolved="$(resolve_git_url "$1" "$2")" || exit 1
+  [[ $resolved = "$3" ]] || fail 'conflicting Git insteadOf rule; inspect Git configuration and rerun'
+}
+
+repo_to_probe="$requested_repo"
+if [[ -z $repo_to_probe && $proxy_host = "$github_host" ]]; then repo_to_probe="$probe_repo"; fi
+if [ -n "$github_host" ]; then
+  # Check both prefixes before writing either rule. Equal-length old rules
+  # can win, and a longer repo-specific rule can also override these aliases.
+  rewrite="url.https://$github_host/.insteadOf"
+  for old in 'git@github.com:' 'ssh://git@github.com/'; do
+    resolved="$(resolve_git_url "$work" "$old")" || exit 1
+    [[ $resolved = "$old" || $resolved = "https://$github_host/" ]] \
+      || fail 'conflicting Git insteadOf rule for GitHub SSH; inspect Git configuration and rerun'
+    if [ -n "$repo_to_probe" ]; then
+      resolved="$(resolve_git_url "$work" "$old$repo_to_probe.git")" || exit 1
+      [[ $resolved = "$old$repo_to_probe.git" || $resolved = "https://$github_host/$repo_to_probe.git" ]] \
+        || fail 'conflicting Git insteadOf rule for the requested GitHub repository; inspect Git configuration and rerun'
+    fi
+  done
+fi
+
+# Verify the actual driver root, its sole origin and the effective clone/fetch
+# URL. Never update or clobber an existing directory.
 if [ -n "$requested_repo" ]; then
   driver="$work/_driver"
+  expected_host="${github_host:-github.com}"
+  driver_url="https://$expected_host/$requested_repo.git"
   real_path_required "$driver"
   if [ -e "$driver" ]; then
-    origin="$(git -C "$driver" config --local --get remote.origin.url)" \
-      || fail 'existing _driver has no Git origin; inspect it manually'
     top="$(git -C "$driver" rev-parse --show-toplevel)" || fail '_driver is not a checkout'
-    expected_host="${github_host:-github.com}"
-    origin="${origin%.git}"
-    [[ $top = "$driver" && ${origin,,} = "https://$expected_host/${requested_repo,,}" ]] \
-      || fail "existing _driver must be a checkout of https://$expected_host/$requested_repo"
+    origin="$(git -C "$driver" config --local --get-all remote.origin.url)" \
+      || fail 'existing _driver has no Git origin; inspect it manually'
+    origin_lower="${origin,,}"
+    [[ $top = "$driver" && ${origin_lower%.git} = "https://$expected_host/${requested_repo,,}" ]] \
+      || fail "existing _driver must be a checkout of https://$expected_host/$requested_repo with exactly one origin URL"
+    require_git_url "$driver" origin "$origin"
     ok "driver checkout present: $driver"
   elif [ -n "$github_host" ]; then
-    git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 \
-      clone -- "https://$github_host/$requested_repo.git" "$driver" \
+    require_git_url "$work" "$driver_url" "$driver_url"
+    git -C "$work" -c http.followRedirects=false -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 \
+      clone -- "$driver_url" "$driver" \
       || fail 'driver clone failed; check that the requested repository is attached to the GitHub integration'
   else
+    require_git_url "$work" "$driver_url" "$driver_url"
     token_file="$state/secrets/github-token"
     regular_or_missing "$token_file"
     [ -s "$token_file" ] || fail "--driver-repo requires an attached GitHub integration or an App token in $token_file"
@@ -266,29 +299,28 @@ if [ -n "$requested_repo" ]; then
     # Reset ambient helpers for this invocation. The token is read only on
     # 'get' for HTTPS github.com and never sent to a credential store or argv.
     # shellcheck disable=SC2016
-    FACTORY_BOOTSTRAP_TOKEN_FILE="$token_file" git -c credential.helper= \
+    FACTORY_BOOTSTRAP_TOKEN_FILE="$token_file" git -C "$work" -c credential.helper= \
       -c http.followRedirects=false -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 \
       -c 'credential.https://github.com.helper=!f() {
         [ "$1" = get ] || return 0
         printf "username=x-access-token\npassword=%s\n" "$(cat "$FACTORY_BOOTSTRAP_TOKEN_FILE")"
-      }; f' clone -- "https://github.com/$requested_repo.git" "$driver" \
+      }; f' clone -- "$driver_url" "$driver" \
       || fail 'driver clone failed; check the App token permissions and expiry'
   fi
 fi
 
 if [ -n "$github_host" ]; then
   # Needed by other checkouts and the Nix fetcher of the locked git+ssh input.
-  # Leave other transports (including direct https App auth) alone.
-  rewrite="url.https://$github_host/.insteadOf"
   for old in 'git@github.com:' 'ssh://git@github.com/'; do
     if ! git config --global --get-all "$rewrite" | grep -xF -- "$old" >/dev/null; then
       git config --global --add "$rewrite" "$old"
     fi
+    require_git_url "$work" "$old" "https://$github_host/"
   done
-  repo_to_probe="$requested_repo"
-  if [[ -z $repo_to_probe && $proxy_host = "$github_host" ]]; then repo_to_probe="$probe_repo"; fi
   if [ -n "$repo_to_probe" ]; then
-    if timeout 15s git ls-remote "https://$github_host/$repo_to_probe.git" >/dev/null 2>&1; then
+    probe_url="https://$github_host/$repo_to_probe.git"
+    require_git_url "$work" "$probe_url" "$probe_url"
+    if timeout 15s git -C "$work" -c http.followRedirects=false ls-remote "$probe_url" >/dev/null 2>&1; then
       ok "git access via $github_host ($repo_to_probe)"
     else
       warn "git access via $github_host ($repo_to_probe) was not verified"
@@ -304,12 +336,30 @@ if [ -n "$github_host" ]; then
   say "For bare gh commands: export GH_HOST=$github_host"
 fi
 
-model=''
-if [ -n "$llm_host" ] && ! config_has FACTORY_PI_MODEL && [ -z "${FACTORY_PI_MODEL:-}" ]; then
-  llm_base="https://$llm_host/v1"
-  model="$(get_json "$llm_base/models" 2>/dev/null | jq -r '[.data[]? | objects | .id | strings
-    | select(test("^[A-Za-z0-9][A-Za-z0-9._:/@+-]*\\z"))][0] // empty' 2>/dev/null)" || model=''
-  [ -n "$model" ] || warn "no usable model returned by $llm_base/models; configure FACTORY_PI_MODEL manually"
+# Only configure an unconfigured gateway. Do not pair discovered defaults
+# with another endpoint's settings or rely on a model set only for this run.
+model='' save_model=0
+if [[ -n $llm_host && -z ${FACTORY_PI_PROVIDER:-} ]]; then
+  auto_gateway=1
+  for key in FACTORY_PI_PROVIDER FACTORY_GATEWAY_BASE_URL FACTORY_GATEWAY_API_KEY FACTORY_GATEWAY_API; do
+    if config_has "$key" || [[ -n ${!key:-} ]]; then auto_gateway=0; fi
+  done
+  if [ "$auto_gateway" = 1 ]; then
+    llm_base="https://$llm_host/v1"
+    if config_has FACTORY_PI_MODEL; then
+      model_line="$(config_assignment FACTORY_PI_MODEL)"
+      model_re='^[[:blank:]]*(export[[:blank:]]+)?FACTORY_PI_MODEL=([A-Za-z0-9][A-Za-z0-9._:/@+-]*)([[:blank:]]+(#.*)?)?$'
+      if [[ $model_line =~ $model_re ]]; then model="${BASH_REMATCH[2]}"; fi
+      [ -n "$model" ] || warn 'gateway defaults skipped; set a literal FACTORY_PI_MODEL or configure the gateway manually'
+    elif [ -n "${FACTORY_PI_MODEL:-}" ]; then
+      warn 'gateway defaults skipped; persist FACTORY_PI_MODEL in the worker config or unset it and rerun'
+    else
+      model="$(get_json "$llm_base/models" 2>/dev/null | jq -r '[.data[]? | objects | .id | strings
+        | select(test("^[A-Za-z0-9][A-Za-z0-9._:/@+-]*\\z"))][0] // empty' 2>/dev/null)" || model=''
+      [ -n "$model" ] || warn "no usable model returned by $llm_base/models; configure FACTORY_PI_MODEL manually"
+      save_model=1
+    fi
+  fi
 fi
 
 if have loginctl && loginctl show-user "$worker" -p Linger --value 2>/dev/null | grep -x yes >/dev/null; then
@@ -324,15 +374,16 @@ fi
 # Creating the config opts the project into private factory inputs. Do it
 # after required preparation succeeds and never overwrite existing settings.
 if [ ! -e "$config" ]; then touch -- "$config"; fi
-if [ -n "$github_host" ]; then config_default GH_HOST "$github_host"; fi
-if [ -n "$llm_host" ] && ! config_has FACTORY_PI_PROVIDER \
-    && [[ ${FACTORY_PI_PROVIDER:-gateway} = gateway ]] \
-    && { [ -n "$model" ] || config_has FACTORY_PI_MODEL || [ -n "${FACTORY_PI_MODEL:-}" ]; }; then
-  config_default FACTORY_GATEWAY_BASE_URL "https://$llm_host/v1"
-  config_default FACTORY_GATEWAY_API_KEY exe-ambient
-  config_default FACTORY_GATEWAY_API openai-responses
-  if [ -n "$model" ]; then config_default FACTORY_PI_MODEL "$model"; fi
-  config_default FACTORY_PI_PROVIDER gateway
+if ! config_has GH_HOST && [[ -n $github_host || ${GH_HOST+x} ]]; then
+  append_line "$config" "GH_HOST=$github_host"
+fi
+if [ -n "$model" ]; then
+  {
+    printf '\nFACTORY_GATEWAY_BASE_URL=%s\n' "$llm_base"
+    printf 'FACTORY_GATEWAY_API_KEY=exe-ambient\nFACTORY_GATEWAY_API=openai-responses\n'
+    if [ "$save_model" = 1 ]; then printf 'FACTORY_PI_MODEL=%s\n' "$model"; fi
+    printf 'FACTORY_PI_PROVIDER=gateway\n'
+  } >> "$config"
   ok "gateway lane defaults available in $config"
 fi
 
