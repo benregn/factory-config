@@ -8,8 +8,9 @@ import threading
 import time
 from typing import Any
 
-from coordinator import ISSUE_URL_RE, FactoryError, TransientError
-from dashboard_render import utcnow
+from coordinator.coordinator import ISSUE_URL_RE
+from coordinator.factory_transport import FactoryError, TransientError
+from .dashboard_render import utcnow
 
 ACTION_LIMIT = 50
 

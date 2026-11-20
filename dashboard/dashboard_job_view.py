@@ -4,10 +4,10 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
-import factory_job
-from coordinator import FactoryError, TransientError
-from dashboard_assets import LOG_JS
-from dashboard_render import badge, esc, link
+from libexec import factory_status as factory_job
+from coordinator.factory_transport import FactoryError, TransientError
+from .dashboard_assets import LOG_JS
+from .dashboard_render import badge, esc, link
 
 
 def job_detail(j, job_id, fresh, snapshot, ztool, hidden, button):

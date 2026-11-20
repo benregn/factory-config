@@ -70,23 +70,20 @@ from urllib.parse import parse_qs, quote, urlparse
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
-sys.path.insert(0, str(_HERE))
-sys.path.insert(0, str(_REPO / "coordinator"))
-sys.path.insert(0, str(_REPO / "libexec"))
+sys.path.insert(0, str(_REPO))
 
-from dashboard_actions import (ACTION_LIMIT, Action, ActionQueue, ConfirmationStore,
-                               build_action, peek_run_id, resolved_run_id)  # noqa: E402
-import dashboard_queries  # noqa: E402
-import dashboard_worker_reads  # noqa: E402
-from dashboard_assets import LOG_JS  # noqa: E402
-from dashboard_views import overview  # noqa: E402
-from dashboard_job_view import job_detail  # noqa: E402
-from dashboard_render import (utcnow, parse_iso, iso_z, ago, deadline_cell,
-                              esc, link, badge, page, confirm_page)  # noqa: E402
+from dashboard.dashboard_actions import (ACTION_LIMIT, Action, ActionQueue, ConfirmationStore,
+                                         build_action, peek_run_id, resolved_run_id)  # noqa: E402
+from dashboard import dashboard_queries, dashboard_worker_reads  # noqa: E402
+from dashboard.dashboard_assets import LOG_JS  # noqa: E402
+from dashboard.dashboard_views import overview  # noqa: E402
+from dashboard.dashboard_job_view import job_detail  # noqa: E402
+from dashboard.dashboard_render import (utcnow, parse_iso, iso_z, ago, deadline_cell,
+                                        esc, link, badge, page, confirm_page)  # noqa: E402
 
-import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
-
-from coordinator import ISSUE_URL_RE, Config, FactoryError, Runner, TransientError  # noqa: E402
+from libexec import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
+from coordinator.coordinator import (ISSUE_URL_RE, Config, FactoryError, Runner,
+                                     TransientError)  # noqa: E402
 
 COORDINATOR_PY = Path(
     os.environ.get(

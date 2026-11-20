@@ -5,15 +5,11 @@ import html
 import re
 from datetime import UTC, datetime
 
-import factory_job
-from dashboard_assets import CSS
+from libexec.factory_files import parse_iso
+from .dashboard_assets import CSS
 
 def utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def parse_iso(s):
-    return factory_job.parse_iso(s)
 
 
 def iso_z(dt: datetime) -> str:

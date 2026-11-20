@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from dashboard_render import ago, badge, deadline_cell, esc, iso_z, link, parse_iso
+from .dashboard_render import ago, badge, deadline_cell, esc, iso_z, link, parse_iso
 
 
 def overview(jobs, unit, probe, pending, run_table, db_path, token_refresh_seconds, in_flight):
