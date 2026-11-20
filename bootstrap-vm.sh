@@ -1,385 +1,341 @@
 #!/usr/bin/env bash
-# bootstrap-vm.sh — thin, rerunnable preparation of one exe.dev Linux VM for
-# factory execution. It installs/validates the pinned toolchain only; executor
-# tools (zeroshot/pi) come from the imported devenv profile, not from here.
-#
-#   ./bootstrap-vm.sh                 check/verify; print what it would do
-#   ./bootstrap-vm.sh --install-nix   also run the official Nix installer
-#   ./bootstrap-vm.sh --driver-repo OWNER/REPO
-#                                     also clone the target-repo driver
-#                                     checkout to ~/factory-work/_driver
-#
-# It never installs Zeroshot/Pi globally, never copies credentials, and never
-# runs an issue. Safe to re-run: every step is idempotent.
+# Standalone, rerunnable preparation of one exe.dev Linux worker. Run as the
+# worker account. The project profile, not bootstrap, supplies Zeroshot/Pi.
 set -euo pipefail
 
-PIN_NIX_VERSION="2.35"     # require >= this major.minor when nix exists
-PIN_DEVENV_TAG="v2.4.0"    # pinned devenv release (newest tag at pin time)
-INSTALL_NIX=0
-DRIVER_REPO=""
+NIX_MIN=2.35
+NIX_INSTALL=2.35.6
+NIX_INSTALL_SHA256=6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
+DEVENV_VERSION=2.4.0
+CACHE_NAMES=(devenv.cachix.org cachix.cachix.org)
+CACHE_KEYS=(
+  'devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw='
+  'cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM='
+)
+# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+GITHUB_SSH_KEY='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+REPO_RE='[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+'
+HOST_RE='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.int\.exe\.xyz'
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 ok() { printf 'PASS %s\n' "$*"; }
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --install-nix) INSTALL_NIX=1; shift ;;
-    --driver-repo) DRIVER_REPO="$2"; shift 2 ;;
-    *) fail "unknown arg $1" ;;
-  esac
-done
-
-say "== factory VM bootstrap =="
-say "arch: $(uname -m)  os: $(uname -s)  user: $(id -un)  home: $HOME"
-[ "$(uname -s)" = "Linux" ] || fail "this bootstrap targets Linux VMs (local macOS needs no bootstrap)"
-
-# --- 1. Nix (reviewed official installer; never destructively replaced) ------
-if command -v nix >/dev/null 2>&1; then
-  ok "nix present: $(nix --version)"
-elif [ "$INSTALL_NIX" -eq 1 ]; then
-  say "installing Nix via the official multi-user installer (reviewed, pinned path)"
-  command -v curl >/dev/null 2>&1 || fail "curl is required before Nix can be installed"
-  sh <(curl -fsSL https://nixos.org/nix/install) --daemon --yes
-  # shellcheck disable=SC1091
-  [ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ] \
-    && . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-  command -v nix >/dev/null 2>&1 || fail "nix still not on PATH after install; open a fresh shell and re-run"
-  ok "nix installed: $(nix --version)"
-else
-  cat >&2 <<'EOF'
-FAIL nix is not installed.
-Install it with the reviewed official installer, then re-run this script:
-
-  sh <(curl -fsSL https://nixos.org/nix/install) --daemon --yes
-  # then: . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-
-or re-run this script as: ./bootstrap-vm.sh --install-nix
-EOF
-  exit 1
-fi
-case "$(nix --version | grep -oE '[0-9]+\.[0-9]+' | head -1)" in
-  "$PIN_NIX_VERSION"*) ;;
-  *) say "WARN nix $(nix --version) differs from tested $PIN_NIX_VERSION.x; proceeding (installer owns its own nix)" ;;
-esac
-
-# flakes + nix-command are required by `nix profile add` and by devenv's input
-# machinery. A fresh daemon install does not enable them for the user, so
-# enable them in the user's nix.conf (idempotent; system config may already do it).
-if ! nix show-config 2>/dev/null | grep -qE '^experimental-features *=.*\bflakes\b'; then
-  NIX_USER_CONF="$HOME/.config/nix/nix.conf"
-  mkdir -p "$(dirname "$NIX_USER_CONF")"
-  if ! grep -qsE '^[[:space:]]*experimental-features[[:space:]]*=.*\bflakes\b' "$NIX_USER_CONF" 2>/dev/null; then
-    printf 'experimental-features = nix-command flakes\n' >> "$NIX_USER_CONF"
-    ok "enabled 'nix-command flakes' in $NIX_USER_CONF"
-  fi
-else
-  ok "nix experimental features already enable flakes"
-fi
-
-# --- 1b. Binary-cache trust ---------------------------------------------------
-# devenv's flake requests cachix substituters via nixConfig; the nix daemon
-# ignores them for untrusted users and builds the ENTIRE toolchain from source
-# (~1,900 derivations — hours on a small VM). On a dedicated VM the standard fix
-# is making the execution user a trusted user.
-trusted_user() {
-  local conf=/etc/nix/nix.conf g
-  [ -r "$conf" ] || return 1
-  grep -qE '^\s*trusted-users\s*=.*(\*|(^|[[:space:]])'"$USER"'([[:space:]]|$))' "$conf" && return 0
-  for g in $(id -gn); do
-    grep -qE '^\s*trusted-users\s*=.*@'"$g"'([[:space:]]|$)' "$conf" && return 0
-  done
-  return 1
+warn() { printf 'WARN %s\n' "$*" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+usage() {
+  say 'Usage: bootstrap-vm.sh [--install-nix] [--driver-repo OWNER/REPO]'
+  say 'Prepares a Linux worker (writes user config and installs devenv if absent).'
+  say '  --install-nix          Install Nix if missing using a verified official installer.'
+  say '  --driver-repo OWNER/REPO  Clone the target repo or verify its existing _driver checkout.'
 }
 
-if trusted_user; then
-  ok "execution user '$USER' is a nix trusted user"
-else
-  say "user '$USER' is not a nix trusted user; the daemon would ignore devenv's"
-  say "binary caches and build the whole toolchain from source."
-  if sudo -n true 2>/dev/null || { [ -t 0 ] && sudo -v; }; then
-    printf '\ntrusted-users = root %s\n' "$USER" | sudo tee -a /etc/nix/nix.conf >/dev/null
-    if sudo systemctl restart nix-daemon 2>/dev/null; then
-      ok "added '$USER' to trusted-users and restarted nix-daemon"
-    else
-      say "WARN added '$USER' to trusted-users but could not restart nix-daemon; do it manually"
-    fi
-  else
-    cat >&2 <<EOF2
-FAIL binary caches would be ignored for '$USER' (untrusted nix user).
-As a sudo-capable admin on this VM, run:
-
-  printf '\\ntrusted-users = root $USER\\n' | sudo tee -a /etc/nix/nix.conf
-  sudo systemctl restart nix-daemon
-
-then re-run this script.
-
-Alternative for locked-down hosts — allow just the devenv caches system-wide
-in /etc/nix/nix.conf instead of trusting the user:
-
-  extra-substituters = https://devenv.cachix.org https://cachix.cachix.org
-  extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM=
-EOF2
-    exit 1
-  fi
-fi
-
-# --- 2. devenv (pinned tag; reuse an existing compatible install) ------------
-if command -v devenv >/dev/null 2>&1; then
-  ok "devenv present: $(devenv --version)"
-else
-  say "installing pinned devenv $PIN_DEVENV_TAG into the user profile..."
-  nix --extra-experimental-features 'nix-command flakes' \
-    profile add "github:cachix/devenv/$PIN_DEVENV_TAG" --accept-flake-config
-  command -v devenv >/dev/null 2>&1 || fail "devenv not on PATH after install; open a fresh shell and re-run"
-  ok "devenv installed: $(devenv --version)"
-fi
-
-# --- 3. Dedicated, disjoint mutable roots -----------------------------------
-umask 022
-for d in "$HOME/factory-work" "$HOME/.local/state/factory" "$HOME/.local/state/zeroshot"; do
-  mkdir -p "$d"
-done
-mkdir -p "$HOME/.local/state/factory/secrets" "$HOME/.local/state/factory/jobs"
-chmod 700 "$HOME/.local/state/factory/secrets"
-
-# The config file doubles as the opt-in marker: project devenv.nix files import
-# the factory profile only when it exists, so private-input fetches never
-# happen on machines (CI, laptops) that never ran this bootstrap.
-mkdir -p "$HOME/.config/factory"
-touch "$HOME/.config/factory/config"
-ok "mutable roots: ~/factory-work, ~/.local/state/factory, ~/.local/state/zeroshot (disjoint)"
-
-for d in "$HOME/factory-work" "$HOME/.local/state/factory" "$HOME/.local/state/zeroshot"; do
-  case "$d" in
-    "$HOME/.local/state/factory"* | "$HOME/factory-work"* | "$HOME/.local/state/zeroshot"*) ;;
-    *) fail "unexpected root $d" ;;
+install_nix=0
+requested_repo=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --install-nix) install_nix=1; shift ;;
+    --driver-repo)
+      [[ ${2:-} =~ ^${REPO_RE}$ && $2 != */. && $2 != */.. && $2 != *.git ]] \
+        || fail '--driver-repo requires OWNER/REPO (without .git)'
+      requested_repo="$2"; shift 2 ;;
+    *) fail "unknown argument $1 (see --help)" ;;
   esac
 done
 
-# --- 3b. exe.dev GitHub integration (auto-detect; persist to config) ----------
-# exe.dev VMs expose attached integrations via the reflection endpoint. A
-# 'github' integration means GH_HOST=<internal host> gives gh ambient
-# credentials — no App token file needed. Persist it to the factory config so
-# `factory` and factory-git-credential pick it up under any environment.
-GITHUB_HOST=""
-if command -v curl >/dev/null 2>&1; then
-  INTEGRATIONS="$(curl -fsS --max-time 8 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
-  if printf '%s' "$INTEGRATIONS" | grep -q '"type"[[:space:]]*:[[:space:]]*"github"'; then
-    GITHUB_HOST="$(printf '%s' "$INTEGRATIONS" \
-      | grep -oE 'https://[^/"[:space:]]+' | grep -m1 github | sed 's#https://##')"
-    GITHUB_HOST="${GITHUB_HOST:-github.int.exe.xyz}"
-  fi
-fi
-
-if [ -n "$GITHUB_HOST" ]; then
-  ok "exe.dev github integration detected -> GH_HOST=$GITHUB_HOST"
-  mkdir -p "$HOME/.config/factory"
-  FACTORY_CONFIG_FILE="$HOME/.config/factory/config"
-  if grep -qsE '^[[:space:]]*GH_HOST=' "$FACTORY_CONFIG_FILE" 2>/dev/null; then
-    if grep -qsE "^[[:space:]]*GH_HOST=${GITHUB_HOST}[[:space:]]*\$" "$FACTORY_CONFIG_FILE"; then
-      ok "GH_HOST already persisted in $FACTORY_CONFIG_FILE"
-    else
-      say "WARN $FACTORY_CONFIG_FILE sets a different GH_HOST; leaving it unchanged"
-    fi
-  else
-    printf 'GH_HOST=%s\n' "$GITHUB_HOST" >> "$FACTORY_CONFIG_FILE"
-    ok "persisted GH_HOST=$GITHUB_HOST to $FACTORY_CONFIG_FILE"
-  fi
-  # Bare `gh` invocations only see exported env vars, so also export GH_HOST in
-  # the login profile — every SSH session gets ambient gh auth for the host.
-  PROFILE_FILE="$HOME/.profile"
-  if grep -qsE '^[[:space:]]*export GH_HOST=' "$PROFILE_FILE" 2>/dev/null; then
-    say "note: $PROFILE_FILE already exports GH_HOST; leaving it unchanged"
-  else
-    printf '\nexport GH_HOST=%s   # exe.dev github integration (factory)\n' "$GITHUB_HOST" >> "$PROFILE_FILE"
-    ok "exported GH_HOST=$GITHUB_HOST via $PROFILE_FILE (new SSH sessions)"
-  fi
-  # Two separate facts to establish: whether gh holds an extractable credential
-  # (needed for `gh api`/`gh issue view`), and whether git itself can fetch
-  # ambiently — exe.dev may inject auth at the proxy so git works with no token.
-  if command -v gh >/dev/null 2>&1; then
-    # The proxy is repo-scoped — probe the repo the integration advertises
-    # (parse OWNER/REPO from its clone URL), not a global endpoint.
-    GITHUB_REPO="$(printf '%s' "$INTEGRATIONS" \
-      | grep -oE "https://${GITHUB_HOST}/[^\"[:space:]]+" | head -1 \
-      | sed -E 's#https://[^/]+/##; s#\.git.*$##')"
-    if [ -n "$GITHUB_REPO" ] && GH_HOST="$GITHUB_HOST" gh api "repos/$GITHUB_REPO" >/dev/null 2>&1; then
-      ok "gh API calls work via $GITHUB_HOST (repos/$GITHUB_REPO)"
-      gh auth token --hostname "$GITHUB_HOST" >/dev/null 2>&1 \
-        && ok "extractable gh credential for $GITHUB_HOST" \
-        || say "note: no extractable token — auth is proxy-injected (normal for exe.dev)"
-      gh auth setup-git --hostname "$GITHUB_HOST" >/dev/null 2>&1 \
-        && ok "gh is the git credential helper for $GITHUB_HOST" \
-        || say "note: 'gh auth setup-git' failed; internal-host git auth relies on ambient credentials"
-    else
-      say "WARN gh API calls fail via $GITHUB_HOST; debug with"
-      say "     'GH_HOST=$GITHUB_HOST gh api repos/${GITHUB_REPO:-OWNER/REPO}'"
-    fi
-  else
-    say "note: gh is not on PATH here; the factory profile supplies it — verify later with"
-    say "      'GH_HOST=$GITHUB_HOST gh api repos/OWNER/REPO' inside the factory shell"
-  fi
-  # Functional truth for the git path: ambient-fetch the repo the integration
-  # itself advertises.
-  if command -v git >/dev/null 2>&1; then
-    REPO_URL="$(printf '%s' "$INTEGRATIONS" \
-      | grep -oE "https://${GITHUB_HOST}/[^\"[:space:]]+" | head -1)"
-    REPO_URL="${REPO_URL%.git}.git"
-    if [ -n "$REPO_URL" ] && git ls-remote "$REPO_URL" >/dev/null 2>&1; then
-      ok "ambient git access works ($REPO_URL)"
-    else
-      say "WARN ambient git fetch of ${REPO_URL:-<no repo in integration help>} failed;"
-      say "     internal-host git auth is unproven — check 'git ls-remote <url>'"
-    fi
-  fi
-else
-  say "no exe.dev github integration detected; App-token mode remains available"
-fi
-
-# --- 3b2. exe.dev LLM integration (model provider for the pi lanes) -----------
-# A 'llm' integration is a keyless OpenAI-compatible gateway at
-# llm.int.exe.xyz. zeroshot's `gateway` provider drives it through a
-# GATEWAY_BASE_URL/GATEWAY_API_KEY/GATEWAY_API connection; the key is a
-# placeholder because the gateway needs no provider credentials.
-LLM_HOST=""
-if printf '%s' "${INTEGRATIONS:-}" | grep -q '"type"[[:space:]]*:[[:space:]]*"llm"'; then
-  LLM_HOST="$(printf '%s' "$INTEGRATIONS" \
-    | grep -oE 'https://[^/"[:space:]]+' | grep -m1 'llm\.' | sed 's#https://##')"
-  LLM_HOST="${LLM_HOST:-llm.int.exe.xyz}"
-fi
-
-if [ -n "$LLM_HOST" ]; then
-  LLM_BASE="https://$LLM_HOST/v1"
-  ok "exe.dev llm integration detected -> gateway provider $LLM_BASE"
-  mkdir -p "$HOME/.config/factory"
-  FACTORY_CONFIG_FILE="$HOME/.config/factory/config"
-  persist_default() {
-    grep -qsE "^[[:space:]]*$1=" "$FACTORY_CONFIG_FILE" 2>/dev/null \
-      || printf '%s=%s\n' "$1" "$2" >> "$FACTORY_CONFIG_FILE"
-  }
-  persist_default FACTORY_PI_PROVIDER gateway
-  persist_default FACTORY_GATEWAY_BASE_URL "$LLM_BASE"
-  persist_default FACTORY_GATEWAY_API_KEY exe-ambient
-  persist_default FACTORY_GATEWAY_API openai-responses
-  ok "gateway lane defaults persisted to $FACTORY_CONFIG_FILE"
-  if command -v curl >/dev/null 2>&1; then
-    LLM_MODELS="$(curl -fsS --max-time 8 "$LLM_BASE/models" 2>/dev/null || true)"
-    LLM_IDS="$(printf '%s' "$LLM_MODELS" \
-      | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]+"' \
-      | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
-    if [ -n "$LLM_IDS" ]; then
-      ok "llm gateway models: $(printf '%s' "$LLM_IDS" | tr '\n' ' ')"
-      if ! grep -qsE '^[[:space:]]*FACTORY_PI_MODEL=' "$FACTORY_CONFIG_FILE" 2>/dev/null; then
-        printf 'FACTORY_PI_MODEL=%s\n' "$(printf '%s' "$LLM_IDS" | head -1)" >> "$FACTORY_CONFIG_FILE"
-        say "note: FACTORY_PI_MODEL defaulted to the first listed model;"
-        say "      edit $FACTORY_CONFIG_FILE to pick another"
-      fi
-    else
-      say "WARN could not list $LLM_BASE/models; set FACTORY_PI_MODEL in $FACTORY_CONFIG_FILE"
-    fi
-  fi
-fi
-
-# --- 3c. Non-interactive git fetches ------------------------------------------
-# Nix/devenv input fetches invoke ssh+git; an unknown host key pauses for
-# manual confirmation, which looks like a hang under the devenv TUI. Seed
-# known_hosts up front. And when exe.dev's github integration is present,
-# rewrite the locked input's ssh URL forms to the internal https host — the VM
-# has no github.com SSH key, but ambient credentials serve github.int.exe.xyz.
-mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
-touch "$HOME/.ssh/known_hosts"
-for kh in github.com ${GITHUB_HOST:+$GITHUB_HOST}; do
-  ssh-keyscan -T 10 "$kh" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+[ "$(uname -s)" = Linux ] || fail 'this bootstrap targets Linux VMs'
+[ "$(id -u)" -ne 0 ] || fail 'run as the worker account, not root or sudo'
+[[ ${HOME:-} = /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory'
+HOME="$(cd -- "$HOME" && pwd -P)"
+export HOME
+[ "$HOME" != / ] || fail 'HOME must not be /'
+for cmd in curl jq git; do
+  have "$cmd" || fail "$cmd is required (on Debian/Ubuntu: sudo apt-get install curl jq git)"
 done
-sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
-chmod 600 "$HOME/.ssh/known_hosts"
-ok "ssh known_hosts seeded (fetches cannot block on host-key prompts)"
+worker="$(id -un)"
+say "== factory VM bootstrap: $worker on $(uname -m) =="
+umask 077
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 
-if [ -n "$GITHUB_HOST" ] && command -v git >/dev/null 2>&1; then
-  for old in 'git@github.com:' 'ssh://git@github.com/'; do
-    if ! git config --global --get-all "url.https://$GITHUB_HOST/.insteadOf" 2>/dev/null | grep -qxF "$old"; then
-      git config --global --add "url.https://$GITHUB_HOST/.insteadOf" "$old"
+# Refuse aliasing of managed paths, including symlinked ancestors. Check before
+# mkdir/chmod/write so a misconfigured home cannot redirect these operations.
+real_path_required() {
+  [[ ! -L $1 && $(realpath -m -- "$1") = "$1" ]] \
+    || fail "managed path must not traverse symlinks: $1"
+}
+regular_or_missing() {
+  real_path_required "$1"
+  [[ ! -e $1 || ( -f $1 && -O $1 ) ]] || fail "expected a regular worker-owned file: $1"
+}
+append_line() { printf '\n%s\n' "$2" >> "$1"; }
+
+# An SSH command or script rerun may not have loaded the Nix login profile yet.
+load_nix() {
+  local profile=/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+  if ! have nix && [ -r "$profile" ]; then
+    # The upstream login snippet isn't required to support nounset.
+    set +u
+    # shellcheck disable=SC1090
+    . "$profile"
+    set -u
+  fi
+}
+load_nix
+if ! have nix; then
+  [ "$install_nix" = 1 ] || fail 'Nix is missing; re-run with --install-nix'
+  installer="$(mktemp)"
+  trap 'rm -f -- "$installer"' EXIT
+  curl -q -fsS --proto '=https' --max-time 60 \
+    "https://releases.nixos.org/nix/nix-$NIX_INSTALL/install" -o "$installer" \
+    || fail 'could not download the Nix installer'
+  printf '%s  %s\n' "$NIX_INSTALL_SHA256" "$installer" | sha256sum --check --status \
+    || fail 'Nix installer checksum did not match; nothing was executed'
+  sh "$installer" --daemon --yes || fail 'the Nix installer failed'
+  rm -f -- "$installer"
+  trap - EXIT
+  load_nix
+  have nix || fail 'Nix not on PATH after install; open a new login session and retry'
+fi
+nix_version="$(nix --version)" || fail 'nix --version failed'
+[[ $nix_version =~ [[:space:]]([0-9]+\.[0-9]+)(\.|[[:space:]]|$) ]] \
+  || fail "cannot read Nix version: $nix_version"
+[ "$(printf '%s\n' "$NIX_MIN" "${BASH_REMATCH[1]}" | sort -V | head -n 1)" = "$NIX_MIN" ] \
+  || fail "Nix $NIX_MIN or newer is required (found $nix_version)"
+ok "$nix_version"
+
+nix_cli() { nix --extra-experimental-features 'nix-command flakes' "$@"; }
+store="$(nix_cli store info --json)" || fail 'cannot connect to the configured Nix store'
+jq -e 'type == "object" and (.trusted | type == "boolean")' <<< "$store" >/dev/null \
+  || fail 'Nix store did not report whether the worker is trusted'
+if ! jq -e '.trusted' <<< "$store" >/dev/null; then
+  # Read root-managed settings, not user overrides that an untrusted daemon
+  # client could set locally but the daemon wouldn't honor.
+  [[ -z ${NIX_CONF_DIR:-} || $NIX_CONF_DIR = /etc/nix ]] \
+    || fail 'unset NIX_CONF_DIR before checking system cache policy'
+  system_settings="$(env -u NIX_CONFIG NIX_USER_CONF_FILES=/dev/null \
+    nix --extra-experimental-features nix-command config show --json)" \
+    || fail 'cannot read system Nix cache policy'
+  for i in "${!CACHE_NAMES[@]}"; do
+    if ! jq -e --arg url "https://${CACHE_NAMES[i]}" --arg key "${CACHE_KEYS[i]}" '
+      ([.substituters.value[]?, .["trusted-substituters"].value[]?]
+        | any(rtrimstr("/") == $url)) and
+      (.["trusted-public-keys"].value | index($key) != null)
+    ' <<< "$system_settings" >/dev/null; then
+      warn 'Nix daemon cache policy needs administrator setup (docs/operations.md).'
+      say "  extra-substituters = https://${CACHE_NAMES[0]} https://${CACHE_NAMES[1]}"
+      say "  extra-trusted-public-keys = ${CACHE_KEYS[*]}"
+      fail 'configure those caches in /etc/nix/nix.conf, restart nix-daemon, and rerun (do not grant Nix trust)'
     fi
   done
-  ok "git insteadOf: ssh forms of github.com -> https://$GITHUB_HOST/ (nix input fetches use the internal host)"
+  ok 'system Nix policy lists the devenv caches and signing keys'
 fi
 
-# --- 3d. Distro ssh_config options nix ssh cannot parse -----------------------
-# exe.dev images ship `GSSAPIAuthentication yes` under Host * in
-# /etc/ssh/ssh_config. The nixpkgs ssh that nix/devenv git fetches exec
-# lacks GSSAPI support and dies on it ("Unsupported option"), aborting the
-# profile eval. Comment every uncommented GSSAPI* line — system ssh
-# tolerates their absence and nothing on the worker uses kerberos.
-SYS_SSH_CFG=/etc/ssh/ssh_config
-if [ -f "$SYS_SSH_CFG" ] && grep -qE '^[[:space:]]*GSSAPI' "$SYS_SSH_CFG"; then
-  if sudo -n sed -i 's/^\([[:space:]]*\)\(GSSAPI[A-Za-z]*\)/#\1\2/' "$SYS_SSH_CFG" 2>/dev/null; then
-    ok "commented GSSAPI options in $SYS_SSH_CFG (nix ssh cannot parse them)"
-  else
-    say "WARN $SYS_SSH_CFG has GSSAPI options nix ssh cannot parse; fix with:"
-    say "     sudo sed -i 's/^\\( *\\)\\(GSSAPI\\)/#\\1\\2/' $SYS_SSH_CFG"
-  fi
+# Add missing features without replacing other features or XDG configuration.
+missing=()
+if ! settings="$(nix config show --json 2>/dev/null)"; then
+  missing+=(nix-command)
+  settings="$(nix --extra-experimental-features nix-command config show --json)" \
+    || fail 'cannot read effective Nix experimental features'
+fi
+jq -e '.["experimental-features"].value | index("flakes") != null' <<< "$settings" >/dev/null \
+  || missing+=(flakes)
+if [ "${#missing[@]}" -gt 0 ]; then
+  [[ -z ${NIX_USER_CONF_FILES:-} ]] || fail 'enable nix-command and flakes in NIX_USER_CONF_FILES and rerun'
+  nix_conf="${XDG_CONFIG_HOME:-$HOME/.config}/nix/nix.conf"
+  regular_or_missing "$nix_conf"
+  mkdir -p -- "${nix_conf%/*}"
+  append_line "$nix_conf" "extra-experimental-features = ${missing[*]}"
+fi
+nix config show --json \
+  | jq -e '.["experimental-features"].value | index("nix-command") != null and index("flakes") != null' >/dev/null \
+  || fail 'enable both nix-command and flakes in effective Nix settings (check NIX_CONFIG)'
+
+# Consider both supported default profile locations on non-login runs.
+export PATH="$PATH:$HOME/.nix-profile/bin:${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/bin"
+if ! have devenv; then
+  nix profile add "github:cachix/devenv/v$DEVENV_VERSION" --accept-flake-config \
+    || fail 'could not install devenv in the Nix user profile'
+  have devenv || fail 'devenv not on PATH after install; open a new login session and retry'
+fi
+version="$(devenv --version)" || fail 'devenv --version failed'
+[[ $version =~ ^devenv[[:space:]]"$DEVENV_VERSION"([[:space:]]|$) ]] \
+  || fail "expected devenv $DEVENV_VERSION on PATH (found $version); select the tested version and rerun"
+ok "$version"
+
+work="$HOME/factory-work"
+state="$HOME/.local/state/factory"
+zero="$HOME/.local/state/zeroshot"
+config="$HOME/.config/factory/config"
+known_hosts="$HOME/.ssh/known_hosts"
+regular_or_missing "$config"
+regular_or_missing "$known_hosts"
+for dir in "$work" "$state/secrets" "$state/jobs" "$zero"; do
+  real_path_required "$dir"
+done
+mkdir -p -- "$work" "$state/secrets" "$state/jobs" "$zero" "${config%/*}" "${known_hosts%/*}"
+chmod 700 -- "$state/secrets" "${known_hosts%/*}"
+if ! grep -qxF -- "$GITHUB_SSH_KEY" "$known_hosts" 2>/dev/null; then
+  append_line "$known_hosts" "$GITHUB_SSH_KEY"
+fi
+chmod 600 -- "$known_hosts"
+# Don't edit /etc/ssh/ssh_config: some Nix OpenSSH builds omit GSSAPI support.
+if grep -iqE '^[[:space:]]*GSSAPI' /etc/ssh/ssh_config /etc/ssh/ssh_config.d/*.conf 2>/dev/null; then
+  warn 'if Nix SSH reports unsupported GSSAPI options, see docs/operations.md for the per-user workaround'
 fi
 
-# --- 4. Persistent user-session policy (detached run survives logout) -------
-if command -v loginctl >/dev/null 2>&1; then
-  if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo no)" != "yes" ]; then
-    if loginctl enable-linger "$USER" 2>/dev/null; then
-      ok "loginctl enable-linger $USER (user processes survive logout)"
-    else
-      say "WARN could not enable linger for $USER; verify logout does not kill the detached controller"
+get_json() {
+  curl -q -fsS --proto '=https' --connect-timeout 4 --max-time 8 --max-filesize 1048576 "$1"
+}
+# Use only structured type/help pairs, never URLs from comments or other
+# integrations. The API does not provide separate host/repository fields.
+github_candidates=()
+llm_host=''
+if integrations="$(get_json https://reflection.int.exe.xyz/integrations 2>/dev/null)" \
+    && jq -e '.integrations | type == "array"' <<< "$integrations" >/dev/null 2>&1; then
+  mapfile -t github_candidates < <(jq -r '
+    .integrations[] | objects | select(.type == "github") | .help | strings
+    | select(explode | all(. >= 32 and . != 127))
+  ' <<< "$integrations")
+  while IFS= read -r help; do
+    if [[ $help =~ ^curl[[:blank:]]+https://(${HOST_RE})/v1/models$ ]]; then
+      llm_host="${BASH_REMATCH[1]}"
+      break
     fi
-  else
-    ok "linger already enabled for $USER"
-  fi
+  done < <(jq -r '
+    .integrations[] | objects | select(.type == "llm") | .help | strings
+    | select(explode | all(. >= 32 and . != 127))
+  ' <<< "$integrations")
 else
-  say "WARN loginctl unavailable; verify user-session lifetime across logout before real jobs"
+  warn 'exe.dev integration discovery unavailable; no integration defaults inferred'
+fi
+proxy_host='' probe_repo=''
+for help in "${github_candidates[@]}"; do
+  if [[ $help =~ ^git[[:blank:]]+clone[[:blank:]]+https://(${HOST_RE})/(${REPO_RE})\.git$ ]]; then
+    host="${BASH_REMATCH[1]}"
+    repo="${help##*https://"$host"/}"
+    repo="${repo%.git}"
+    [[ $repo != */. && $repo != */.. ]] || continue
+    if [[ -z $probe_repo || ${repo,,} = "${requested_repo,,}" ]]; then
+      proxy_host="$host" probe_repo="$repo"
+    fi
+    [[ ${repo,,} != "${requested_repo,,}" ]] || break
+  fi
+done
+
+config_has() { grep -qsE "^[[:blank:]]*(export[[:blank:]]+)?$1=" "$config"; }
+config_default() { config_has "$1" || append_line "$config" "$1=$2"; }
+# A simple explicit GH_HOST assignment (including empty for App mode) wins.
+# Do not source shell code during bootstrap. Reject ambiguous GH_HOST values
+# rather than probing or rewriting against a different host than factory uses.
+host_line_re='^[[:blank:]]*(export[[:blank:]]+)?GH_HOST=([A-Za-z0-9.-]*)([[:blank:]]+(#.*)?)?$'
+if config_has GH_HOST; then
+  host_line="$(grep -E '^[[:blank:]]*(export[[:blank:]]+)?GH_HOST=' "$config" | tail -n 1)"
+  [[ $host_line =~ $host_line_re ]] || fail "use a literal GH_HOST=hostname (or GH_HOST=) in $config"
+  github_host="${BASH_REMATCH[2]}"
+else
+  github_host="${GH_HOST-$proxy_host}"
+fi
+if [[ -n $github_host && ! $github_host =~ ^${HOST_RE}$ ]]; then
+  fail 'proxy mode in this bootstrap requires an exe.dev .int.exe.xyz hostname; unset GH_HOST for App mode'
 fi
 
-# --- 4b. Driver checkout (opt-in via --driver-repo) ---------------------------
-# _driver is the pristine local clone `factory stage` branches each job
-# checkout from. Ambient https serves auth where the integration is attached;
-# App mode falls back to the token file through a git credential helper so
-# the token never reaches argv. Skips cleanly when the checkout exists or no
-# fetch credential is provisioned yet.
-if [ -n "$DRIVER_REPO" ]; then
-  if [ -d "$HOME/factory-work/_driver/.git" ]; then
-    ok "driver checkout present: ~/factory-work/_driver"
-  elif [ -n "$GITHUB_HOST" ]; then
-    git clone "https://$GITHUB_HOST/$DRIVER_REPO" "$HOME/factory-work/_driver" \
-      && ok "driver cloned via ambient https: $DRIVER_REPO"
-  elif [ -s "$HOME/.local/state/factory/secrets/github-token" ]; then
-    # shellcheck disable=SC2016  # $(cat) must expand inside git's helper call
-    git -c credential.helper='!f(){ echo username=x-access-token;
-        echo "password=$(cat "$HOME/.local/state/factory/secrets/github-token")"; };f' \
-      clone "https://github.com/$DRIVER_REPO" "$HOME/factory-work/_driver" \
-      && ok "driver cloned via App token file: $DRIVER_REPO"
+# Verify the actual driver root and raw origin; never update or clobber an
+# existing directory or assume a nested repo belongs to the requested project.
+if [ -n "$requested_repo" ]; then
+  driver="$work/_driver"
+  real_path_required "$driver"
+  if [ -e "$driver" ]; then
+    origin="$(git -C "$driver" config --local --get remote.origin.url)" \
+      || fail 'existing _driver has no Git origin; inspect it manually'
+    top="$(git -C "$driver" rev-parse --show-toplevel)" || fail '_driver is not a checkout'
+    expected_host="${github_host:-github.com}"
+    origin="${origin%.git}"
+    [[ $top = "$driver" && ${origin,,} = "https://$expected_host/${requested_repo,,}" ]] \
+      || fail "existing _driver must be a checkout of https://$expected_host/$requested_repo"
+    ok "driver checkout present: $driver"
+  elif [ -n "$github_host" ]; then
+    git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 \
+      clone -- "https://$github_host/$requested_repo.git" "$driver" \
+      || fail 'driver clone failed; check that the requested repository is attached to the GitHub integration'
   else
-    say "WARN --driver-repo given but no fetch credential available yet:"
-    say "     attach the github integration or seed"
-    say "     ~/.local/state/factory/secrets/github-token, then re-run"
+    token_file="$state/secrets/github-token"
+    regular_or_missing "$token_file"
+    [ -s "$token_file" ] || fail "--driver-repo requires an attached GitHub integration or an App token in $token_file"
+    token_mode="$(stat -c '%a' -- "$token_file")"
+    (( (8#$token_mode & 077) == 0 )) || fail "chmod 600 $token_file before using the App token"
+    # Reset ambient helpers for this invocation. The token is read only on
+    # 'get' for HTTPS github.com and never sent to a credential store or argv.
+    # shellcheck disable=SC2016
+    FACTORY_BOOTSTRAP_TOKEN_FILE="$token_file" git -c credential.helper= \
+      -c http.followRedirects=false -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 \
+      -c 'credential.https://github.com.helper=!f() {
+        [ "$1" = get ] || return 0
+        printf "username=x-access-token\npassword=%s\n" "$(cat "$FACTORY_BOOTSTRAP_TOKEN_FILE")"
+      }; f' clone -- "https://github.com/$requested_repo.git" "$driver" \
+      || fail 'driver clone failed; check the App token permissions and expiry'
   fi
 fi
 
-# --- 5. Report ---------------------------------------------------------------
-df -h "$HOME" | sed 's/^/disk: /'
-cat <<EOF
+if [ -n "$github_host" ]; then
+  # Needed by other checkouts and the Nix fetcher of the locked git+ssh input.
+  # Leave other transports (including direct https App auth) alone.
+  rewrite="url.https://$github_host/.insteadOf"
+  for old in 'git@github.com:' 'ssh://git@github.com/'; do
+    if ! git config --global --get-all "$rewrite" | grep -xF -- "$old" >/dev/null; then
+      git config --global --add "$rewrite" "$old"
+    fi
+  done
+  repo_to_probe="$requested_repo"
+  if [[ -z $repo_to_probe && $proxy_host = "$github_host" ]]; then repo_to_probe="$probe_repo"; fi
+  if [ -n "$repo_to_probe" ]; then
+    if timeout 15s git ls-remote "https://$github_host/$repo_to_probe.git" >/dev/null 2>&1; then
+      ok "git access via $github_host ($repo_to_probe)"
+    else
+      warn "git access via $github_host ($repo_to_probe) was not verified"
+    fi
+    if have gh; then
+      if GH_HOST="$github_host" timeout 15s gh api "repos/$repo_to_probe" >/dev/null 2>&1; then
+        ok "gh API access via $github_host ($repo_to_probe)"
+      else
+        warn "gh API access via $github_host ($repo_to_probe) was not verified; run factory doctor"
+      fi
+    fi
+  fi
+  say "For bare gh commands: export GH_HOST=$github_host"
+fi
 
-bootstrap done.
-next steps (operator):
-  1. credentials — pick ONE mode (docs/credentials.md):
-     a) exe.dev proxy:  done automatically above when the github integration
-                        is attached (GH_HOST persisted to ~/.config/factory/config)
-     b) GitHub App:     umask 077 && cat > \\
-                          ~/.local/state/factory/secrets/github-token
-  2. clone ONE driver checkout at the TESTED factory revision (a file-fed
-     credential helper keeps the token out of git argv):
-       GH_HOST mode:  gh repo clone OWNER/REPO ~/factory-work/_driver
-       App token:     git -c credential.helper='!f(){ echo username=x-access-token;
-                        echo "password=\$(cat ~/.local/state/factory/secrets/github-token)"; };f' \\
-                        clone https://github.com/OWNER/REPO ~/factory-work/_driver
-  3. stage each job from the driver (clone + branch + doctor + services +
-     prepare — see docs/operations.md):
-       cd ~/factory-work/_driver
-       devenv --profile factory shell factory stage <issue-url> --attempt 1
-EOF
+model=''
+if [ -n "$llm_host" ] && ! config_has FACTORY_PI_MODEL && [ -z "${FACTORY_PI_MODEL:-}" ]; then
+  llm_base="https://$llm_host/v1"
+  model="$(get_json "$llm_base/models" 2>/dev/null | jq -r '[.data[]? | objects | .id | strings
+    | select(test("^[A-Za-z0-9][A-Za-z0-9._:/@+-]*\\z"))][0] // empty' 2>/dev/null)" || model=''
+  [ -n "$model" ] || warn "no usable model returned by $llm_base/models; configure FACTORY_PI_MODEL manually"
+fi
+
+if have loginctl && loginctl show-user "$worker" -p Linger --value 2>/dev/null | grep -x yes >/dev/null; then
+  ok "linger enabled for $worker"
+elif have loginctl && loginctl --no-ask-password enable-linger "$worker" \
+    && loginctl show-user "$worker" -p Linger --value | grep -x yes >/dev/null; then
+  ok "linger enabled for $worker"
+else
+  warn "linger not verified for $worker; check detached jobs survive logout before running them"
+fi
+
+# Creating the config opts the project into private factory inputs. Do it
+# after required preparation succeeds and never overwrite existing settings.
+if [ ! -e "$config" ]; then touch -- "$config"; fi
+if [ -n "$github_host" ]; then config_default GH_HOST "$github_host"; fi
+if [ -n "$llm_host" ] && ! config_has FACTORY_PI_PROVIDER \
+    && [[ ${FACTORY_PI_PROVIDER:-gateway} = gateway ]] \
+    && { [ -n "$model" ] || config_has FACTORY_PI_MODEL || [ -n "${FACTORY_PI_MODEL:-}" ]; }; then
+  config_default FACTORY_GATEWAY_BASE_URL "https://$llm_host/v1"
+  config_default FACTORY_GATEWAY_API_KEY exe-ambient
+  config_default FACTORY_GATEWAY_API openai-responses
+  if [ -n "$model" ]; then config_default FACTORY_PI_MODEL "$model"; fi
+  config_default FACTORY_PI_PROVIDER gateway
+  ok "gateway lane defaults available in $config"
+fi
+
+df -h "$HOME" | sed 's/^/disk: /' || warn 'could not report free disk space'
+say 'Bootstrap complete. See docs/credentials.md for credential setup.'
+say 'In the driver checkout, verify its factory lock pin and run: devenv --profile factory shell factory doctor'
