@@ -8,6 +8,7 @@ fixtures/status/*.json payloads — the same files the coordinator's stub
 worker serves (FAKE_ZEROSHOT honors ZS_STATUS_FILE), so both sides of the
 contract are exercised against one status corpus.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -23,7 +24,11 @@ REPO = Path(__file__).parent.parent
 IMPL = REPO / "libexec" / "factory_job.py"
 FIXTURES = Path(__file__).parent / "fixtures" / "status"
 
-from coordinator.worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
+_stub_spec = importlib.util.spec_from_file_location(
+    "worker_test_stubs", REPO / "coordinator" / "worker_test_stubs.py")
+_stubs = importlib.util.module_from_spec(_stub_spec)
+_stub_spec.loader.exec_module(_stubs)
+FAKE_GH_DONE, FAKE_ZEROSHOT = _stubs.FAKE_GH_DONE, _stubs.FAKE_ZEROSHOT
 
 
 def write_exe(path: Path, body: str) -> str:
