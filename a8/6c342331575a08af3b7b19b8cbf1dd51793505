@@ -1,0 +1,27 @@
+bin/factory
+  s_fd6b5392b344d8::t_1d152aaf48f833 342,391,846-852,879-880,1133,1141-1143,1243-1244,1277,1282,1299,1303,1321-1322,1326,1375-1376,1381-1384,1388-1419
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a86c342331575a08af3b7b19b8cbf1dd51793505",
+  "prompts": {},
+  "sessions": {
+    "s_94a5d87ed9ccd4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-5e99-702b-9173-cae864bc23d2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    },
+    "s_fd6b5392b344d8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fb18-4dcd-745e-889b-4b13b255c904",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
