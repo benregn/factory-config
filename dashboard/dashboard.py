@@ -84,7 +84,8 @@ from dashboard.dashboard_render import (utcnow, parse_iso, iso_z, ago, deadline_
                                         esc, link, badge, page, confirm_page)  # noqa: E402
 
 from libexec import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
-from coordinator.coordinator import (ISSUE_URL_RE, Config, FactoryError, Runner,
+from coordinator.coordinator import (ISSUE_URL_RE, Config, EVENT_KEEP,
+                                     FactoryError, Runner,
                                      TransientError)  # noqa: E402
 
 COORDINATOR_PY = Path(
@@ -187,9 +188,11 @@ class Dash:
         except sqlite3.Error:
             return 0
 
-    def events(self, limit: int = 200) -> list[dict]:
-        """The coordinator's own log mirror, newest first. The table is
-        absent on a DB that predates it — empty, not an error."""
+    def events(self, limit: int = EVENT_KEEP) -> list[dict]:
+        """The coordinator's own log mirror, newest first. The bound is
+        the table's retention: the view collapses AFTER this read, so a
+        shorter window would hide earlier decisions behind idle repeats.
+        The table is absent on a DB that predates it — empty, not an error."""
         try:
             with self.db() as c:
                 return [

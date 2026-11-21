@@ -2,6 +2,7 @@ if __package__:
     from .dashboard_test_support import *  # noqa: F403
 else:
     from dashboard_test_support import *  # noqa: F403
+import sqlite3
 import subprocess
 
 class DashboardReadViewsTest(DashboardHarness):
@@ -55,6 +56,32 @@ class DashboardReadViewsTest(DashboardHarness):
         # orphan section: run-orphan is in `zeroshot list` but no job row
         self.assertIn("run-orphan", body)
         self.assertNotIn("run-42</td>", body.split("zeroshot runs")[1])
+
+    def test_overview_activity_reads_full_retained_history(self):
+        """Regression: the events read must span the table's retention —
+        grouping happens after it, so a shorter window lets a long idle
+        run hide earlier decisions still kept in the table."""
+        conn = sqlite3.connect(self.srv.tmp / "coordinator.db")
+        saved = conn.execute("SELECT at, line FROM events").fetchall()
+        conn.execute("DELETE FROM events")
+        conn.executemany(
+            "INSERT INTO events (at, line) VALUES (?,?)",
+            [("2026-01-01T00:00:00Z",
+              "claim: nothing admitted — 3/3 slots in use; waiting: k1")]
+            + [("2026-01-01T00:01:00Z",
+                "intake: no labeled issues")] * 250)
+        conn.commit()
+        try:
+            code, body = self.srv.get("/")
+            self.assertEqual(code, 200)
+            self.assertIn("nothing admitted", body)
+            self.assertIn("×250", body)
+        finally:
+            conn.execute("DELETE FROM events")
+            conn.executemany(
+                "INSERT INTO events (at, line) VALUES (?,?)", saved)
+            conn.commit()
+            conn.close()
 
     def test_overview_shows_coordinator_activity(self):
         """The events table mirrors the coordinator's log: newest first,

@@ -28,13 +28,13 @@ if __package__:
     from .factory_config import Config
     from .factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
                                  Job, utcnow, iso, parse_iso)
-    from .factory_storage import SCHEMA, Database
+    from .factory_storage import SCHEMA, Database, EVENT_KEEP
     from .factory_transport import FactoryError, TransientError, Runner
 else:
     from factory_config import Config
     from factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
                                 Job, utcnow, iso, parse_iso)
-    from factory_storage import SCHEMA, Database
+    from factory_storage import SCHEMA, Database, EVENT_KEEP
     from factory_transport import FactoryError, TransientError, Runner
 
 import argparse
@@ -102,7 +102,8 @@ class Coordinator:
                 (iso(utcnow()), line))
             self.db.conn.execute(
                 "DELETE FROM events WHERE id NOT IN"
-                " (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+                " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
+                (EVENT_KEEP,))
             self.db.conn.commit()
         except sqlite3.Error:
             self.db.conn.rollback()

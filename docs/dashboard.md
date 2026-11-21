@@ -34,9 +34,11 @@ adding auth — the actions mutate real state.
 - **Activity** — the coordinator's own log, mirrored line-for-line into
   an `events` table it appends to (bounded to the newest 2000): intake
   summaries, claim decisions, and job transitions, newest first, with
-  runs of identical lines (idle polls) collapsed to ×N. This is the
-  same text `journalctl --user -u factory-coordinator` shows — durable
-  and queryable instead of journal-scraped.
+  runs of identical lines (idle polls) collapsed to ×N. The page reads
+  the whole retained table before collapsing, so a long idle run can't
+  hide earlier decisions. This is the same text
+  `journalctl --user -u factory-coordinator` shows — durable and
+  queryable instead of journal-scraped.
 - **Job table** — grouped `needs decision / in flight / awaiting review /
   finished`: state badge, issue + PR links, run id, deadline countdown,
   fail reason, last update.
