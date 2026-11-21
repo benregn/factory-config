@@ -4,3 +4,5 @@
 .DS_Store
 result
 result-*
+__pycache__/
+*.py[cod]
