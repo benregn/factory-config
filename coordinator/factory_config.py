@@ -41,6 +41,9 @@ class Config:
                                            # tokens live 1h, 20min of slack
     stop_retry_seconds: int = 300          # re-issue `factory stop` on a
                                            # STOPPING job after this long
+    services_assert_seconds: int = 120     # re-assert `ensure-services` on a
+                                           # RUNNING job after this long —
+                                           # the mid-run service keepalive
     ssh_timeout: int = 300
     api_timeout: int = 60
     pr_feedback: bool = True               # PR feedback -> rework dispatch;
@@ -106,6 +109,8 @@ class Config:
                 env.get("FACTORY_CONTROL_TOKEN_REFRESH_SECONDS", "2400")),
             stop_retry_seconds=int(
                 env.get("FACTORY_CONTROL_STOP_RETRY_SECONDS", "300")),
+            services_assert_seconds=int(
+                env.get("FACTORY_CONTROL_SERVICES_ASSERT_SECONDS", "120")),
             pr_feedback=env.get("FACTORY_CONTROL_PR_FEEDBACK", "1")
             not in ("0", "false", "no"),
             max_rework=int(env.get("FACTORY_CONTROL_MAX_REWORK", "3")),

@@ -179,6 +179,29 @@ Two rules that prevent every historical mistake:
 linger, logout. Stop services only after the run is terminal:
 `devenv --profile factory down`.
 
+**Why ownership matters:** zeroshot executions reap every process they spawn
+at execution teardown — a Postgres started inside a worker/verifier session
+dies with it (SIGKILL, no shutdown record), and the next execution sees
+connection-refused. Only services owned by the detached devenv manager —
+created by a real-session `devenv up -d`, parented to init, outside every
+execution tree — survive a run. `factory stage`, `factory run`, and
+`factory ensure-services` therefore pin `XDG_RUNTIME_DIR` to the persistent
+user runtime before touching the manager (contained execs point it at
+`/tmp`, which would resolve an execution-local manager that dies with the
+execution) and gate on the manager's own readiness — `up -d` returning
+proves processes started, not that they stayed up.
+
+The coordinator re-asserts `ensure-services` on RUNNING jobs every
+`FACTORY_CONTROL_SERVICES_ASSERT_SECONDS` (120s): the mid-run keepalive for
+clean stops and restart-budget exhaustion the submit-time gate cannot see.
+Manual equivalent:
+`devenv --profile factory shell factory ensure-services <checkout>`.
+
+Corollary: executions cannot self-repair a dead service. Their own
+`devenv up` either lands in the execution-local manager (dies with them)
+or, if it reaches the persistent daemon, is at best redundant — so service
+provisioning and repair are exclusively control-side responsibilities.
+
 Service state is **not** inside the checkout: `factory run` relocates it to
 `~/.local/state/factory/devenv-state/<checkout>` so zeroshot's workspace
 checkpoints never sweep live sockets or the Postgres data dir. `factory done`

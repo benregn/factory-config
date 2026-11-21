@@ -90,6 +90,7 @@ class Coordinator:
         self._sink = log
         self._last_poll = 0.0
         self._last_blocked: list[str] = []
+        self._svc_assert: dict[str, float] = {}
 
     def log(self, line: str) -> None:
         """Every line goes to the sink (the journal under systemd) and to
@@ -496,9 +497,25 @@ class Coordinator:
             self.db.transition(job, State.VERIFIED)
             self._discover_pr(job)
             return
-        # active/validated: still live. A STOPPING job gets its stop re-issued
-        # on a throttle — force-stop is asynchronous and the first request may
-        # not have landed; the slot stays occupied either way.
+        # active/validated: still live. Executions cannot restart the
+        # checkout's daemon-owned services themselves — anything they spawn
+        # dies at their own teardown — so control re-asserts provisioning on
+        # a throttle. A clean stop or an exhausted restart budget otherwise
+        # reads identically to the dead-postgres loop: verifiers reject and
+        # iterations burn. Best-effort: failure is logged, never a verdict.
+        if job.state == State.RUNNING and job.workspace:
+            last = self._svc_assert.get(job.submission_key, 0.0)
+            if time.time() - last >= self.cfg.services_assert_seconds:
+                self._svc_assert[job.submission_key] = time.time()
+                try:
+                    self.runner.factory(
+                        self.cfg.driver_dir, "ensure-services", job.workspace,
+                        timeout=self.cfg.ssh_timeout)
+                except (FactoryError, TransientError) as e:
+                    self.log(f"job {job.submission_key}: service keepalive deferred ({e})")
+        # A STOPPING job gets its stop re-issued on a throttle — force-stop
+        # is asynchronous and the first request may not have landed; the
+        # slot stays occupied either way.
         if job.state == State.STOPPING:
             requested = (parse_iso(job.stop_requested_at)
                          if job.stop_requested_at else None)

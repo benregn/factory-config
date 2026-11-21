@@ -599,6 +599,55 @@ issue_parts() {
   fi
 }
 
+# -------------------------------------------------------------- services --
+
+# Executions reap every process they spawn — a postmaster started inside a
+# run's worker/verifier execution dies at that execution's teardown (observed
+# as SIGKILL, once per review-loop iteration). The only durable owner is the
+# detached process manager a real-session `devenv up -d` leaves behind:
+# parented to init, outside every execution tree. Contained/guestd execs
+# point XDG_RUNTIME_DIR at a scratch dir (/tmp), which would resolve — and
+# spawn — an execution-local manager instead, so provisioning and readiness
+# checks pin the persistent user runtime whenever the platform provides one.
+service_runtime() {
+  local rt
+  rt="/run/user/$(id -u)"
+  [ ! -d "$rt" ] || export XDG_RUNTIME_DIR="$rt"
+}
+
+# Wait until the running manager reports every declared process ready.
+# `up -d` returning proves processes started, not that they stayed up —
+# a postmaster can die a second after spawn. The manager's own readiness
+# answer is also the ownership proof: only the pinned-root manager serves
+# this socket, so 'ready' here means durable, daemon-owned service.
+service_wait() {
+  local dir="$1" t="${2:-120}"
+  (cd "$dir" && devenv --profile factory processes wait --timeout "$t") \
+    >/dev/null 2>&1
+}
+
+# Ensure the checkout's services run and are ready under the persistent
+# manager. `up -d` is idempotent — it attaches to the running daemon and
+# restarts what died — so this re-asserts provisioning, then requires
+# manager-verified readiness. Repos declaring no processes skip the gate.
+service_gate() {
+  local dir="$1" up_out
+  service_runtime
+  if ! up_out="$(cd "$dir" && devenv --profile factory up -d 2>&1)"; then
+    case "$up_out" in
+      *"No processes defined"*)
+        note "no processes declared — service gate skipped"; return 0 ;;
+      *) printf '%s\n' "$up_out" >&2; return 1 ;;
+    esac
+  fi
+  service_wait "$dir" && return 0
+  note "services not ready; re-asserting 'devenv up -d'"
+  (cd "$dir" && devenv --profile factory up -d >/dev/null 2>&1) || true
+  service_wait "$dir" 150 && return 0
+  (cd "$dir" && devenv --profile factory processes list 2>&1) >&2 || true
+  return 1
+}
+
 # ------------------------------------------------------------------ stage --
 
 stage() {
@@ -692,8 +741,16 @@ stage() {
     note "skipping services (--no-services)"
   else
     note "starting project services..."
+    service_runtime
     (cd "$checkout" && devenv --profile factory up -d) \
       || fail "stage: 'devenv --profile factory up -d' failed in $checkout"
+    # Verify manager-reported readiness: `up -d` returning only proves the
+    # services started — this checkout's first postmaster once died a second
+    # after becoming ready, and the run then began with no database at all.
+    if ! service_wait "$checkout"; then
+      (cd "$checkout" && devenv --profile factory processes list) >&2 || true
+      fail "stage: services not ready in $checkout — fix and re-run stage"
+    fi
   fi
   if [ "$no_prepare" -eq 1 ]; then
     note "skipping factory:prepare (--no-prepare)"
@@ -921,6 +978,14 @@ run() {
       fail "run: remove or relocate the paths above and retry"
     fi
   fi
+
+  # The run's executions cannot repair the checkout's services — anything
+  # they spawn dies at their own teardown, so a dead postgres at submit
+  # means every verifier sees connection-refused and the review loop burns
+  # its iterations on an environment blocker. Re-assert provisioning under
+  # the persistent manager and require verified readiness before any spend.
+  service_gate "$workspace" \
+    || fail "run: project services not ready in $workspace — re-run 'factory stage' or fix the workspace services"
 
   # git transport + API identity: per-repo credential helper scoped to the
   # configured host (works in the detached controller's minimal environment).
@@ -1462,6 +1527,19 @@ EOF
   fi
 }
 
+# The coordinator's mid-run re-assert: a RUNNING job's executions cannot
+# restart a daemon-owned service themselves, so control re-provisions on a
+# throttle — covering clean stops and restart-budget exhaustion the gate at
+# submit time cannot see. Best-effort by contract: nonzero output is a
+# diagnostic for the caller to log, never a verdict on the run.
+ensure_services() {
+  local dir="${1:-}"
+  [ -n "$dir" ] || fail "ensure-services: DIR required"
+  [ -d "$dir" ] || fail "ensure-services: $dir is gone"
+  service_gate "$dir" \
+    || fail "ensure-services: services not ready in $dir"
+}
+
 # -------------------------------------------- status / stop / done ---------
 # The receipt/cleanup verbs are implemented by the job module — see
 # libexec/factory_job.py. `observe` is the machine-readable observation
@@ -1498,6 +1576,10 @@ All commands run inside the factory profile:
   factory observe JOB_DIR             machine contract: factory.job/v1 JSON
                                       on stdout — the same reconcile `status`
                                       performs, rendered for machines
+  factory ensure-services DIR         re-assert DIR's services under the
+                                      persistent process manager and require
+                                      manager-verified readiness; used by the
+                                      coordinator's mid-run service keepalive
   factory stop [JOB_DIR]              force-stop the run, then reconcile
                                       [--expect-run=RUN refuses a re-bound
                                       receipt]
@@ -1550,9 +1632,10 @@ main() {
       [ "$#" -eq 1 ] && [ -n "$1" ] || fail "rework: exactly one JOB_DIR is required"
       run --rework "$1" ;;
     status | observe | stop | done) fjob "$cmd" "$@" ;;
+    ensure-services) ensure_services "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|stage|run|rework|status|observe|stop|done)" ;;
+    *) fail "unknown command $cmd (expected doctor|stage|run|rework|status|observe|ensure-services|stop|done)" ;;
   esac
 }
 
