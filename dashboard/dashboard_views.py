@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from .dashboard_render import ago, badge, deadline_cell, esc, iso_z, link, parse_iso
 
 
-def overview(jobs, unit, probe, pending, run_table, db_path, token_refresh_seconds, in_flight):
+def overview(jobs, unit, probe, pending, run_table, db_path,
+             token_refresh_seconds, in_flight, events):
     token = "n/a"
     running = [j for j in jobs if j["state"] in in_flight]
     pushed = [parse_iso(j["token_pushed_at"]) for j in running]
@@ -98,5 +99,26 @@ def overview(jobs, unit, probe, pending, run_table, db_path, token_refresh_secon
                 f"({len(runs)})</h2><table>{lis}</table>"
             )
 
-    body = f'<div class="health">{health}</div>' + "".join(sections) + orphan
+    # The coordinator's own log mirror — what it saw and decided. Newest
+    # first; runs of the identical line (idle polls) collapse to ×N.
+    groups: list[list] = []
+    for e in events():
+        if groups and groups[-1][0] == e["line"]:
+            groups[-1][1] += 1
+        else:
+            groups.append([e["line"], 1, e["at"]])
+    activity = ""
+    if groups:
+        activity = (
+            "<h2>activity</h2><table>"
+            + "".join(
+                f"<tr><td class='mut'>{ago(at)}</td><td>{esc(line)}"
+                + (f" <span class='mut'>×{n}</span>" if n > 1 else "")
+                + "</td></tr>"
+                for line, n, at in groups[:30])
+            + "</table>"
+        )
+
+    body = (f'<div class="health">{health}</div>' + activity
+            + "".join(sections) + orphan)
     return body

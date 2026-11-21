@@ -31,6 +31,12 @@ adding auth — the actions mutate real state.
 - **Health strip** — coordinator unit state (`systemctl --user
   is-active`), worker ssh reachability, worker token freshness
   (`token_pushed_at` vs `TOKEN_REFRESH_SECONDS`), pending outbox comments.
+- **Activity** — the coordinator's own log, mirrored line-for-line into
+  an `events` table it appends to (bounded to the newest 2000): intake
+  summaries, claim decisions, and job transitions, newest first, with
+  runs of identical lines (idle polls) collapsed to ×N. This is the
+  same text `journalctl --user -u factory-coordinator` shows — durable
+  and queryable instead of journal-scraped.
 - **Job table** — grouped `needs decision / in flight / awaiting review /
   finished`: state badge, issue + PR links, run id, deadline countdown,
   fail reason, last update.

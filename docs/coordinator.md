@@ -141,6 +141,11 @@ with `EnvironmentFile=~/.config/factory-control/env` and
 `Restart=always`. Linger (`loginctl show-user "$USER" -p Linger` → `yes`)
 keeps it alive across logout; bootstrap sets it.
 
+Every log line is also mirrored into the `events` table in
+`coordinator.db` (newest 2000 kept) — that's what the dashboard's
+**activity** section renders, so the journal remains the authoritative
+stream and the DB is a best-effort copy.
+
 Start order matters on first boot: review the env file **before**
 `start` — the service mints and pushes a token on its first job.
 
@@ -190,6 +195,10 @@ allowlisted repo. The poller (every `POLL_SECONDS`) claims it:
 - Issue already tracked → skipped. The label creates only the first
   attempt; retries are always manual.
 
+Each poll also logs one summary line — `intake: N labeled — M queued,
+…` or `intake: no labeled issues` — so the journal always answers
+"did it see pending work".
+
 **Manual path** — inside the control profile:
 
 ```sh
@@ -238,8 +247,11 @@ a `ws-<hash>` lock plus the live-job workspace check keeps two runs off
 one checkout, and a short `submit` mutex serializes the shared zeroshot
 connection/submission window. Locks are mkdir-atomic dirs keyed by
 holder pid — a killed verb's lock reads dead on the next acquire and
-gets swept, never jamming admission. Blocked claims log once per
-change of the blocked set (`claim deferred: …`), not per tick. Rework
+gets swept, never jamming admission. Every non-empty queue logs one
+decision line — `claim: admitted all N queued — X/Y slots in use`,
+`claim: admitted N of Q queued — …; waiting: …`, or `claim: nothing
+admitted — X/Y slots in use; waiting: …` — except that an unchanged
+waiting set at a full cap stays quiet (steady-state, not per-tick). Rework
 dispatches are not admission-gated — a rework continues an
 already-open PR — so a burst can briefly exceed `MAX_RUNNING`.
 

@@ -87,9 +87,25 @@ class Coordinator:
         self.cfg = cfg
         self.db = Database(cfg.db_path)
         self.runner = Runner(cfg)
-        self.log = log
+        self._sink = log
         self._last_poll = 0.0
         self._last_blocked: list[str] = []
+
+    def log(self, line: str) -> None:
+        """Every line goes to the sink (the journal under systemd) and to
+        the events table, which the dashboard reads read-only. Persistence
+        is best-effort — a DB hiccup must never swallow the line itself."""
+        self._sink(line)
+        try:
+            self.db.conn.execute(
+                "INSERT INTO events (at, line) VALUES (?,?)",
+                (iso(utcnow()), line))
+            self.db.conn.execute(
+                "DELETE FROM events WHERE id NOT IN"
+                " (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+            self.db.conn.commit()
+        except sqlite3.Error:
+            self.db.conn.rollback()
 
     # ------------------------------------------------------------- intake --
     def enqueue(self, issue_url: str, attempt: int | None = None) -> Job:
@@ -144,7 +160,8 @@ class Coordinator:
     def poll_intake(self, force: bool = False) -> None:
         """Scan the ready label on the allowlisted repo. The label only ever
         creates an issue's FIRST job — retries are `enqueue --attempt N` — but
-        a needs-decision row re-evaluates when the issue content changes."""
+        a needs-decision row re-evaluates when the issue content changes.
+        Each poll that runs logs one summary line."""
         if not self.cfg.allowed_repo:
             return
         if not force and time.time() - self._last_poll < self.cfg.poll_seconds:
@@ -159,13 +176,26 @@ class Coordinator:
             self.log(f"intake poll deferred ({e})")
             return
         owner, repo_name = self.cfg.allowed_repo.split("/", 1)
+        outcomes: dict[str, int] = {}
         for iss in issues:
             try:
-                self._intake_one(iss, owner, repo_name)
+                outcome = self._intake_one(iss, owner, repo_name)
             except (FactoryError, TransientError, KeyError) as e:
+                outcome = "deferred"
                 self.log(f"intake #{iss.get('number', '?')}: deferred ({e})")
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        if not issues:
+            self.log("intake: no labeled issues")
+            return
+        counts = ", ".join(
+            f"{outcomes[k]} {k}" for k in
+            ("queued", "recovered", "needs-decision", "tracked", "deferred")
+            if outcomes.get(k))
+        self.log(f"intake: {len(issues)} labeled — {counts}")
 
-    def _intake_one(self, iss: dict, owner: str, repo_name: str) -> None:
+    def _intake_one(self, iss: dict, owner: str, repo_name: str) -> str:
+        """Outcome for the poll summary: queued | needs-decision |
+        recovered | tracked."""
         number, body = iss["number"], iss.get("body") or ""
         digest = hashlib.sha256(
             f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
@@ -182,22 +212,22 @@ class Coordinator:
                     f"factory: queued — attempt {job.attempt}"
                     f" · key `{job.submission_key}`")
                 self.log(f"intake: queued {job.submission_key}")
-            else:
-                job = self._create_job(
-                    owner=owner, repo_name=repo_name, number=number,
-                    url=iss["url"], node_id=iss.get("id"),
-                    title=iss.get("title", ""), body=body,
-                    state=State.NEEDS_DECISION)
-                self.queue_comment(
-                    job.id,
-                    "factory: needs-decision — the issue body is empty. "
-                    "Add a task description; the label stays but nothing "
-                    "runs until the issue describes the work.")
-                self.log(f"intake: needs-decision #{number} (empty body)")
-            return
+                return "queued"
+            job = self._create_job(
+                owner=owner, repo_name=repo_name, number=number,
+                url=iss["url"], node_id=iss.get("id"),
+                title=iss.get("title", ""), body=body,
+                state=State.NEEDS_DECISION)
+            self.queue_comment(
+                job.id,
+                "factory: needs-decision — the issue body is empty. "
+                "Add a task description; the label stays but nothing "
+                "runs until the issue describes the work.")
+            self.log(f"intake: needs-decision #{number} (empty body)")
+            return "needs-decision"
 
         if existing.state != State.NEEDS_DECISION or digest == existing.content_digest:
-            return  # handled, or declined already for this exact content
+            return "tracked"  # handled, or declined already for this exact content
         # A needs-decision issue whose content changed gets ONE re-evaluation:
         # now eligible -> queued (the single comment PATCHes in place); still
         # empty -> stay declined without new comment traffic.
@@ -210,6 +240,8 @@ class Coordinator:
                 "factory: queued — issue updated after needs-decision"
                 f" · key `{existing.submission_key}`")
             self.log(f"intake: #{number} recovered to queued after edit")
+            return "recovered"
+        return "tracked"
 
     # --------------------------------------------------------------- tick --
     def tick(self) -> None:
@@ -235,23 +267,29 @@ class Coordinator:
     # --------------------------------------------------------------- claim --
     def claim_queued(self) -> None:
         """Admit queued jobs while in-flight slots remain. Claiming is FIFO
-        by id; blocked jobs log once per change of the blocked set — a full
-        cap is steady-state, not a per-tick event."""
+        by id; each pass over a non-empty queue logs one decision line —
+        what was admitted, or why nothing could start. An unchanged waiting
+        set at a full cap is steady-state, not a per-tick event."""
         queued = self.db.jobs_in(State.QUEUED)
         if not queued:
             self._last_blocked = []
             return
         in_flight = len(self.db.jobs_in(*IN_FLIGHT_STATES))
         free = max(self.cfg.max_running - in_flight, 0)
-        for job in queued[:free]:
+        admitted = queued[:free]
+        for job in admitted:
             self.db.transition(job, State.CLAIMED)
             self.log(f"job {job.submission_key}: claimed")
-        blocked = [j.submission_key for j in queued[free:]]
-        if blocked and blocked != self._last_blocked:
-            self.log(
-                f"claim deferred: {len(blocked)} job(s) — "
-                f"{in_flight + min(len(queued), free)}/{self.cfg.max_running}"
-                f" slots in use ({', '.join(blocked)})")
+        blocked = [j.submission_key for j in queued[len(admitted):]]
+        slots = f"{in_flight + len(admitted)}/{self.cfg.max_running}"
+        if admitted:
+            verdict = (f"admitted {len(admitted)} of {len(queued)} queued"
+                       if blocked else f"admitted all {len(admitted)} queued")
+            waiting = f"; waiting: {', '.join(blocked)}" if blocked else ""
+            self.log(f"claim: {verdict} — {slots} slots in use{waiting}")
+        elif blocked != self._last_blocked:
+            self.log(f"claim: nothing admitted — {slots} slots in use"
+                     f"; waiting: {', '.join(blocked)}")
         self._last_blocked = blocked
 
     # ------------------------------------------------------------- advance --

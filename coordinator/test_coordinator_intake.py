@@ -51,6 +51,30 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.coord.poll_intake(force=True)
         self.assertEqual(self.refresh(job).state, State.QUEUED)
 
+    def test_poll_logs_summary_line(self):
+        self.set_issue_list([self.issue(7), self.issue(8, body="  ")])
+        self.coord.poll_intake(force=True)
+        self.assertIn(
+            "intake: 2 labeled — 1 queued, 1 needs-decision", self.logs)
+        self.coord.poll_intake(force=True)
+        self.assertIn("intake: 2 labeled — 2 tracked", self.logs)
+        self.set_issue_list()
+        self.coord.poll_intake(force=True)
+        self.assertIn("intake: no labeled issues", self.logs)
+
+    def test_log_lines_mirrored_to_events_table(self):
+        """Every self.log line also lands in the events table — the
+        dashboard reads it read-only; the sink still gets every line."""
+        self.set_issue_list([self.issue(7)])
+        self.coord.tick()
+        rows = self.coord.db.conn.execute(
+            "SELECT at, line FROM events ORDER BY id").fetchall()
+        lines = [r["line"] for r in rows]
+        self.assertIn("intake: 1 labeled — 1 queued", lines)
+        self.assertIn("claim: admitted all 1 queued — 1/3 slots in use",
+                      lines)
+        self.assertTrue(all(r["at"] for r in rows))
+
     def test_poll_skips_tracked_issue(self):
         job = self.enqueue()  # manual job for issue 5
         self.set_issue_list([self.issue(5)])

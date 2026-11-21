@@ -11,7 +11,8 @@ control VM, next to the coordinator:
 Reads
 -----
 - The coordinator's SQLite DB, opened READ-ONLY (mode=ro) — the `jobs` and
-  `outbox` tables already carry every field the overview needs.
+  `outbox` tables carry the job state, `events` mirrors the coordinator's
+  log for the activity section.
 - The worker through coordinator.Runner's one-ssh-argv path: a read-only
   `cat` of receipt.json + meta.json for the worker snapshot, `zeroshot
   status|list|checkpoints` for run detail, and a `timeout`-bounded
@@ -186,6 +187,20 @@ class Dash:
         except sqlite3.Error:
             return 0
 
+    def events(self, limit: int = 200) -> list[dict]:
+        """The coordinator's own log mirror, newest first. The table is
+        absent on a DB that predates it — empty, not an error."""
+        try:
+            with self.db() as c:
+                return [
+                    dict(r)
+                    for r in c.execute(
+                        "SELECT at, line FROM events ORDER BY id DESC"
+                        " LIMIT ?", (limit,)).fetchall()
+                ]
+        except sqlite3.Error:
+            return []
+
     def job(self, job_id: int) -> dict | None:
         try:
             with self.db() as c:
@@ -357,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         d = self.d
         body = overview(d.jobs(), d.coordinator_unit(), d.worker_probe(),
                         d.outbox_pending, d.run_table, d.cfg.db_path,
-                        d.cfg.token_refresh_seconds, IN_FLIGHT)
+                        d.cfg.token_refresh_seconds, IN_FLIGHT, d.events)
         self._html("overview", body, refresh=d.refresh_seconds)
 
     def _job(self, job_id: int, fresh: bool = False) -> None:

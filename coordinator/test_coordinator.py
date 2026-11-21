@@ -36,12 +36,22 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.coord.tick()
         self.assertEqual(self.refresh(j1).state, State.RUNNING)
         self.assertEqual(self.refresh(j2).state, State.QUEUED)
-        deferred = [m for m in self.logs if "claim deferred" in m]
-        self.assertEqual(len(deferred), 1)
-        self.assertIn("issue-6", deferred[0])
+        claims = [m for m in self.logs if m.startswith("claim:")]
+        self.assertEqual(len(claims), 1)
+        self.assertIn("admitted 1 of 2", claims[0])
+        self.assertIn("issue-6", claims[0])
         self.coord.tick()   # same blocked set -> no repeat log
         self.assertEqual(
-            1, len([m for m in self.logs if "claim deferred" in m]))
+            1, len([m for m in self.logs if m.startswith("claim:")]))
+        # A changed waiting set logs again — nothing admitted, slots full.
+        self.set_issue()
+        self.enqueue(url="https://github.com/o/r/issues/7")
+        self.coord.tick()
+        claims = [m for m in self.logs if m.startswith("claim:")]
+        self.assertEqual(len(claims), 2)
+        self.assertIn("nothing admitted", claims[1])
+        self.assertIn("issue-6", claims[1])
+        self.assertIn("issue-7", claims[1])
 
     def test_default_cap_admits_three_jobs(self):
         # Worker locking is job-scoped, so the default admits genuinely

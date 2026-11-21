@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS outbox (
   posted_at    TEXT,
   attempts     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS events (
+  id           INTEGER PRIMARY KEY,
+  at           TEXT NOT NULL,
+  line         TEXT NOT NULL               -- mirror of the journal line;
+                                           -- the dashboard reads this ro
+);
 """
 
 

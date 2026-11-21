@@ -38,7 +38,8 @@ class DashboardReadViewsTest(DashboardHarness):
         jobs = [{"state": "running", "token_pushed_at": "2026-01-01T00:00:00"}]
         with self.assertRaises(TypeError):
             dashboard.overview(jobs, "unit", "probe", lambda: calls.append("outbox"),
-                               lambda: calls.append("runs"), "db", 2400, {"running"})
+                               lambda: calls.append("runs"), "db", 2400,
+                               {"running"}, lambda: [])
         self.assertEqual(calls, [])
 
     def test_overview_lists_jobs_by_group(self):
@@ -54,6 +55,17 @@ class DashboardReadViewsTest(DashboardHarness):
         # orphan section: run-orphan is in `zeroshot list` but no job row
         self.assertIn("run-orphan", body)
         self.assertNotIn("run-42</td>", body.split("zeroshot runs")[1])
+
+    def test_overview_shows_coordinator_activity(self):
+        """The events table mirrors the coordinator's log: newest first,
+        consecutive identical lines collapsed with a ×N count."""
+        code, body = self.srv.get("/")
+        self.assertEqual(code, 200)
+        self.assertIn("activity", body)
+        self.assertIn("admitted 1 of 2 queued", body)
+        self.assertIn("intake: 2 labeled", body)
+        self.assertIn("intake: no labeled issues", body)
+        self.assertIn("×2", body)
 
     def test_job_detail_snapshot_and_run(self):
         code, body = self.srv.get("/job/1")

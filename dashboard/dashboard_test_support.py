@@ -148,6 +148,14 @@ def seed_db(path: Path) -> None:
         rows)
     conn.execute(
         "UPDATE jobs SET fail_reason='rework bound reached' WHERE id=3")
+    conn.executemany(
+        "INSERT INTO events (at, line) VALUES (?,?)",
+        [("2026-01-01T00:59:50Z", "intake: 2 labeled — 1 queued, 1 tracked"),
+         ("2026-01-01T00:59:51Z",
+          "claim: admitted 1 of 2 queued — 1/1 slots in use"
+          "; waiting: o-r-issue-9-a2-k3"),
+         ("2026-01-01T00:59:52Z", "intake: no labeled issues"),
+         ("2026-01-01T00:59:53Z", "intake: no labeled issues")])
     conn.commit()
     conn.close()
 
