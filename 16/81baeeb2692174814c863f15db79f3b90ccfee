@@ -1,0 +1,52 @@
+docs/coordinator.md
+  s_91903c782f04c9::t_0f33b70d722145 251-252
+  s_91903c782f04c9::t_4948a66475b8f8 144-148
+  s_91903c782f04c9::t_191bed817a0555 198-201
+  s_91903c782f04c9::t_688c6453393fdd 250,253-254
+coordinator/coordinator.py
+  s_91903c782f04c9::t_ca230291e6c277 270-272,279-280,283-285,288-292
+  s_91903c782f04c9::t_85854fc30fe39f 286-287
+  s_91903c782f04c9::t_b3d0569c3bea18 215-227,230,243-244
+  s_91903c782f04c9::t_53909689997adc 196-198
+  s_91903c782f04c9::t_1f99718e98cde2 163-164
+  s_91903c782f04c9::t_dd728e63d3c731 90,94-108
+  s_91903c782f04c9::t_910a753e796fa5 179,182,184,186-194
+  s_91903c782f04c9::t_32d901bbea4ed3 109
+dashboard/dashboard.py
+  s_91903c782f04c9::t_04ae32ed1e15f2 14-15
+  s_91903c782f04c9::t_d0af3b0040a33d 190-203
+  s_91903c782f04c9::t_f27d3f8de0a685 375
+coordinator/factory_storage.py
+  s_91903c782f04c9::t_caae44d74ed7a4 62-67
+dashboard/dashboard_test_support.py
+  s_91903c782f04c9::t_2aa6af092f61db 151-158
+coordinator/test_coordinator_intake.py
+  s_91903c782f04c9::t_61ec632ee97b19 54-64
+  s_91903c782f04c9::t_1d54c75b4d36e1 65-77
+dashboard/dashboard_views.py
+  s_91903c782f04c9::t_3a94252f0d1e2e 102-123
+  s_91903c782f04c9::t_873b5f0f6fc04d 9-10
+dashboard/test_dashboard.py
+  s_91903c782f04c9::t_4648690661f392 59-69
+  s_91903c782f04c9::t_d4d3dfd7f77598 41-42
+coordinator/test_coordinator.py
+  s_91903c782f04c9::t_c796463893374e 39-42,45-54
+docs/dashboard.md
+  s_91903c782f04c9::t_68d63f88800de0 34-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1681baeeb2692174814c863f15db79f3b90ccfee",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
