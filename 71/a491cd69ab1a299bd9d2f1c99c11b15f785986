@@ -1,0 +1,24 @@
+dashboard/test_dashboard.py
+  s_91903c782f04c9::t_2deaec88ab22dd 50-54,56
+  s_91903c782f04c9::t_99537d0ad73d0e 49
+  s_91903c782f04c9::t_07307731993139 46-48,55,57-60
+dashboard/dashboard.py
+  s_91903c782f04c9::t_4b6d2de3e79354 87-88
+  s_91903c782f04c9::t_76c193ea331aa6 97-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "71a491cd69ab1a299bd9d2f1c99c11b15f785986",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
