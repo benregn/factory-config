@@ -1,0 +1,19 @@
+.gitignore
+  s_91903c782f04c9::t_db5200c05ff6f5 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "220bc271187e3c69385011227543cfebd0a1df94",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
