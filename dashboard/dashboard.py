@@ -84,8 +84,8 @@ from dashboard.dashboard_render import (utcnow, parse_iso, iso_z, ago, deadline_
                                         esc, link, badge, page, confirm_page)  # noqa: E402
 
 from libexec import factory_job  # noqa: E402  extract_run_id, parse_iso, utcnow
-from coordinator.coordinator import (ISSUE_URL_RE, Config, EVENT_KEEP,
-                                     FactoryError, Runner,
+from coordinator.coordinator import (IN_FLIGHT_STATES, ISSUE_URL_RE, Config,
+                                     EVENT_KEEP, FactoryError, Runner,
                                      TransientError)  # noqa: E402
 
 COORDINATOR_PY = Path(
@@ -94,9 +94,10 @@ COORDINATOR_PY = Path(
     )
 )
 
-# States that hold (or are about to hold) a live run — mirrors the
-# coordinator's in-flight set for admission, minus `claimed`.
-IN_FLIGHT = {"preparing", "running", "stopping", "reworking"}
+# States that hold (or are about to hold) a live run — the coordinator's
+# own in-flight set, including `claimed`: the worker token is pushed during
+# claim, so a job parked in CLAIMED still carries a token_pushed_at stamp.
+IN_FLIGHT = {s.value for s in IN_FLIGHT_STATES}
 
 OBSERVE_TTL = 20  # seconds an observe result is reused
 PROBE_TTL = 30  # worker ssh probe cache

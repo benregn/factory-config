@@ -43,6 +43,21 @@ class DashboardReadViewsTest(DashboardHarness):
                                {"running"}, lambda: [])
         self.assertEqual(calls, [])
 
+    def test_overview_token_indicator_counts_claimed_jobs(self):
+        """CLAIMED is in-flight: the token is pushed during claim, so a job
+        parked there still yields a fresh stamp — not `n/a`."""
+        now = dashboard.utcnow()
+        jobs = [{"id": 1, "state": "claimed", "token_pushed_at": now,
+                 "submission_key": "k", "issue_url": "https://x/1",
+                 "issue_number": 1, "attempt": 1, "pr_url": "",
+                 "pr_number": None, "run_id": None, "deadline_at": None,
+                 "fail_reason": None, "updated_at": now}]
+        body = dashboard.overview(jobs, "unit", "probe", lambda: 0,
+                                  lambda: {"runs": []}, "db", 2400,
+                                  dashboard.IN_FLIGHT, lambda: [])
+        self.assertIn("fresh", body)
+        self.assertNotIn("worker token</b> n/a", body)
+
     def test_overview_lists_jobs_by_group(self):
         code, body = self.srv.get("/")
         self.assertEqual(code, 200)
