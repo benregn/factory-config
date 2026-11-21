@@ -153,7 +153,7 @@ let
         ../bin/factory
         ../bin/factory-git-credential
         ../docs
-        ../libexec/factory_job.py
+        (lib.fileset.fileFilter (file: file.hasExt "py") ../libexec)
         ../resources
         ../runtime
       ];
