@@ -1,0 +1,31 @@
+dashboard/dashboard_test_support.py
+  s_91903c782f04c9::t_131cc682f41374 72-93
+  s_91903c782f04c9::t_872a56bbbfd1b8 70-71
+dashboard/test_dashboard.py
+  s_91903c782f04c9::t_409f313b476621 176-196,198-208
+  s_91903c782f04c9::t_9f190c9601e310 197
+libexec/factory_status.py
+  s_91903c782f04c9::t_2c4f7f4f985695 5
+  s_91903c782f04c9::t_9a219623144bd1 84-179
+dashboard/dashboard_assets.py
+  s_91903c782f04c9::t_d08e12347694da 31-33
+dashboard/dashboard_job_view.py
+  s_91903c782f04c9::t_9a4aa986254af5 179-244
+  s_91903c782f04c9::t_c8c09bcecefacd 108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d50bef6344736b4b9a675c28681cd0862da7bb76",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
