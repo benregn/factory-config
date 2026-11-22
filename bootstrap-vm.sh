@@ -547,7 +547,7 @@ EOF
     if [ -f "$unit_dir/$ui_proxy" ]; then
       if systemctl --user enable "$ui_proxy" >/dev/null 2>&1 &&
          systemctl --user restart "$ui_proxy" && sleep 1 && systemctl --user is-active --quiet "$ui_proxy"; then
-        ok "$ui_proxy active on 0.0.0.0:$ui_port"
+        ok "$ui_proxy active on 127.0.0.1:$ui_port"
       else
         warn "$ui_proxy not active; see journalctl --user -u $ui_proxy"
       fi
