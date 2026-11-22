@@ -13,7 +13,7 @@ factory-config/
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
   coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
   dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
-  nix/packages.nix                         # pinned zeroshot 17.1.1, pi 1.5.0, tools 0.1.0
+  nix/packages.nix                         # pinned zeroshot 17.1.1, pi 1.6.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
@@ -302,10 +302,14 @@ check and sweeps directly. Other flags: `--dry-run`, `--keep-checkout`,
 
 ## Upgrade procedure
 
-Only while idle: bump versions/hashes in `nix/packages.nix` (zeroshot
-SHA256SUMS, pi tarball integrity + vendored lockfile), test in this repo's own
-`devenv --profile factory test`, commit+tag, then let the project's lock move to
-the new revision. Never run an unpinned updater (`pi update`, `zeroshot
+Only while idle: `contrib/check-tools.sh` reports pinned-vs-latest for
+every external dep (exit 1 on drift); `contrib/bump-tools.sh <zeroshot|pi>`
+does the mechanical bump — zeroshot SHA256SUMS + target hashes, pi tarball
+integrity + regenerated `nix/pi-package-lock.json` + `npmDepsHash`, plus the
+`PIN_*` mirrors in `bin/factory` and this file's layout comment — then runs
+`devenv --profile factory test`. `lock:*` rows and the devenv CLI pin are
+advisory: `devenv update` refreshes them and needs a full retest, not a
+scripted bump. Never run an unpinned updater (`pi update`, `zeroshot
 self-update`) against the store packages. Keep the previous closure's GC root
 until its jobs are swept (`factory done` releases job roots).
 
