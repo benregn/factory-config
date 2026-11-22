@@ -1,0 +1,31 @@
+bin/factory
+  s_558ecc85584bb4::t_3ba44ddded82c7 33
+nix/pi-package-lock.json
+  s_558ecc85584bb4::t_2c923edd15d17c 3,9,12-16,26,32,96-98,115-117,120,131-133,136,163-165,168-175,187-189,192-193,204-206,209-214,226-228,231,242-244,247-249,260-262,265-266,277-279,282-283,324-326,329,342-344,347,442-444,451-453,456-457,464-466,471-473,477,488-490,500-502,512-514,521-523,530-532,578-580,1009-1011,1103-1105,1359-1361,2075-2083,2221-2223,2232,2247-2249,2528-2530,2534,2545-2547,2624-2626
+nix/packages.nix
+  s_f983c1c8e788d2::t_e70fa80aa4f3f3 19,91,108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c1a43d028680d516c40b443755f562482f99746",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    },
+    "s_f983c1c8e788d2": {
+      "agent_id": {
+        "tool": "devin",
+        "id": "s_f983c1c8e788d2",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
