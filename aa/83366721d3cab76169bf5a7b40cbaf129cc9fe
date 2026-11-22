@@ -1,0 +1,26 @@
+docs/coordinator.md
+  s_91903c782f04c9::t_6c5295236e9dff 196-203
+coordinator/coordinator.py
+  s_91903c782f04c9::t_7ea64ea88c94e2 230-231,235-241,243,245-250
+  s_91903c782f04c9::t_5944fe0108d40f 192-193
+coordinator/test_coordinator_intake.py
+  s_91903c782f04c9::t_aca5bc0cc1fb52 215-244
+coordinator/coordinator_test_support.py
+  s_91903c782f04c9::t_4c3c2a05f2343e 109,111-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aa83366721d3cab76169bf5a7b40cbaf129cc9fe",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
