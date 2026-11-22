@@ -1,0 +1,19 @@
+bootstrap-vm.sh
+  s_91903c782f04c9::t_f32bf4833ffc6e 161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "34b02f84e4da9da30419bc6204548ac5c932ab70",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
