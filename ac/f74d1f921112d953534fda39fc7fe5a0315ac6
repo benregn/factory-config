@@ -1,0 +1,22 @@
+bootstrap-vm.sh
+  s_91903c782f04c9::t_d900d23aaead1a 390-396,433,436,438-448,453-456,458-519,529,537
+  s_91903c782f04c9::t_8131973aa01297 437,449-452
+docs/operations.md
+  s_91903c782f04c9::t_a2d2547675fbe5 93-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "acf74d1f921112d953534fda39fc7fe5a0315ac6",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
