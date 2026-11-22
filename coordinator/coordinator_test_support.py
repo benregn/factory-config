@@ -81,6 +81,7 @@ class CoordinatorHarness(unittest.TestCase):
 
         self.set_issue()
         self.set_graphql()
+        self.set_blockers()
         self.set_pr("OPEN")
         self.set_issue_list()
         self.set_feedback()
@@ -98,6 +99,18 @@ class CoordinatorHarness(unittest.TestCase):
         (self.fixtures / "graphql.json").write_text(json.dumps(
             {"data": {"repository": {"issue": {
                 "closedByPullRequestsReferences": {"nodes": list(prs)}}}}}))
+
+    def set_blockers(self, nodes=()) -> None:
+        """`nodes(ids:)` dependency response — one entry per listed issue."""
+        (self.fixtures / "blockers.json").write_text(json.dumps(
+            {"data": {"nodes": list(nodes)}}))
+
+    @staticmethod
+    def issue_node(number: int, *deps) -> dict:
+        """GraphQL issue node: deps as (blocker_number, state) pairs —
+        e.g. issue_node(7, (3, "OPEN"), (4, "CLOSED"))."""
+        return {"number": number, "blockedBy": {"nodes": [
+            {"number": n, "state": s} for n, s in deps]}}
 
     def set_pr(self, state: str, files=()) -> None:
         (self.fixtures / "pr.json").write_text(json.dumps(

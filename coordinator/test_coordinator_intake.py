@@ -148,6 +148,70 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
         self.assertEqual(job.submission_key, "o-r-issue-5-a2")
 
+    def test_poll_holds_blocked_issue(self):
+        self.set_issue_list([self.issue(7)])
+        self.set_blockers([self.issue_node(7, (3, "OPEN"))])
+        self.coord.poll_intake(force=True)
+        self.assertEqual(
+            self.coord.db.conn.execute(
+                "SELECT COUNT(*) c FROM jobs").fetchone()["c"], 0)
+        self.assertIn("intake: #7 blocked by #3", self.logs)
+        self.assertIn("intake: 1 labeled — 1 blocked", self.logs)
+        # Steady state: staying blocked is not a per-poll event.
+        self.coord.poll_intake(force=True)
+        self.assertEqual(
+            self.logs.count("intake: #7 blocked by #3"), 1)
+
+    def test_poll_unblocks_when_blocker_closes(self):
+        self.set_issue_list([self.issue(7)])
+        self.set_blockers([self.issue_node(7, (3, "OPEN"))])
+        self.coord.poll_intake(force=True)
+        self.set_blockers([self.issue_node(7, (3, "CLOSED"))])
+        self.coord.poll_intake(force=True)
+        self.assertIn("intake: #7 unblocked", self.logs)
+        job = self.coord.db.jobs_in(State.QUEUED)[0]
+        self.assertEqual(job.submission_key, "o-r-issue-7-a1")
+
+    def test_poll_blocked_retry_waits(self):
+        # A closed-PR retry is NEW work: open blockers hold it too.
+        job = self._drive_to_closed()
+        self._age_closed(job)
+        self.set_issue_list([self.issue(5)])
+        self.set_blockers([self.issue_node(5, (3, "OPEN"))])
+        self.coord.poll_intake(force=True)
+        self.assertFalse(self.coord.db.jobs_in(State.QUEUED))
+        self.set_blockers([self.issue_node(5)])
+        self.coord.poll_intake(force=True)
+        self.assertEqual(
+            self.coord.db.jobs_in(State.QUEUED)[0].submission_key,
+            "o-r-issue-5-a2")
+
+    def test_poll_in_flight_job_ignores_new_blocker(self):
+        # Blocking gates only new work — a job already queued is never
+        # recalled for a dependency added after it started.
+        self.enqueue()
+        self.set_issue_list([self.issue(5)])
+        self.set_blockers([self.issue_node(5, (3, "OPEN"))])
+        self.coord.poll_intake(force=True)
+        rows = self.coord.db.conn.execute(
+            "SELECT COUNT(*) c FROM jobs WHERE issue_number = 5").fetchone()
+        self.assertEqual(rows["c"], 1)
+        self.assertTrue(any("1 tracked" in l for l in self.logs))
+
+    def test_poll_needs_decision_stays_held_while_blocked(self):
+        self.set_issue_list([self.issue(8, body="")])
+        self.coord.poll_intake(force=True)
+        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        # Body filled while blocked: the recovery holds like a first
+        # sighting — otherwise "blocked" is only one edit away from moot.
+        self.set_issue_list([self.issue(8, body="now do the thing")])
+        self.set_blockers([self.issue_node(8, (3, "OPEN"))])
+        self.coord.poll_intake(force=True)
+        self.assertEqual(self.refresh(job).state, State.NEEDS_DECISION)
+        self.set_blockers([self.issue_node(8)])
+        self.coord.poll_intake(force=True)
+        self.assertEqual(self.refresh(job).state, State.QUEUED)
+
     def test_poll_failed_and_merged_stay_tracked(self):
         # Only a closed-without-merge PR means "start over". Failed and
         # merged jobs keep retries manual — a failure may be deterministic

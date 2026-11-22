@@ -192,6 +192,13 @@ allowlisted repo. The poller (every `POLL_SECONDS`) claims it:
 - Body present → queued job (first attempt), one status comment.
 - Empty body → `needs-decision` row + one comment. Fill in the body and
   it re-queues on the next content change; nothing else retries it.
+- Blocked issue → `blocked` outcome, no job. GitHub's native
+  "blocked by" dependencies are fetched in one batched query per poll;
+  any OPEN blocker holds first sightings, closed-PR retries and
+  needs-decision recoveries. Work in flight is never recalled for a
+  dependency added after it started. When every blocker closes the
+  issue queues on the next poll — each transition logs one line
+  (`intake: #N blocked by #M` / `intake: #N unblocked`).
 - Issue already tracked → skipped — except when the latest attempt ended
   `closed` (its PR was closed without merge). That is the "start over"
   signal: the still-open, still-labeled issue re-queues as the next

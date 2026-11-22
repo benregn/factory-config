@@ -91,6 +91,7 @@ class Coordinator:
         self._last_poll = 0.0
         self._last_blocked: list[str] = []
         self._svc_assert: dict[str, float] = {}
+        self._issue_blockers: dict[int, list[int]] = {}
 
     def log(self, line: str) -> None:
         """Every line goes to the sink (the journal under systemd) and to
@@ -165,7 +166,9 @@ class Coordinator:
         previous attempt's PR was closed unmerged — the human "start over"
         signal. Other terminal states still need `enqueue --attempt N`; a
         needs-decision row re-evaluates when the issue content changes.
-        Each poll that runs logs one summary line."""
+        Issues GitHub marks "blocked by" an open issue are held as `blocked`
+        — they queue normally once every blocker closes. Each poll that runs
+        logs one summary line."""
         if not self.cfg.allowed_repo:
             return
         if not force and time.time() - self._last_poll < self.cfg.poll_seconds:
@@ -176,14 +179,27 @@ class Coordinator:
                 "issue", "list", "--repo", self.cfg.allowed_repo,
                 "--label", self.cfg.ready_label, "--state", "open",
                 "--json", "number,id,title,body,url", "--limit", "100"))
+            open_deps = self._open_blockers([i["id"] for i in issues])
         except (TransientError, json.JSONDecodeError) as e:
             self.log(f"intake poll deferred ({e})")
             return
+        # Dependency transitions get one line each — entering or leaving the
+        # blocked set is an event; staying blocked is steady-state.
+        prev, labeled = self._issue_blockers, {i["number"] for i in issues}
+        for n, deps in open_deps.items():
+            if n not in prev:
+                self.log(f"intake: #{n} blocked by "
+                         + ", ".join(f"#{d}" for d in deps))
+        for n in prev:
+            if n not in open_deps and n in labeled:
+                self.log(f"intake: #{n} unblocked")
+        self._issue_blockers = open_deps
         owner, repo_name = self.cfg.allowed_repo.split("/", 1)
         outcomes: dict[str, int] = {}
         for iss in issues:
             try:
-                outcome = self._intake_one(iss, owner, repo_name)
+                outcome = self._intake_one(
+                    iss, owner, repo_name, open_deps.get(iss["number"], []))
             except (FactoryError, TransientError, KeyError) as e:
                 outcome = "deferred"
                 self.log(f"intake #{iss.get('number', '?')}: deferred ({e})")
@@ -193,17 +209,58 @@ class Coordinator:
             return
         counts = ", ".join(
             f"{outcomes[k]} {k}" for k in
-            ("queued", "recovered", "needs-decision", "tracked", "deferred")
+            ("queued", "recovered", "needs-decision", "blocked",
+             "tracked", "deferred")
             if outcomes.get(k))
         self.log(f"intake: {len(issues)} labeled — {counts}")
 
-    def _intake_one(self, iss: dict, owner: str, repo_name: str) -> str:
+    def _open_blockers(self, issue_ids: list[str]) -> dict[int, list[int]]:
+        """issue number -> [numbers of its OPEN blockers], in one batched
+        call. The REST issue list cannot see the dependency graph;
+        `nodes(ids:)` takes the global ids `issue list` already returned,
+        so a single query covers the whole poll."""
+        if not issue_ids:
+            return {}
+        ids = ",".join(f'"{i}"' for i in issue_ids)
+        try:
+            data = json.loads(self.runner.gh(
+                "api", "graphql", "-f",
+                "query={ nodes(ids: [" + ids + "]) { ... on Issue { number "
+                "blockedBy(first: 20) { nodes { number state } } } } }"))
+            nodes = data["data"]["nodes"]
+            deps: dict[int, list[int]] = {}
+            for node in nodes:
+                blockers = [
+                    b["number"] for b in
+                    ((node or {}).get("blockedBy") or {}).get("nodes") or []
+                    if b.get("state") == "OPEN"]
+                if blockers:
+                    deps[node["number"]] = blockers
+            return deps
+        except json.JSONDecodeError as e:
+            raise TransientError(f"blockers fetch unparsable: {e}") from e
+        except (KeyError, TypeError, AttributeError) as e:
+            # GraphQL answers 200 for schema/permission errors — a missing
+            # data.nodes path lands here. Defer the poll rather than treat
+            # every issue as unblocked: silent unblocking defeats the gate.
+            raise TransientError(f"blockers fetch malformed: {e}") from e
+
+    def _intake_one(self, iss: dict, owner: str, repo_name: str,
+                    open_deps: list[int]) -> str:
         """Outcome for the poll summary: queued | needs-decision |
-        recovered | tracked."""
+        recovered | blocked | tracked."""
         number, body = iss["number"], iss.get("body") or ""
         digest = hashlib.sha256(
             f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
         existing = self._job_for_issue(self.cfg.allowed_repo, number)
+
+        if open_deps and (existing is None or existing.state in
+                          (State.CLOSED, State.NEEDS_DECISION)):
+            # Open blockers hold NEW work only — first sightings, closed-PR
+            # retries, and needs-decision recoveries all wait for their
+            # blockers. A live job is never recalled for a dependency
+            # added after it started (the label can't cancel either).
+            return "blocked"
 
         if existing is not None and existing.state != State.CLOSED:
             if (existing.state != State.NEEDS_DECISION

@@ -208,6 +208,10 @@ case "$1" in
       [ "$fields" = 1 ] && method=POST || method=GET
     fi
     case "$method $*" in
+      # Two GraphQL consumers share the endpoint: intake's dependency
+      # query names blockedBy; PR discovery's names
+      # closedByPullRequestsReferences. Route by query content.
+      *graphql*blockedBy*)        cat "$GH_FIXTURES/blockers.json" ;;
       *graphql*)                  cat "$GH_FIXTURES/graphql.json" ;;
       "PATCH "*)                  echo '{}' ;;
       "POST "*issues/*/comments*) echo '{"id":555}' ;;
