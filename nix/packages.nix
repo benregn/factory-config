@@ -16,7 +16,7 @@
 let
   versions = {
     zeroshot = "17.1.1";
-    pi = "1.5.0";
+    pi = "1.6.0";
     tools = "0.1.0";
   };
 
@@ -88,7 +88,7 @@ let
 
   piTarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-${versions.pi}.tgz";
-    hash = "sha512-xNDZ5kqowO6Z03FS2gwAkPEGk1ssxVcYKQ6qZId84mFEvwACvvyc2l0vAMOS+c5zvxLRMLBE9r4y44IGYkMJaQ==";
+    hash = "sha512-zX1BVEsshx7A2MRuQ6jfr3RJGWw4Wn+vLq5ZfmlvS1RskhRmByaSZVXH/zcwRrWHO7qPgs98pNCbPOEti/t0fQ==";
   };
 
   # Source tree = published npm distribution (prebuilt dist/) + the vendored
@@ -105,7 +105,7 @@ let
     src = piSrc;
     nodejs = piNode;
 
-    npmDepsHash = "sha256-7lexpEvkAZ9dbqLdMebzLzkKGx2/IP313jgNlpQIC94=";
+    npmDepsHash = "sha256-zZfd4KoNKUWvH42a95rU55yjn+Ony1yxjxQgJUEevYc=";
 
     # The tarball ships prebuilt dist/; no compile step.
     dontNpmBuild = true;
