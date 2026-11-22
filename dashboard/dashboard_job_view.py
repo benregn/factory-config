@@ -105,6 +105,7 @@ def job_detail(j, job_id, detail, nonce):
             for u in urls:
                 run_html += f"<dt>url</dt><dd>{link(u)}</dd>"
             run_html += "</dl>"
+            run_html += _run_outcome(st)
 
         # checkpoints for the resume form
         cps = detail.checkpoints
@@ -175,3 +176,69 @@ def job_detail(j, job_id, detail, nonce):
         f"<h2>db row</h2><dl class='kv'>{dbrows}</dl>"
     )
     return body
+
+
+def _expandable(text: str, limit: int = 420) -> str:
+    """Verifier diagnostics run long — show a prefix with the full text
+    one <details> click away."""
+    if len(text) <= limit:
+        return esc(text)
+    return (f"{esc(text[:limit])}… <details><summary>full text</summary>"
+            f"<pre>{esc(text)}</pre></details>")
+
+
+def _tokens(n) -> str:
+    if not isinstance(n, int):
+        return "?"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.0f}k"
+    return str(n)
+
+
+def _run_outcome(st) -> str:
+    """The terminal result decomposed: who rejected/accepted and why,
+    which node crashes were recorded, cost, recoverability — the
+    merit-vs-infrastructure answer `failed (review_failed)` hides."""
+    verdicts = factory_job.verifier_verdicts(st)
+    failures = factory_job.node_failures(st)
+    usage = factory_job.token_usage(st)
+    recov = factory_job.recoverable(st)
+    if not (verdicts or failures or usage):
+        return ""
+    out = "<h2>run outcome</h2>"
+    if verdicts:
+        rows = "".join(
+            f"<tr><td>{esc(v['node'] or '?')}</td>"
+            f"<td>{badge(v['verdict']) if v['verdict'] else '?'}</td>"
+            f"<td>{_expandable(v['text'])}</td></tr>"
+            for v in verdicts)
+        out += ("<table><tr><th>verifier</th><th>verdict</th>"
+                f"<th>diagnostic</th></tr>{rows}</table>")
+    if failures:
+        rows = "".join(
+            f"<tr><td>{esc(fl['node'] or '?')}</td>"
+            f"<td>{esc(fl['hint'])}</td>"
+            f"<td>{_expandable(fl['text'])}</td></tr>"
+            for fl in failures)
+        out += ("<table><tr><th>node</th><th>failure</th>"
+                f"<th>recorded</th></tr>{rows}</table>")
+    meta = []
+    if usage:
+        meta.append(
+            f"tokens {_tokens(usage.get('inputTokens'))} in / "
+            f"{_tokens(usage.get('outputTokens'))} out / "
+            f"{_tokens(usage.get('cacheReadInputTokens'))} cache-read")
+    rev = factory_job.source_revision(st)
+    if rev:
+        meta.append(f"base <code>{esc(rev[:12])}</code>")
+    if recov:
+        meta.append("workspace recoverable")
+    if meta:
+        out += f"<p class='mut small'>{' · '.join(meta)}</p>"
+    if recov:
+        out += ('<p class="mut small">resume restarts the original graph '
+                "with the task input frozen at submit — issue edits do "
+                "not reach a resumed run.</p>")
+    return out

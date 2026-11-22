@@ -28,6 +28,9 @@ td { padding: 7px 10px 7px 0; border-bottom: 1px solid #21262d;
 .st-failed,.st-needs-decision { background:#f851492a; color:#f85149; }
 .st-stopping,.st-closed,.st-cancelled { background:#8b949e22; color:#8b949e; }
 .st-queued { background:#8b949e18; color:#c9d1d9; }
+.st-accepted { background:#23882336; color:#3fb950; }
+.st-rejected { background:#f851492a; color:#f85149; }
+details summary { cursor:pointer; color:#58a6ff; font-size:11px; }
 .good { color:#3fb950; } .warn { color:#d29922; } .bad { color:#f85149; }
 .mut { color:#8b949e; } .small { font-size:12px; }
 pre { background:#161b22; border:1px solid #30363d; border-radius:8px;

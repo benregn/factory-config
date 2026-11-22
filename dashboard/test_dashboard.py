@@ -173,6 +173,39 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertIn("zeroshot status: boom", body)
         self.assertIn("cp-1", body)
 
+    def test_job_detail_run_outcome(self):
+        """A terminal status decomposes on the page: per-verifier verdicts
+        with diagnostics, recorded node failures with a failure-class
+        hint, token usage and the recoverable caveat — all read from the
+        status payload the page already fetches (job 2 / run-99)."""
+        code, body = self.srv.get("/job/2")
+        self.assertEqual(code, 200)
+        self.assertIn("run outcome", body)
+        # verifier rows: node, verdict badge, diagnostic text
+        self.assertIn("<td>code</td>", body)
+        self.assertIn("acceptance", body)
+        self.assertIn("st-rejected", body)
+        self.assertIn("st-accepted", body)
+        self.assertIn("OAuth attempt data", body)
+        # a non-JSON verifier message renders verbatim
+        self.assertIn("plain text verdict, not json", body)
+        # recorded node failures get a classification hint
+        self.assertIn("provider content filter", body)
+        self.assertIn("provider quota", body)
+        self.assertIn("crash after 519.2s", body)
+        # meta strip: token usage, short revision, recoverable
+        self.assertIn("1.5M in / 160k out / 32.6M cache-read", body)
+        self.assertIn("0123456789ab", body)
+        self.assertIn("workspace recoverable", body)
+        self.assertIn("frozen at submit", body)
+
+    def test_job_detail_no_outcome_while_running(self):
+        """A non-terminal status carries no context — no outcome block."""
+        code, body = self.srv.get("/job/1")
+        self.assertEqual(code, 200)
+        self.assertIn("running", body)
+        self.assertNotIn("run outcome", body)
+
     def test_gets_are_read_only(self):
         """A page view must never mutate — the regression guard for
         `factory observe` (a reconcile that can replay submissions)

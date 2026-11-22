@@ -69,6 +69,30 @@ case "$remote" in
  "runId":"run-42","terminal":null,"error":null,"uncertainty":[]}
 JSON
     ;;
+  *"zeroshot status run-99"*)
+    cat <<'JSON'
+{"runId":"run-99","title":"Implement o/r issue 8",
+ "source":{"repository":"o/r","branch":"main",
+   "revision":"0123456789abcdef0123456789abcdef01234567"},
+ "status":{"phase":"finished","terminalResult":{"status":"failed",
+   "reason":"review_failed","context":{"incomplete":false,
+   "verifiers":[
+    {"message":"{\"diagnostic\":{\"message\":\"The Connect response exposes OAuth attempt data and the signed browser session in telemetry. Keep the browser redirect and cookie intact, but omit the OAuth redirect URL, response body, and session headers from telemetry at the Phoenix and Bandit boundaries.\"},\"signals\":{\"verdict\":\"rejected\"}}",
+     "execution":{"execution":"ex-1","node":"code"},"cursor":"v2:223"},
+    {"message":"{\"diagnostic\":{\"message\":\"Verified against the base. The controlled loopback journey exercised the settings form, session cookie, callback, and clean connected view. All focused tests passed.\"},\"signals\":{\"verdict\":\"accepted\"}}",
+     "execution":{"execution":"ex-2","node":"acceptance"},"cursor":"v2:271"},
+    {"message":"plain text verdict, not json",
+     "execution":{"node":"security"},"cursor":"v2:9"}],
+   "recorded":[
+    {"message":"Node code failed: crash after 519.2s: node execution failed: node `code` harness `pi`: Pi provider failure: This content was flagged for possible cybersecurity risk.",
+     "execution":{"node":"code"},"cursor":"v2:252"},
+    {"message":"Node code failed: crash after 326.8s: node `code` harness `pi`: Pi provider failure: zeroshot-gateway API error (429): {\"type\":\"usage_limit_reached\"}",
+     "execution":{"node":"code"},"cursor":"v2:283"}]}}},
+ "metadata":{"tokenUsage":{"inputTokens":1540587,"outputTokens":160392,
+   "cacheReadInputTokens":32563712,"complete":true}},
+ "workspaceRecovery":{"recoverable":true}}
+JSON
+    ;;
   *"zeroshot status"*)
     cat <<'JSON'
 {"status":{"phase":"running","terminalResult":null},
