@@ -192,8 +192,16 @@ allowlisted repo. The poller (every `POLL_SECONDS`) claims it:
 - Body present → queued job (first attempt), one status comment.
 - Empty body → `needs-decision` row + one comment. Fill in the body and
   it re-queues on the next content change; nothing else retries it.
-- Issue already tracked → skipped. The label creates only the first
-  attempt; retries are always manual.
+- Issue already tracked → skipped — except when the latest attempt ended
+  `closed` (its PR was closed without merge). That is the "start over"
+  signal: the still-open, still-labeled issue re-queues as the next
+  attempt, edited body or not (`factory run` re-fetches the issue at
+  submit, so edits made while the retry stages still reach the run). The
+  retry holds one poll cycle after the close — unlabel or close the
+  issue inside that window to decline it; once queued it can't be
+  recalled. Other terminal states (`failed`, `cancelled`, `merged`)
+  never auto-retry — a failure may be deterministic — use `enqueue`
+  for those.
 
 Each poll also logs one summary line — `intake: N labeled — M queued,
 …` or `intake: no labeled issues` — so the journal always answers
@@ -234,7 +242,8 @@ Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 `queued → claimed → preparing → running → verified → publishing →
 awaiting-review → merged`. Side states: `reworking` (rework submitted,
 new run id not yet bound), `stopping` (stop requested, confirmation
-pending — slot held), `closed` (PR closed without merge), `failed`,
+pending — slot held), `closed` (PR closed without merge — re-queues as
+the next attempt while the issue stays open and labeled), `failed`,
 `cancelled`, and `needs-decision` (one comment, never retried).
 
 **Admission** — `claimed` is the only reservation: there is no lock row.

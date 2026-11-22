@@ -1,3 +1,5 @@
+import hashlib
+
 from coordinator_test_support import *  # noqa: F403
 
 
@@ -82,6 +84,83 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         rows = self.coord.db.conn.execute(
             "SELECT COUNT(*) c FROM jobs WHERE issue_number = 5").fetchone()
         self.assertEqual(rows["c"], 1)
+
+    def _drive_to_closed(self):
+        """enqueue -> run -> terminal -> delivered PR closed unmerged."""
+        job = self.enqueue()
+        self.coord.tick()
+        (self.remote_job(job) / ".terminal").write_text("finished")
+        self.set_graphql(prs=[{"number": 9,
+                               "url": "https://github.com/o/r/pull/9",
+                               "state": "CLOSED", "headRefName": HEAD_42}])
+        self.set_pr("CLOSED")
+        self.coord.tick()
+        job = self.refresh(job)
+        assert job.state == State.CLOSED, job.state
+        return job
+
+    def _age_closed(self, job):
+        """Move the closed transition past the intake grace window."""
+        self.coord.db.conn.execute(
+            "UPDATE jobs SET updated_at = ? WHERE id = ?",
+            (iso(utcnow() - timedelta(seconds=120)), job.id))
+        self.coord.db.conn.commit()
+
+    def test_poll_requeues_after_closed_pr(self):
+        # Closing the delivered PR unmerged is the human "start over"
+        # signal: the still-open, still-labeled issue re-queues as the
+        # next attempt — no digest-change required.
+        job = self._drive_to_closed()
+        self.set_issue_list([self.issue(5)])
+        # Grace window: a fresh close is still "tracked" — one poll cycle
+        # for an unlabel/close-issue "stop" to land before the retry spends.
+        self.coord.poll_intake(force=True)
+        self.assertFalse(self.coord.db.jobs_in(State.QUEUED))
+        self._age_closed(job)
+        self.coord.poll_intake(force=True)
+        queued = self.coord.db.jobs_in(State.QUEUED)
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0].submission_key, "o-r-issue-5-a2")
+        bodies = [r["comment_body"] for r in self.coord.db.conn.execute(
+            "SELECT comment_body FROM outbox")]
+        self.assertTrue(
+            any("retry — PR #9 closed without merge" in b for b in bodies))
+        # The queued retry is itself tracked — no a3 while it is in flight.
+        self.coord.poll_intake(force=True)
+        rows = self.coord.db.conn.execute(
+            "SELECT COUNT(*) c FROM jobs WHERE issue_number = 5").fetchone()
+        self.assertEqual(rows["c"], 2)
+
+    def test_poll_closed_retry_picks_up_edited_body(self):
+        job = self._drive_to_closed()
+        self._age_closed(job)
+        self.set_issue_list([self.issue(5, body="changed spec")])
+        self.coord.poll_intake(force=True)
+        job = self.coord.db.jobs_in(State.QUEUED)[0]
+        digest = hashlib.sha256("t\nchanged spec".encode()).hexdigest()
+        self.assertEqual(job.content_digest, digest)
+
+    def test_poll_closed_retry_empty_body_needs_decision(self):
+        job = self._drive_to_closed()
+        self._age_closed(job)
+        self.set_issue_list([self.issue(5, body="  ")])
+        self.coord.poll_intake(force=True)
+        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        self.assertEqual(job.submission_key, "o-r-issue-5-a2")
+
+    def test_poll_failed_and_merged_stay_tracked(self):
+        # Only a closed-without-merge PR means "start over". Failed and
+        # merged jobs keep retries manual — a failure may be deterministic
+        # and a merge means done.
+        for state, num in ((State.FAILED, 6), (State.MERGED, 7)):
+            job = self.enqueue(f"https://github.com/o/r/issues/{num}")
+            self.coord.db.transition(job, state)
+            self.set_issue_list([self.issue(num)])
+            self.coord.poll_intake(force=True)
+            rows = self.coord.db.conn.execute(
+                "SELECT COUNT(*) c FROM jobs WHERE issue_number = ?",
+                (num,)).fetchone()
+            self.assertEqual(rows["c"], 1, state)
 
     def test_poll_interval_gates_repeat_calls(self):
         self.set_issue_list([self.issue(9)])

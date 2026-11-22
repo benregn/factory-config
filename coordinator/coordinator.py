@@ -160,9 +160,11 @@ class Coordinator:
         return Job.from_row(row) if row else None
 
     def poll_intake(self, force: bool = False) -> None:
-        """Scan the ready label on the allowlisted repo. The label only ever
-        creates an issue's FIRST job — retries are `enqueue --attempt N` — but
-        a needs-decision row re-evaluates when the issue content changes.
+        """Scan the ready label on the allowlisted repo. The label creates an
+        issue's first job, and re-creates it as the next attempt when the
+        previous attempt's PR was closed unmerged — the human "start over"
+        signal. Other terminal states still need `enqueue --attempt N`; a
+        needs-decision row re-evaluates when the issue content changes.
         Each poll that runs logs one summary line."""
         if not self.cfg.allowed_repo:
             return
@@ -203,47 +205,66 @@ class Coordinator:
             f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
         existing = self._job_for_issue(self.cfg.allowed_repo, number)
 
-        if existing is None:
+        if existing is not None and existing.state != State.CLOSED:
+            if (existing.state != State.NEEDS_DECISION
+                    or digest == existing.content_digest):
+                return "tracked"  # handled, or declined for this exact content
+            # A needs-decision issue whose content changed gets ONE re-evaluation:
+            # now eligible -> queued (the single comment PATCHes in place); still
+            # empty -> stay declined without new comment traffic.
             if body.strip():
-                job = self._create_job(
-                    owner=owner, repo_name=repo_name, number=number,
-                    url=iss["url"], node_id=iss.get("id"),
-                    title=iss.get("title", ""), body=body)
+                self.db.transition(
+                    existing, State.QUEUED, content_digest=digest,
+                    issue_url=iss["url"])
                 self.queue_comment(
-                    job.id,
-                    f"factory: queued — attempt {job.attempt}"
-                    f" · key `{job.submission_key}`")
-                self.log(f"intake: queued {job.submission_key}")
-                return "queued"
+                    existing.id,
+                    "factory: queued — issue updated after needs-decision"
+                    f" · key `{existing.submission_key}`")
+                self.log(f"intake: #{number} recovered to queued after edit")
+                return "recovered"
+            return "tracked"
+
+        # First sighting — or a retry: the previous attempt's PR was closed
+        # unmerged, the human "start over" signal. The issue reached this
+        # poll only because it is still open AND still labeled, so the work
+        # is still wanted; freeze the current content into the next attempt
+        # whether or not it changed. To decline retries, unlabel or close
+        # the issue — intake never sees either. (Edits made after the retry
+        # queues still reach the run: `factory run` re-fetches the issue at
+        # submit, so the binding freeze is there, not here.)
+        if existing is not None:
+            # A retry spends a fresh run the moment it queues, and a queued
+            # job can't be recalled. Hold one full poll cycle after the
+            # close so an unlabel/close-issue "stop" can still land.
+            closed_at = parse_iso(existing.updated_at)
+            if closed_at and utcnow() - closed_at < timedelta(
+                    seconds=self.cfg.poll_seconds):
+                return "tracked"
+        why = (f" · retry — PR #{existing.pr_number} closed without merge"
+               if existing and existing.pr_number else "")
+        if body.strip():
             job = self._create_job(
                 owner=owner, repo_name=repo_name, number=number,
                 url=iss["url"], node_id=iss.get("id"),
-                title=iss.get("title", ""), body=body,
-                state=State.NEEDS_DECISION)
+                title=iss.get("title", ""), body=body)
             self.queue_comment(
                 job.id,
-                "factory: needs-decision — the issue body is empty. "
-                "Add a task description; the label stays but nothing "
-                "runs until the issue describes the work.")
-            self.log(f"intake: needs-decision #{number} (empty body)")
-            return "needs-decision"
-
-        if existing.state != State.NEEDS_DECISION or digest == existing.content_digest:
-            return "tracked"  # handled, or declined already for this exact content
-        # A needs-decision issue whose content changed gets ONE re-evaluation:
-        # now eligible -> queued (the single comment PATCHes in place); still
-        # empty -> stay declined without new comment traffic.
-        if body.strip():
-            self.db.transition(
-                existing, State.QUEUED, content_digest=digest,
-                issue_url=iss["url"])
-            self.queue_comment(
-                existing.id,
-                "factory: queued — issue updated after needs-decision"
-                f" · key `{existing.submission_key}`")
-            self.log(f"intake: #{number} recovered to queued after edit")
-            return "recovered"
-        return "tracked"
+                f"factory: queued — attempt {job.attempt}"
+                f" · key `{job.submission_key}`{why}")
+            self.log(f"intake: queued {job.submission_key}")
+            return "queued"
+        job = self._create_job(
+            owner=owner, repo_name=repo_name, number=number,
+            url=iss["url"], node_id=iss.get("id"),
+            title=iss.get("title", ""), body=body,
+            state=State.NEEDS_DECISION)
+        self.queue_comment(
+            job.id,
+            "factory: needs-decision — the issue body is empty. "
+            "Add a task description; the label stays but nothing "
+            "runs until the issue describes the work.")
+        self.log(f"intake: needs-decision #{number} (empty body)")
+        return "needs-decision"
 
     # --------------------------------------------------------------- tick --
     def tick(self) -> None:
