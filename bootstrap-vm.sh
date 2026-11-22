@@ -441,11 +441,11 @@ error_log $ui_state/error.log warn;
 events { worker_connections 256; }
 http {
   access_log $ui_state/access.log;
-  client_body_temp_path $ui_state/tmp/body;
-  proxy_temp_path $ui_state/tmp/proxy;
-  fastcgi_temp_path $ui_state/tmp/fastcgi;
-  uwsgi_temp_path $ui_state/tmp/uwsgi;
-  scgi_temp_path $ui_state/tmp/scgi;
+  client_body_temp_path $ui_state/body;
+  proxy_temp_path $ui_state/proxy;
+  fastcgi_temp_path $ui_state/fastcgi;
+  uwsgi_temp_path $ui_state/uwsgi;
+  scgi_temp_path $ui_state/scgi;
   server {
     listen $ui_port;
     location / {
