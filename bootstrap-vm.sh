@@ -158,7 +158,7 @@ if ! have devenv; then
   have devenv || fail 'devenv not on PATH after install; open a new login session and retry'
 fi
 version="$(devenv --version)" || fail 'devenv --version failed'
-[[ $version =~ ^devenv[[:space:]]"$DEVENV_VERSION"([[:space:]]|$) ]] \
+[[ $version =~ ^devenv[[:space:]]"$DEVENV_VERSION"(\+[0-9A-Za-z]+)?([[:space:]]|$) ]] \
   || fail "expected devenv $DEVENV_VERSION on PATH (found $version); select the tested version and rerun"
 ok "$version"
 
