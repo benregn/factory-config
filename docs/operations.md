@@ -83,6 +83,29 @@ ssh <vm> 'cd ~/factory-work/<checkout> && \
 Optional UI: `ssh -L <port>:localhost:<port> <vm>` and browse the forwarded
 port. Closing the tunnel or the UI never stops the run.
 
+### Persistent zeroshot UI (worker)
+
+`bootstrap-vm.sh` installs two user services when a `_driver` checkout exists:
+
+| Unit | Role |
+| ---- | ---- |
+| `zeroshot-ui.service` | `devenv --profile factory shell -- zeroshot ui --listen 127.0.0.1:4173` in `~/factory-work/_driver`; `Restart=on-failure` |
+| `zeroshot-ui-proxy.service` | user-mode nginx (`~/.config/zeroshot-ui/nginx.conf`) listening on `:8000`, proxying to the UI; `BindsTo=` the UI unit |
+
+`zeroshot ui` refuses non-loopback binds and only accepts a `Host` header equal
+to its listen address, so the nginx layer owns the external socket and rewrites
+`Host` (a raw TCP forward gets 403s). It also disables response buffering so
+the UI's SSE history stream stays live. Port 8000 is the VM's `default_port`
+from `https://reflection.int.exe.xyz/default_port`: the exe.dev edge proxies
+`https://<vm>.exe.xyz/` to it and requires its own auth first (unauthenticated
+requests get 401), so the UI is reachable at
+`https://factory-runner.exe.xyz/ui/` — Basic-token login, then normal HTTPS.
+Each VM's eth0 is an isolated namespace, so the external bind is only reachable
+through that authenticated edge.
+
+`update-vms.sh` restarts both units on each worker deploy (tolerates them being
+absent). Manual: `journalctl --user -u zeroshot-ui -u zeroshot-ui-proxy`.
+
 ## Health checks
 
 ```sh

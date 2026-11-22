@@ -387,6 +387,125 @@ if [ -n "$model" ]; then
   ok "gateway lane defaults available in $config"
 fi
 
+# Persistent zeroshot UI on the exe.dev ingress port. `zeroshot ui` only binds
+# loopback and only accepts a Host header equal to its listen address, so a
+# user-mode nginx reverse proxy owns the external socket, rewrites Host, and
+# streams its SSE history feed. The exe.dev edge authenticates before
+# forwarding. Both are user services — linger above keeps them running across
+# logout and reboots.
+write_unit() {
+  local dest=$1 tmp
+  regular_or_missing "$dest"
+  tmp="$dest.tmp.$$"
+  cat > "$tmp"
+  mv -f -- "$tmp" "$dest"
+}
+ui_unit=zeroshot-ui.service
+ui_proxy=zeroshot-ui-proxy.service
+ui_listen=127.0.0.1:4173
+ui_port=8000
+ui_checkout="$work/_driver"
+ui_state="$HOME/.local/state/zeroshot-ui"
+unit_dir="$HOME/.config/systemd/user"
+if [ -d "$ui_checkout" ]; then
+  real_path_required "$unit_dir"
+  mkdir -p -- "$unit_dir"
+  devenv_bin="$(type -P devenv)"
+  nix_bin="$(type -P nix)"
+  service_path="${devenv_bin%/*}:${nix_bin%/*}:/usr/local/bin:/usr/bin:/bin"
+  write_unit "$unit_dir/$ui_unit" <<EOF
+[Unit]
+Description=zeroshot UI (local run history and profile editor)
+
+[Service]
+Type=exec
+Environment="NIX_CONFIG=extra-experimental-features = nix-command flakes"
+Environment="PATH=$service_path"
+WorkingDirectory=$ui_checkout
+ExecStart=$devenv_bin --profile factory shell -- zeroshot ui --listen $ui_listen
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target
+EOF
+  if nginx_bin="$(type -P nginx)"; then
+    ui_conf_dir="$HOME/.config/zeroshot-ui"
+    real_path_required "$ui_conf_dir"
+    mkdir -p -- "$ui_conf_dir" "$ui_state"
+    write_unit "$ui_conf_dir/nginx.conf" <<EOF
+worker_processes 1;
+pid $ui_state/nginx.pid;
+error_log $ui_state/error.log warn;
+events { worker_connections 256; }
+http {
+  access_log $ui_state/access.log;
+  client_body_temp_path $ui_state/tmp/body;
+  proxy_temp_path $ui_state/tmp/proxy;
+  fastcgi_temp_path $ui_state/tmp/fastcgi;
+  uwsgi_temp_path $ui_state/tmp/uwsgi;
+  scgi_temp_path $ui_state/tmp/scgi;
+  server {
+    listen $ui_port;
+    location / {
+      proxy_pass http://$ui_listen;
+      # The UI only accepts Host equal to its listen address.
+      proxy_set_header Host $ui_listen;
+      proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto \$scheme;
+      proxy_http_version 1.1;
+      # SSE run-history streams must not be buffered or timed out.
+      proxy_buffering off;
+      proxy_read_timeout 3600s;
+      proxy_send_timeout 3600s;
+    }
+  }
+}
+EOF
+    write_unit "$unit_dir/$ui_proxy" <<EOF
+[Unit]
+Description=Publish zeroshot UI on the exe.dev ingress port $ui_port
+BindsTo=$ui_unit
+After=$ui_unit
+
+[Service]
+Type=exec
+StateDirectory=zeroshot-ui
+ExecStart=$nginx_bin -c $ui_conf_dir/nginx.conf -g 'daemon off;'
+ExecReload=$nginx_bin -c $ui_conf_dir/nginx.conf -s reload
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+  else
+    warn "nginx not found; $ui_proxy not installed — install nginx and rerun for external UI access"
+  fi
+  if have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user daemon-reload || warn 'systemd --user reload failed'
+    if systemctl --user enable "$ui_unit" >/dev/null 2>&1 &&
+       systemctl --user restart "$ui_unit" && sleep 2 && systemctl --user is-active --quiet "$ui_unit"; then
+      ok "$ui_unit active on $ui_listen"
+    else
+      warn "$ui_unit not active; see journalctl --user -u $ui_unit"
+    fi
+    if [ -f "$unit_dir/$ui_proxy" ]; then
+      if systemctl --user enable "$ui_proxy" >/dev/null 2>&1 &&
+         systemctl --user restart "$ui_proxy" && sleep 1 && systemctl --user is-active --quiet "$ui_proxy"; then
+        ok "$ui_proxy active on 0.0.0.0:$ui_port"
+      else
+        warn "$ui_proxy not active; see journalctl --user -u $ui_proxy"
+      fi
+    fi
+  else
+    warn 'systemd --user unavailable; UI unit files were written but not enabled'
+  fi
+else
+  say 'note: no driver checkout; zeroshot UI units not installed (rerun with --driver-repo)'
+fi
+
 df -h "$HOME" | sed 's/^/disk: /' || warn 'could not report free disk space'
 say 'Bootstrap complete. See docs/credentials.md for credential setup.'
 say 'In the driver checkout, verify its factory lock pin and run: devenv --profile factory shell factory doctor'

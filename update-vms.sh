@@ -159,6 +159,36 @@ check_coordinator() {
   unit_uses_checkout "$unit" || fail "$unit WorkingDirectory does not match $PWD; check bootstrap-control.sh"
 }
 
+restart_worker_ui() {
+  local ui=zeroshot-ui.service proxy=zeroshot-ui-proxy.service load_state
+  if ! load_state=$(systemctl --user show --property=LoadState --value "$ui"); then
+    note 'WARN could not determine zeroshot-ui unit status'
+    return 0
+  fi
+  if [ "$load_state" = not-found ]; then
+    note 'note: zeroshot-ui.service not installed; re-run bootstrap-vm.sh to add it'
+    return 0
+  fi
+  if ! unit_uses_checkout "$ui"; then
+    note "WARN $ui WorkingDirectory does not match $PWD; not restarting it"
+    return 0
+  fi
+  if ! systemctl --user restart "$ui" || ! sleep 2 || ! systemctl --user is-active --quiet "$ui"; then
+    journalctl --user -u "$ui" -n 15 --no-pager >&2 || true
+    note "WARN $ui did not restart; check the user journal on the worker"
+    return 0
+  fi
+  say 'zeroshot-ui-active'
+  load_state=$(systemctl --user show --property=LoadState --value "$proxy" 2>/dev/null) || load_state=error
+  if [ "$load_state" = loaded ]; then
+    if systemctl --user restart "$proxy" && sleep 1 && systemctl --user is-active --quiet "$proxy"; then
+      say 'zeroshot-ui-proxy-active'
+    else
+      note 'WARN zeroshot-ui-proxy not active; see journalctl --user -u zeroshot-ui-proxy.service'
+    fi
+  fi
+}
+
 restart_services() {
   local coordinator=factory-coordinator.service dashboard=factory-dashboard.service load_state
   if ! systemctl --user restart "$coordinator" || ! sleep 2 || ! systemctl --user is-active --quiet "$coordinator"; then
@@ -214,6 +244,7 @@ remote_main() {
     [ "$new" = "$pin" ] || fail "worker lockfile after evaluation has pin $new, expected $pin"
     say 'profile-eval-ok'
     if [ "$old" != "$new" ]; then say "software-factory pin: ${old:-unknown} -> $new"; else say "software-factory pin: $new (unchanged)"; fi
+    restart_worker_ui
     return 0
   fi
 
@@ -262,7 +293,7 @@ ssh_vm() {
   for arg; do cmd+=" '${arg//\'/\'\\\'\'}'"; done
   {
     printf '%s\n' 'set -euo pipefail' 'unset CDPATH' 'export GIT_TERMINAL_PROMPT=0'
-    declare -f say fail note home_path enter_repo check_remote_tree upstream lock_rev fetch_tip require_ff unit_uses_checkout check_coordinator restart_services remote_main
+    declare -f say fail note home_path enter_repo check_remote_tree upstream lock_rev fetch_tip require_ff unit_uses_checkout check_coordinator restart_services restart_worker_ui remote_main
     printf '%s\n' 'remote_main "$@" </dev/null'
   } | ssh -T -o BatchMode=yes -o ConnectTimeout=15 -- "$host" "$cmd" || fail "$1 $2 failed on $host"
 }
