@@ -1,0 +1,20 @@
+# Weekly pin-drift check: contrib/check-tools.sh compares every external
+# pin against its upstream release and exits 1 on drift — a red run is the
+# alert; contrib/bump-tools.sh does the mechanical update. advisory rows
+# (lock:*, devenv) never fail the job.
+name: tool-pins
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: contrib/check-tools.sh
