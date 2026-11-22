@@ -90,18 +90,20 @@ port. Closing the tunnel or the UI never stops the run.
 | Unit | Role |
 | ---- | ---- |
 | `zeroshot-ui.service` | `devenv --profile factory shell -- zeroshot ui --listen 127.0.0.1:4173` in `~/factory-work/_driver`; `Restart=on-failure` |
-| `zeroshot-ui-proxy.service` | user-mode nginx (`~/.config/zeroshot-ui/nginx.conf`) listening on `:8000`, proxying to the UI; `BindsTo=` the UI unit |
+| `zeroshot-ui-proxy.service` | `~/.config/zeroshot-ui/proxy.py` (stdlib-only python) listening on `127.0.0.1:8000`, forwarding to the UI; `BindsTo=` the UI unit |
 
-`zeroshot ui` refuses non-loopback binds and only accepts a `Host` header equal
-to its listen address, so the nginx layer owns the external socket and rewrites
-`Host` (a raw TCP forward gets 403s). It also disables response buffering so
-the UI's SSE history stream stays live. Port 8000 is the VM's `default_port`
-from `https://reflection.int.exe.xyz/default_port`: the exe.dev edge proxies
-`https://<vm>.exe.xyz/` to it and requires its own auth first (unauthenticated
-requests get 401), so the UI is reachable at
+`zeroshot ui` refuses non-loopback binds and only accepts requests whose `Host`
+and `Origin` headers equal its own listen address — there is no public-origin
+flag (checked through v17.1.1), so `--listen` alone can never serve the public
+hostname. The proxy layer is therefore unavoidable, but it stays on loopback:
+the exe.dev edge authenticates first (unauthenticated requests get 401) and
+then connects to the VM's **loopback**, so nothing binds eth0 at all. The
+forwarder rewrites `Host`/`Origin` to the UI's origin and streams responses so
+the SSE history feed stays live.
+
+Port 8000 is the VM's `default_port` from
+`https://reflection.int.exe.xyz/default_port`, so the UI is reachable at
 `https://factory-runner.exe.xyz/ui/` — Basic-token login, then normal HTTPS.
-Each VM's eth0 is an isolated namespace, so the external bind is only reachable
-through that authenticated edge.
 
 `update-vms.sh` restarts both units on each worker deploy (tolerates them being
 absent). Manual: `journalctl --user -u zeroshot-ui -u zeroshot-ui-proxy`.
