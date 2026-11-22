@@ -1,0 +1,34 @@
+coordinator/test_support.py
+  s_91903c782f04c9::t_5cf2ab4085cbbd 211-214
+docs/coordinator.md
+  s_91903c782f04c9::t_5c47801f058e6e 195-201
+coordinator/coordinator_test_support.py
+  s_91903c782f04c9::t_6df22b19527d55 84
+  s_91903c782f04c9::t_f8e4b93e14bc58 103-114
+coordinator/coordinator.py
+  s_91903c782f04c9::t_743607d43807b0 257-264
+  s_91903c782f04c9::t_460596d9ad18f0 169-171,182,186-196,201-202,212-213,217-230,240-241,243-246
+  s_91903c782f04c9::t_269c27d819ec97 94
+  s_91903c782f04c9::t_dfea9819356616 248-249,251
+  s_91903c782f04c9::t_691cd8cde1d11e 231-239,242
+  s_91903c782f04c9::t_50851725b8b2bf 247
+coordinator/test_coordinator_intake.py
+  s_91903c782f04c9::t_2a34fa66626d88 199
+  s_91903c782f04c9::t_bb0f44ab2f10e8 151-198,200-214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d107b658cb933ba529223f475c870305d60a7c8f",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
