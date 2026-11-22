@@ -106,11 +106,13 @@ class CoordinatorHarness(unittest.TestCase):
             {"data": {"nodes": list(nodes)}}))
 
     @staticmethod
-    def issue_node(number: int, *deps) -> dict:
+    def issue_node(number: int, *deps, has_next: bool = False) -> dict:
         """GraphQL issue node: deps as (blocker_number, state) pairs —
-        e.g. issue_node(7, (3, "OPEN"), (4, "CLOSED"))."""
-        return {"number": number, "blockedBy": {"nodes": [
-            {"number": n, "state": s} for n, s in deps]}}
+        e.g. issue_node(7, (3, "OPEN"), (4, "CLOSED")). `has_next` models
+        a relationship larger than one fetched page."""
+        return {"number": number, "blockedBy": {
+            "nodes": [{"number": n, "state": s} for n, s in deps],
+            "pageInfo": {"hasNextPage": has_next}}}
 
     def set_pr(self, state: str, files=()) -> None:
         (self.fixtures / "pr.json").write_text(json.dumps(

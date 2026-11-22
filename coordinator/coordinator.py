@@ -189,7 +189,8 @@ class Coordinator:
         for n, deps in open_deps.items():
             if n not in prev:
                 self.log(f"intake: #{n} blocked by "
-                         + ", ".join(f"#{d}" for d in deps))
+                         + ", ".join("#?" if d == -1 else f"#{d}"
+                                     for d in deps))
         for n in prev:
             if n not in open_deps and n in labeled:
                 self.log(f"intake: #{n} unblocked")
@@ -226,14 +227,27 @@ class Coordinator:
             data = json.loads(self.runner.gh(
                 "api", "graphql", "-f",
                 "query={ nodes(ids: [" + ids + "]) { ... on Issue { number "
-                "blockedBy(first: 20) { nodes { number state } } } } }"))
+                "blockedBy(first: 50) { nodes { number state } "
+                "pageInfo { hasNextPage } } } } }"))
             nodes = data["data"]["nodes"]
             deps: dict[int, list[int]] = {}
             for node in nodes:
+                if (not isinstance(node, dict) or "number" not in node
+                        or not isinstance(node.get("blockedBy"), dict)):
+                    # A listed issue whose node is missing, null or shorn
+                    # of its connection can't be cleared — the same class
+                    # as a bad response, not an unblocked verdict.
+                    raise TypeError(f"bad issue node: {node!r:.120}")
+                conn = node["blockedBy"]
                 blockers = [
-                    b["number"] for b in
-                    ((node or {}).get("blockedBy") or {}).get("nodes") or []
+                    b["number"] for b in conn.get("nodes") or []
                     if b.get("state") == "OPEN"]
+                if (conn.get("pageInfo") or {}).get("hasNextPage"):
+                    # GitHub caps dependencies below this page size, so a
+                    # truncated page is future-proofing rather than a live
+                    # case — but an unseen tail can hide OPEN blockers, so
+                    # hold the issue (-1 logs as `#?`) instead of guessing.
+                    blockers = blockers or [-1]
                 if blockers:
                     deps[node["number"]] = blockers
             return deps

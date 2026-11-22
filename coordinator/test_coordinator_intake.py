@@ -212,6 +212,36 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.coord.poll_intake(force=True)
         self.assertEqual(self.refresh(job).state, State.QUEUED)
 
+    def test_poll_holds_on_truncated_blocker_page(self):
+        # A relationship larger than one fetched page can't prove
+        # all-closed from the visible prefix — the unseen tail may hold
+        # open blockers. Hold the issue rather than guess.
+        self.set_issue_list([self.issue(7)])
+        self.set_blockers([self.issue_node(
+            7, *[(30 + i, "CLOSED") for i in range(50)], has_next=True)])
+        self.coord.poll_intake(force=True)
+        self.assertEqual(
+            self.coord.db.conn.execute(
+                "SELECT COUNT(*) c FROM jobs").fetchone()["c"], 0)
+        self.assertIn("intake: #7 blocked by #?", self.logs)
+
+    def test_poll_defers_on_malformed_blocker_response(self):
+        # A successful response that can't vouch for a listed issue's
+        # dependency state defers the poll — never silently "unblocked".
+        self.set_issue_list([self.issue(7)])
+        for fixture in (
+                {"data": {"nodes": [None]}},
+                {"data": {"nodes": [{"number": 7, "blockedBy": None}]}},
+                {"data": None}):
+            (self.fixtures / "blockers.json").write_text(
+                json.dumps(fixture))
+            self.coord.poll_intake(force=True)
+            self.assertFalse(self.coord.db.jobs_in(State.QUEUED), fixture)
+            self.assertTrue(
+                any("intake poll deferred" in l for l in self.logs),
+                fixture)
+            self.logs.clear()
+
     def test_poll_failed_and_merged_stay_tracked(self):
         # Only a closed-without-merge PR means "start over". Failed and
         # merged jobs keep retries manual — a failure may be deterministic
