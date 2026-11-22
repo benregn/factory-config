@@ -1,0 +1,29 @@
+docs/operations.md
+  s_91903c782f04c9::t_b44cf3a42de41b 86-92,94,100-102,104-108
+  s_91903c782f04c9::t_ffd82d7b350cbf 93,95-99,103
+bootstrap-vm.sh
+  s_91903c782f04c9::t_6335ad8db4c435 390,396-407,409-410,413-432,466-473,477-483,485-508
+  s_91903c782f04c9::t_90ba106a858c41 391-395,408,433-465,475-476,484
+  s_91903c782f04c9::t_e80305fc29ebef 411-412
+  s_91903c782f04c9::t_d9badf2c2a126d 474
+update-vms.sh
+  s_91903c782f04c9::t_09728876791a3e 247
+  s_91903c782f04c9::t_196a41dde79b4a 162-191
+  s_91903c782f04c9::t_915f238d178afb 296
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ddbf188a745b633fce3898e4da36e73bc8df4f1c",
+  "prompts": {},
+  "sessions": {
+    "s_91903c782f04c9": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "blush-fenugreek",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
