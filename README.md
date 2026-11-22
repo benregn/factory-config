@@ -13,7 +13,7 @@ factory-config/
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
   coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
   dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
-  nix/packages.nix                         # pinned zeroshot 16.0.0, pi 1.5.0, tools 0.1.0
+  nix/packages.nix                         # pinned zeroshot 17.1.1, pi 1.5.0, tools 0.1.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
