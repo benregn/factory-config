@@ -1,0 +1,33 @@
+contrib/check-tools.sh
+  s_558ecc85584bb4::t_195ec9946897f5 34,39
+  s_558ecc85584bb4::t_341ce0d2766d09 1-33,35-38,40-98,101-104,108-121,123-126
+  s_558ecc85584bb4::t_ccc3700f1d5df8 100
+  s_558ecc85584bb4::t_5a515a5021ca65 99,105-107
+  s_558ecc85584bb4::t_a3e6aa2e5eb465 122
+contrib/bump-tools.sh
+  s_558ecc85584bb4::t_22a0730e691e04 172-173
+  s_558ecc85584bb4::t_d1b4c25a131b68 94-96
+  s_558ecc85584bb4::t_f703f987794edb 1-85,87-93,97-171,174-203
+  s_558ecc85584bb4::t_01c5ba188737c3 86
+README.md
+  s_558ecc85584bb4::t_7e9a5c6c8b0ac1 305-312
+  s_558ecc85584bb4::t_62172e84f73348 16
+.github/workflows/tool-pins.yml
+  s_558ecc85584bb4::t_ecb78438677cde 1-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18c09bac130a4b133832a70b812d8e6a10508650",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
