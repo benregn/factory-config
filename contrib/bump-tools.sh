@@ -147,6 +147,8 @@ print(d['versions']['$ver']['dist']['integrity'])")" \
   fi
   if [ -z "$dephash" ]; then
     note '  prefetch-npm-deps unavailable — resolving npmDepsHash via fakeHash build'
+    cp nix/packages.nix "$tmp/packages.nix.orig"
+    cp nix/pi-package-lock.json "$tmp/pi-package-lock.json.orig"
     python3 -c "
 import re
 s = open('nix/packages.nix').read()
@@ -155,12 +157,23 @@ assert n == 1, 'npmDepsHash not found'
 open('nix/packages.nix', 'w').write(s)"
     local out rc
     set +e
-    out="$(devenv --profile factory build 2>&1)"
+    # `devenv build` realizes no attribute on the pinned CLI (returns {}); the
+    # test task builds the real shell env, so the FOD mismatch surfaces here.
+    out="$(devenv --profile factory test 2>&1)"
     rc=$?
     set -e
-    [ "$rc" != 0 ] || fail 'expected fakeHash build to fail but it succeeded'
-    dephash="$(printf '%s\n' "$out" | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//')"
-    [ -n "$dephash" ] || { printf '%s\n' "$out" | tail -15 >&2; fail 'could not extract got-hash' ; }
+    # Prefer the mismatch on the npm-deps FOD itself; other fixed-output
+    # failures (e.g. a re-tagged tarball) must not leak into npmDepsHash.
+    dephash="$(printf '%s\n' "$out" | grep -A2 'npm-deps\.drv' \
+      | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//')"
+    [ -n "$dephash" ] || dephash="$(printf '%s\n' "$out" \
+      | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//')"
+    if [ "$rc" = 0 ] || [ -z "$dephash" ]; then
+      cp "$tmp/packages.nix.orig" nix/packages.nix
+      cp "$tmp/pi-package-lock.json.orig" nix/pi-package-lock.json
+      printf '%s\n' "$out" | tail -15 >&2
+      fail 'fakeHash build produced no got-hash — packages.nix and lockfile restored'
+    fi
   fi
   say "  npmDepsHash $dephash"
 
