@@ -99,17 +99,20 @@ import json
 for name, n in json.load(open('devenv.lock'))['nodes'].items():
     if name == 'root':
         continue
-    lk = n.get('locked', {})
+    lk, og = n.get('locked', {}), n.get('original', {})
     if lk.get('type') == 'github':
-        print(f"{name} {lk['owner']}/{lk['repo']} {lk['rev']}")
+        print(f"{name} {lk['owner']}/{lk['repo']} {lk['rev']} {og.get('ref', '-')}")
 EOF
-while read -r name repo rev; do
-  case "$repo" in
-    cachix/devenv) ref=main ;;             # implicit input tracks main
-    cachix/devenv-nixpkgs) ref=rolling ;;  # rolling input in devenv.yaml
-    NixOS/nixpkgs) ref=nixos-unstable ;;
-    *) ref= ;;
-  esac
+while read -r name repo rev oref; do
+  # original.ref names the exact tracked branch; infer only when absent
+  # (the implicit `devenv` input records no ref and tracks main).
+  ref="$oref"
+  if [ "$ref" = "-" ]; then
+    case "$repo" in
+      cachix/devenv) ref=main ;;
+      *) ref= ;;
+    esac
+  fi
   head=""
   if [ -n "$ref" ]; then
     head="$(gh_rev "$repo" "$ref")" || lookup_failed=1
