@@ -128,6 +128,10 @@ print(d['versions']['$ver']['dist']['integrity'])")" \
 
   local tmp; tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
+  # Snapshot originals BEFORE any mutation — the fallback path's rollback
+  # must restore the pre-bump pair, not the half-written one.
+  cp nix/packages.nix "$tmp/packages.nix.orig"
+  cp nix/pi-package-lock.json "$tmp/pi-package-lock.json.orig"
   curl -fsSL --max-time 60 \
     "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-${ver}.tgz" \
     -o "$tmp/pi.tgz" || fail 'tarball download failed'
@@ -147,8 +151,6 @@ print(d['versions']['$ver']['dist']['integrity'])")" \
   fi
   if [ -z "$dephash" ]; then
     note '  prefetch-npm-deps unavailable — resolving npmDepsHash via fakeHash build'
-    cp nix/packages.nix "$tmp/packages.nix.orig"
-    cp nix/pi-package-lock.json "$tmp/pi-package-lock.json.orig"
     python3 -c "
 import re
 s = open('nix/packages.nix').read()
@@ -164,10 +166,12 @@ open('nix/packages.nix', 'w').write(s)"
     set -e
     # Prefer the mismatch on the npm-deps FOD itself; other fixed-output
     # failures (e.g. a re-tagged tarball) must not leak into npmDepsHash.
+    # `|| true` inside $(): an empty grep is nonzero and pipefail+set -e
+    # would abort before the second extraction or the rollback below.
     dephash="$(printf '%s\n' "$out" | grep -A2 'npm-deps\.drv' \
-      | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//')"
+      | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//' || true)"
     [ -n "$dephash" ] || dephash="$(printf '%s\n' "$out" \
-      | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//')"
+      | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -1 | sed 's/got:[[:space:]]*//' || true)"
     if [ "$rc" = 0 ] || [ -z "$dephash" ]; then
       cp "$tmp/packages.nix.orig" nix/packages.nix
       cp "$tmp/pi-package-lock.json.orig" nix/pi-package-lock.json
