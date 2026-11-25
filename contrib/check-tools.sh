@@ -19,9 +19,14 @@ command -v curl >/dev/null || { echo "need curl" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
 
 drift=0
+lookup_failed=0
 
-jget() { # jget URL python-expr — GET json, print expr(d). Empty on failure.
-  curl -fsSL --max-time 15 "$1" 2>/dev/null | python3 -c "$2" 2>/dev/null || true
+jget() { # jget URL python-expr — GET json, print expr(d). Exit 3 on failure;
+         # callers run it inside $(), so failure must surface via exit code,
+         # not a flag assignment (which would stay in the subshell).
+  local body
+  body="$(curl -fsSL --max-time 15 "$1" 2>/dev/null)" || return 3
+  printf '%s' "$body" | python3 -c "$2" 2>/dev/null
 }
 
 pinned() { # pinned FILE REGEX — first capture group of first match.
@@ -58,7 +63,8 @@ if [ "$zs_pin" != "$zs_pin_mirror" ]; then
   printf '%-14s %-12s %-14s %s\n' zeroshot "$zs_pin" "bin/factory=$zs_pin_mirror" MISMATCH
   drift=1
 else
-  report zeroshot "$zs_pin" "$(gh_latest the-open-engine/zeroshot)"
+  zs_latest="$(gh_latest the-open-engine/zeroshot)" || lookup_failed=1
+  report zeroshot "$zs_pin" "$zs_latest"
 fi
 
 # --- pi: npm tarball pin (nix/packages.nix + vendored lockfile + bin/factory)
@@ -70,7 +76,7 @@ if [ "$pi_pin" != "$pi_pin_mirror" ] || [ "$pi_pin" != "$pi_lock" ]; then
   drift=1
 else
   pi_latest="$(jget 'https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent' \
-    "import json,sys; print(json.load(sys.stdin)['dist-tags']['latest'])")"
+    "import json,sys; print(json.load(sys.stdin)['dist-tags']['latest'])")" || lookup_failed=1
   report pi "$pi_pin" "$pi_latest"
 fi
 
@@ -81,7 +87,10 @@ if [ "$dv_vm" != "$dv_ctl" ]; then
   printf '%-14s %-12s %-14s %s\n' devenv "$dv_vm" "control=$dv_ctl" MISMATCH
   drift=1
 else
-  report devenv "$dv_vm" "$(gh_latest cachix/devenv)"
+  dv_latest="$(gh_latest cachix/devenv)" || lookup_failed=1
+  # Advisory like the lock rows: the CLI pin is a tested-version choice, a
+  # newer upstream release alone should not fail the monitor.
+  report devenv "$dv_vm" "$dv_latest" advisory
 fi
 
 # --- devenv.lock inputs: locked rev vs branch head --------------------------
@@ -101,7 +110,10 @@ while read -r name repo rev; do
     NixOS/nixpkgs) ref=nixos-unstable ;;
     *) ref= ;;
   esac
-  head="$( [ -n "$ref" ] && gh_rev "$repo" "$ref" || true )"
+  head=""
+  if [ -n "$ref" ]; then
+    head="$(gh_rev "$repo" "$ref")" || lookup_failed=1
+  fi
   # Advisory only: rolling inputs are behind by construction; `devenv update`
   # refreshes them and needs a full retest, so they never fail the check.
   report "lock:$name" "${rev:0:10}" "${head:+${head:0:10}}" advisory
@@ -118,6 +130,12 @@ if [ -n "$readme_pin" ] && [ "$readme_pin" != "$zs_pin,$pi_pin" ]; then
   drift=1
 fi
 
+# Infra failures outrank drift: 'unknown' rows mean the verdicts above are
+# unreliable, so a registry outage can never masquerade as "all current".
+if [ "$lookup_failed" = 1 ]; then
+  [ "$quiet" = 0 ] && printf '\nupstream lookup(s) failed — results above are unreliable; rerun after the outage\n' >&2
+  exit 2
+fi
 if [ "$drift" = 1 ]; then
   [ "$quiet" = 0 ] && printf '\nbehind — run contrib/bump-tools.sh <zeroshot|pi> [version]; devenv/lock rows are advisory (devenv update + retest)\n' >&2
   exit 1
