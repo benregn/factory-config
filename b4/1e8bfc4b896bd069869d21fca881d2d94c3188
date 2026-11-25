@@ -1,0 +1,22 @@
+contrib/bump-tools.sh
+  s_558ecc85584bb4::t_9467ca350014d6 169-170,172,174
+  s_558ecc85584bb4::t_59767413aa9470 131-134
+contrib/check-tools.sh
+  s_558ecc85584bb4::t_15486bfa7044f4 102,104,106-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b41e8bfc4b896bd069869d21fca881d2d94c3188",
+  "prompts": {},
+  "sessions": {
+    "s_558ecc85584bb4": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "glittery-shift",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
