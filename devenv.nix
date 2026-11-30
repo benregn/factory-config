@@ -30,6 +30,19 @@
       test -x "$ZEROSHOT_RESTIC"
       "$DEVENV_PROFILE/bin/devin" --version
       factory doctor --tools-only
+      # Load the same extension path used by the worker, without credentials,
+      # user settings, or model calls. Verify it actually registers with Pi.
+      tmp="$(mktemp -d)"
+      trap 'rm -rf "$tmp"' EXIT
+      mapfile -t worker_args < <(jq -r --arg home "$FACTORY_HOME" \
+        '.nodes.worker.harnessConfig.args[] | gsub("__FACTORY_HOME__"; $home)' \
+        "$FACTORY_HOME/runtime/pi.json.in")
+      printf '%s\n' '{"id":"check","type":"get_commands"}' \
+        | (cd "$tmp" && HOME="$tmp" PI_CODING_AGENT_DIR="$tmp/agent" PI_OFFLINE=1 \
+          "$DEVENV_PROFILE/bin/pi" --mode rpc --no-session --no-extensions "''${worker_args[@]}") \
+        | jq -e --arg path "$FACTORY_HOME/resources/extensions/pi-devin/dist/index.js" \
+          'select(.id == "check" and .success == true) |
+           any(.data.commands[]; .name == "devin" and .sourceInfo.path == $path)' >/dev/null
       # Exercise shim dispatch without making a network request.
       GH_HOST=factory-test.invalid gh api meta | jq -e '.installed_version' >/dev/null
       echo "factory environment OK"

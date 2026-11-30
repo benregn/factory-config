@@ -9,6 +9,7 @@
 #              installed with the vendored package-lock.json (locked deps) and
 #              launched on a private Node runtime.
 #   devin    : official CLI release archive, installed with its companion files.
+#   pi-devin : prebuilt, pinned npm extension in the factory resource bundle.
 #   tools    : the factory wrapper plus its immutable resource bundle, rendered
 #              to $out/share/factory and reached as $FACTORY_HOME.
 
@@ -19,6 +20,7 @@ let
     zeroshot = "17.1.1";
     pi = "1.6.0";
     devin = "3000.15.14";
+    piDevin = "0.1.17";
     tools = "0.1.0";
   };
 
@@ -193,6 +195,13 @@ let
     meta.mainProgram = "pi";
   });
 
+  # The published extension bundles its runtime dependencies; Pi supplies the
+  # peer APIs. Keep the whole tarball, including its chunks and license files.
+  piDevinTarball = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/@buyong/pi-devin/-/pi-devin-${versions.piDevin}.tgz";
+    hash = "sha512-7F8TeufP+vfpAJjdUbcq/zafnFakyxQpAj5IfCyL+nxHQVnbu4TF6m+rn5X6QbBpwLGd9bFgBo16L0apa8fEMg==";
+  };
+
   tools = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "factory-tools";
     version = versions.tools;
@@ -215,6 +224,8 @@ let
       runHook preInstall
       mkdir -p $out/bin $out/share/factory
       cp -R resources runtime docs libexec $out/share/factory/
+      mkdir -p $out/share/factory/resources/extensions/pi-devin
+      tar -xzf ${piDevinTarball} -C $out/share/factory/resources/extensions/pi-devin --strip-components=1
       cp README.md $out/share/factory/README.md
       substitute bin/factory $out/bin/factory \
         --replace-fail "@FACTORY_HOME@" "$out/share/factory" \
@@ -230,6 +241,7 @@ let
       test -x $out/bin/factory
       test -f $out/share/factory/runtime/pi.json.in
       test -f $out/share/factory/resources/extensions/common.ts
+      test -f $out/share/factory/resources/extensions/pi-devin/dist/index.js
       test -f $out/share/factory/libexec/factory_job.py
       test -f $out/share/factory/libexec/factory_resources.py
       test -f $out/share/factory/libexec/factory_locks.py

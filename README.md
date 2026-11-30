@@ -327,6 +327,19 @@ The factory shell includes the pinned Devin CLI for interactive use. Run
 user configuration, not this repository or the Nix store. This does not
 change factory jobs, which continue to use the Pi/Zeroshot runtime.
 
+Factory worker Pi sessions also explicitly load the pinned
+`@buyong/pi-devin` extension (currently 0.1.17); review nodes do not.
+It is an unofficial provider using private Devin APIs, not a Cognition
+product, and its use may carry account or terms-of-service risks. Loading it
+does not change the configured model or enable Devin as a factory provider:
+the current factory/Zeroshot lane and credential handling do not support a
+Devin worker provider. The extension pin is updated separately from the
+Pi and Zeroshot bump scripts. Before rolling this out, remove any existing
+user-wide installation on the worker with `pi remove npm:@buyong/pi-devin`,
+and remove any separate copy from `.factory/` resources or Pi settings.
+Duplicate copies can prevent Pi from starting when they register the same
+tool.
+
 This repository's nixpkgs pin supports Linux and Apple Silicon macOS, not
 Intel macOS (`x86_64-darwin`). The Zeroshot package still has an Intel release
 entry for consumers on a compatible nixpkgs pin.

@@ -14,6 +14,7 @@
           "--skill", "__FACTORY_HOME__/resources/skills/factory-implementation",
           "--skill", "__FACTORY_HOME__/resources/skills/factory-checks",
           "--extension", "__FACTORY_HOME__/resources/extensions/common.ts",
+          "--extension", "__FACTORY_HOME__/resources/extensions/pi-devin/dist/index.js",
           "--no-mcp",
           "--no-approve",
           "--no-prompt-templates",
