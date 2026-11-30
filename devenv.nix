@@ -10,7 +10,7 @@
 
   profiles.control.module.enterTest = ''
     set -euo pipefail
-    for tool in factory factory-git-credential pi zeroshot; do
+    for tool in factory factory-git-credential pi zeroshot devin; do
       test ! -e "$DEVENV_PROFILE/bin/$tool"
     done
     test "$DEVENV_PROFILE/bin/gh" -ef ${pkgs.gh}/bin/gh
@@ -28,6 +28,7 @@
     enterTest = ''
       set -euo pipefail
       test -x "$ZEROSHOT_RESTIC"
+      "$DEVENV_PROFILE/bin/devin" --version
       factory doctor --tools-only
       # Exercise shim dispatch without making a network request.
       GH_HOST=factory-test.invalid gh api meta | jq -e '.installed_version' >/dev/null

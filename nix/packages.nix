@@ -8,6 +8,7 @@
 #   pi       : the published @earendil-works/pi-coding-agent npm distribution,
 #              installed with the vendored package-lock.json (locked deps) and
 #              launched on a private Node runtime.
+#   devin    : official CLI release archive, installed with its companion files.
 #   tools    : the factory wrapper plus its immutable resource bundle, rendered
 #              to $out/share/factory and reached as $FACTORY_HOME.
 
@@ -17,6 +18,7 @@ let
   versions = {
     zeroshot = "17.1.1";
     pi = "1.6.0";
+    devin = "3000.15.14";
     tools = "0.1.0";
   };
 
@@ -46,6 +48,54 @@ let
   };
 
   system = pkgs.stdenv.hostPlatform.system;
+  # Hashes from the official 3000.15.14 release manifest.
+  devinRelease = {
+    "aarch64-darwin" = {
+      artifact = "aarch64-apple-darwin";
+      hash = "23911fdf9b5c45ebefa382e57ff1996e762c2b30a2fe1f4b536fa633e2fcbd1f";
+    };
+    "x86_64-darwin" = {
+      artifact = "x86_64-apple-darwin";
+      hash = "5f9197bac49d90c1c213a9405326588503d7813942f347cdcc4a21bdab6b5189";
+    };
+    "aarch64-linux" = {
+      artifact = "aarch64-unknown-linux";
+      hash = "66a84d89ffff16bb0c4acdd8597102d752b3f4bf4ab53ff249637ac6ec698f87";
+    };
+    "x86_64-linux" = {
+      artifact = "x86_64-unknown-linux";
+      hash = "d219f885ed601d1424ae2ecdf5b37441cf60f15a38a4961d2a6f0b41ec913f28";
+    };
+  };
+  devinTarget =
+    devinRelease.${system}
+      or (throw "factory: no pinned devin binary for ${system}; extend devinRelease in nix/packages.nix");
+
+  devin = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+    pname = "devin";
+    version = versions.devin;
+    src = pkgs.fetchurl {
+      url = "https://static.devin.ai/cli/${finalAttrs.version}/devin-${finalAttrs.version}-${devinTarget.artifact}.tar.gz";
+      sha256 = devinTarget.hash;
+    };
+    sourceRoot = ".";
+    dontStrip = true;
+    installPhase = ''
+      runHook preInstall
+      mkdir -p $out
+      cp -R bin libexec share $out/
+      runHook postInstall
+    '';
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      version="$(HOME="$TMPDIR" $out/bin/devin --version)"
+      test "''${version%% (*}" = "devin ${finalAttrs.version}"
+      runHook postInstallCheck
+    '';
+    meta.mainProgram = "devin";
+  });
+
   zsTarget =
     zeroshotRelease.${system}
       or (throw "factory: no pinned zeroshot binary for ${system}; extend zeroshotRelease in nix/packages.nix");
@@ -225,6 +275,7 @@ in
   inherit
     zeroshot
     pi
+    devin
     tools
     ghShim
     versions

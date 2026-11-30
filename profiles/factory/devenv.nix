@@ -10,6 +10,7 @@
       packages = [
         factory.zeroshot
         factory.pi
+        factory.devin
         factory.tools
         factory.ghShim
 
