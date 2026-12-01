@@ -1,0 +1,21 @@
+contrib/check-tools.sh
+  s_77661f9343466d::t_dc7e868c80f016 27-35
+.github/workflows/tool-pins.yml
+  s_77661f9343466d::t_488c683a6bd22e 21-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e21ffe31e5e566d7abd6e8815f5578fed58e69cb",
+  "prompts": {},
+  "sessions": {
+    "s_77661f9343466d": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "28a21682-8f9c-404a-9ade-aec907aab6cb",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
