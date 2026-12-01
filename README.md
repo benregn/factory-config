@@ -13,7 +13,7 @@ factory-config/
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
   coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
   dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
-  nix/packages.nix                         # pinned zeroshot 17.1.1, pi 1.6.0, tools 0.1.0, devin 3000.15.14
+  nix/packages.nix                         # pinned zeroshot 17.1.1, pi 1.6.0, tools 0.1.0, devin 3000.15.14, devin-2api 0.18.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
@@ -25,6 +25,7 @@ factory-config/
   bootstrap-control.sh                     # control-VM preparation (coordinator + dashboard units)
   update-vms.sh                            # deploy factory-config to both VMs, restart services
   contrib/mint-app-token.sh                # mint an App installation token on a trusted machine
+  docs/devin-proxy-pilot.md                # isolated, opt-in Devin proxy experiment
   docs/credentials.md                      # GitHub App, token, branch protection runbook
   docs/project-integration.md              # how a project wires in
   docs/operations.md                       # worker-VM runbook

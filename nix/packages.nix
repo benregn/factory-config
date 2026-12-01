@@ -9,6 +9,7 @@
 #              installed with the vendored package-lock.json (locked deps) and
 #              launched on a private Node runtime.
 #   devin    : official CLI release archive, installed with its companion files.
+#   devin-2api : pinned upstream binary for the unofficial Devin API adapter.
 #   pi-devin : prebuilt, pinned npm extension in the factory resource bundle.
 #   tools    : the factory wrapper plus its immutable resource bundle, rendered
 #              to $out/share/factory and reached as $FACTORY_HOME.
@@ -20,6 +21,7 @@ let
     zeroshot = "17.1.1";
     pi = "1.6.0";
     devin = "3000.15.14";
+    devin2api = "0.18.0";
     piDevin = "0.1.17";
     tools = "0.1.0";
   };
@@ -96,6 +98,66 @@ let
       runHook postInstallCheck
     '';
     meta.mainProgram = "devin";
+  });
+
+  # SHA-256s from the WncFht/devin2api v0.18.0 release checksums.txt.
+  devin2apiRelease = {
+    "aarch64-darwin" = {
+      artifact = "devin-2api-darwin-arm64";
+      hash = "fb8343ef93b3d796db7e2b0856355ae16a383bc33f69572e4ae0e398b1c1469a";
+    };
+    "x86_64-darwin" = {
+      artifact = "devin-2api-darwin-amd64";
+      hash = "b49db6f9900c544ec9bcba22bdd1eb7b14c0f832ae765fa423dd7f92c30f9a8a";
+    };
+    "aarch64-linux" = {
+      artifact = "devin-2api-linux-arm64";
+      hash = "52eb0eea54d44ff0aeee71d6088b1253b85b930d4687a79c1ddd39db5085ce5a";
+    };
+    "x86_64-linux" = {
+      artifact = "devin-2api-linux-amd64";
+      hash = "d8dd5b2800c08104613f0b48be89b458a520f5ff4fef357de9b37f45e73d0734";
+    };
+  };
+  devin2apiTarget =
+    devin2apiRelease.${system}
+      or (throw "factory: no pinned devin-2api binary for ${system}; extend devin2apiRelease in nix/packages.nix");
+
+  devin2api = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+    pname = "devin-2api";
+    version = versions.devin2api;
+    src = pkgs.fetchurl {
+      url = "https://github.com/WncFht/devin2api/releases/download/v${finalAttrs.version}/${devin2apiTarget.artifact}";
+      sha256 = devin2apiTarget.hash;
+    };
+
+    # These are raw, CGO-disabled Go executables. Preserve the verified bytes.
+    dontUnpack = true;
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 "$src" "$out/bin/devin-2api"
+      runHook postInstall
+    '';
+
+    doInstallCheck = pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      version="$(HOME="$TMPDIR" "$out/bin/devin-2api" --version)"
+      test "$version" = "v${finalAttrs.version}"
+      runHook postInstallCheck
+    '';
+
+    meta = {
+      description = "Unofficial Devin model API adapter";
+      homepage = "https://github.com/WncFht/devin2api";
+      license = lib.licenses.mit;
+      mainProgram = "devin-2api";
+      platforms = builtins.attrNames devin2apiRelease;
+    };
   });
 
   zsTarget =
@@ -288,6 +350,7 @@ in
     zeroshot
     pi
     devin
+    devin2api
     tools
     ghShim
     versions

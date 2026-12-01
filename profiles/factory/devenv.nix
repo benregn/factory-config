@@ -11,6 +11,7 @@
         factory.zeroshot
         factory.pi
         factory.devin
+        factory.devin2api
         factory.tools
         factory.ghShim
 
