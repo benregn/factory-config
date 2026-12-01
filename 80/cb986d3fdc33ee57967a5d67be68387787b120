@@ -1,0 +1,33 @@
+docs/credentials.md
+  s_d64520930b033f::t_7799e7f4200853 108-116
+coordinator/test_factory_status_replay.py
+  s_d64520930b033f::t_127b34f82d4f1d 190-191
+  s_d64520930b033f::t_6d10e214f85671 124-189,192-199
+libexec/factory_job.py
+  s_d64520930b033f::t_864921708a3f77 623-652,659-660,666,676-681
+  s_d64520930b033f::t_605c3f53558610 682
+docs/operations.md
+  s_d64520930b033f::t_58d1b5a711ae6c 140-141
+bin/factory
+  s_d64520930b033f::t_647bb41c76b130 471-474,477
+  s_d64520930b033f::t_fbc50ec32176f0 1606-1608
+  s_d64520930b033f::t_69cfa163d7f813 97-102,105
+README.md
+  s_d64520930b033f::t_a71af82518bc1e 259-263
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "80cb986d3fdc33ee57967a5d67be68387787b120",
+  "prompts": {},
+  "sessions": {
+    "s_d64520930b033f": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "6c74113c-062a-4b45-bbb0-9915e10e6e1b",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
