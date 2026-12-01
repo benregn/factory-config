@@ -620,19 +620,50 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
                 out.pass_(f"reconciled run id: {rid}")
                 state, run_id = "active", rid
             else:
+                # A failed replay proves nothing transient or permanent by
+                # itself — but it never disproves admission either, so the
+                # receipt can only retry. Bounded: deterministic rejections
+                # (bad credentials, a forge the executor refuses, a frozen
+                # argument the environment no longer satisfies) otherwise
+                # loop here forever — every observation re-failing the same
+                # way until the stop deadline measures a phantom. After
+                # FACTORY_REPLAY_BUDGET failed replays the submission is
+                # declared dead: nothing admitted (a landed run would have
+                # deduped back by key), nothing in flight.
+                data = _json_file(job / "receipt.json") or {}
+                attempts = int(data.get("replayAttempts") or 0) + 1
+                data["replayAttempts"] = attempts
+                _atomic_json(job / "receipt.json", data)
+                budget = int(os.environ.get("FACTORY_REPLAY_BUDGET", "5"))
+                if attempts >= budget:
+                    first = next(
+                        (ln.strip() for ln in
+                         (job / "replay.out").read_text(
+                             errors="replace").splitlines() if ln.strip()),
+                        "")
+                    detail = f": {first[:160]}" if first else ""
+                    receipt_state(
+                        job, "failed",
+                        f"submit replay failed {attempts}x, giving up"
+                        f"{detail}")
+                    out.warn(f"submit replay failed {attempts}x — receipt "
+                             f"is terminally failed; the submission never "
+                             f"admitted a run. Fix the cause and re-enqueue.")
+                    return ctx
                 receipt_state(
                     job, "submitting",
                     f"submit replay left no run id (rc={p.returncode}); "
                     "inspect replay.out")
                 out.warn(f"submit replay yielded no run id "
                          f"(rc={p.returncode}) — see {job}/replay.out; "
-                         "job stays 'submitting'")
+                         "job stays 'submitting' "
+                         f"(attempt {attempts}/{budget})")
                 ctx.rc = 2
                 ctx.uncertainty.append({
                     "kind": "submit-outcome-unknown",
                     "message": f"submit replay left no run id (rc={p.returncode})"})
                 return ctx
-        elif state in ("prepared", "failed"):
+        elif state == "prepared":
             # Provably pre-submit (validate or earlier): nothing was admitted
             # under this key. `factory status` is the explicit reconcile —
             # abort.
@@ -641,6 +672,13 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
                 job, "aborted",
                 "no submission was made; cleared by operator inspection")
             out.pass_("job aborted safely")
+            return ctx
+        elif state == "failed":
+            # A no-run-id failure is already terminal truth: the run verb
+            # finalized it pre-submit, or the replay budget above declared
+            # the submission dead. Nothing was admitted, nothing is in
+            # flight — leave the recorded error exactly where it landed
+            # rather than rewriting it into a silent abort.
             return ctx
         else:
             out.warn(f"no run id on a '{state}' receipt — inspect before retrying")

@@ -121,6 +121,82 @@ class FactoryStatusReplayTest(unittest.TestCase):
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "aborted")
 
+    def test_failed_receipt_is_left_terminal(self):
+        # Regression: a no-run-id 'failed' receipt used to be rewritten into
+        # a silent 'aborted' on the next observation, eating the recorded
+        # error. It is terminal truth — nothing admitted, nothing in flight
+        # — and must survive observation exactly as recorded.
+        job = self._job("o-r-issue-2-a1", "failed", argv=False)
+        receipt = json.loads((job / "receipt.json").read_text())
+        receipt["note"] = "validate-only failed"
+        (job / "receipt.json").write_text(json.dumps(receipt))
+        p = self._status(job)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "failed")
+        self.assertEqual(receipt.get("note"), "validate-only failed")
+
+    def test_replay_budget_exhaustion_fails_terminally(self):
+        # A deterministically failing replay (the executor refuses the
+        # frozen submission every time — bad forge, dead credential) must
+        # not loop until the stop deadline: after the budget the receipt is
+        # terminally failed, the note carries the executor's own error, and
+        # later observations never rewrite the verdict.
+        job = self._job("o-r-issue-5-a9", "submitting")
+        for _ in range(4):
+            p = self._verb("status", job, ZS_RUN_MODE="failuuid")
+            self.assertEqual(p.returncode, 2)
+            receipt = json.loads((job / "receipt.json").read_text())
+            self.assertEqual(receipt["state"], "submitting")
+        p = self._verb("status", job, ZS_RUN_MODE="failuuid")
+        self.assertEqual(p.returncode, 0, p.stderr)  # conclusive terminal
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "failed")
+        self.assertEqual(receipt.get("replayAttempts"), 5)
+        self.assertIn("giving up", receipt.get("note", ""))
+        self.assertIn("transport exploded", receipt.get("note", ""))
+        # Once failed, further observation leaves the verdict untouched.
+        p = self._verb("status", job, ZS_RUN_MODE="failuuid")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "failed")
+
+    def test_replay_budget_env_override(self):
+        job = self._job("o-r-issue-5-a8", "submitting")
+        for expected in ("submitting", "failed"):
+            p = self._verb("status", job, ZS_RUN_MODE="failuuid",
+                           FACTORY_REPLAY_BUDGET="2")
+            receipt = json.loads((job / "receipt.json").read_text())
+            self.assertEqual(receipt["state"], expected)
+
+    def test_replay_budget_resets_on_success(self):
+        # Failing replays count up — but a replay that finally lands the
+        # run ends the machine regardless of how close the budget was.
+        job = self._job("o-r-issue-5-a7", "submitting")
+        for _ in range(4):
+            self._verb("status", job, ZS_RUN_MODE="failuuid")
+        p = self._verb("status", job)  # clean run: the stub admits it
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "active")
+        self.assertEqual(receipt["runId"], "run-o-r-issue-5-a7")
+
+    def test_non_github_host_fails_loudly(self):
+        # GH_HOST=<proxy> was the sound-shelf#169 wedge: the frozen submit
+        # targeted a repo-scoped forge zeroshot's GHE version probe cannot
+        # interrogate, so every replay failed before admission — forever.
+        # load_config must now refuse the configuration before any verb runs.
+        job = self._job("o-r-issue-5-a6", "submitting")
+        p = self._verb("status", job, GH_HOST="github.int.example.com",
+                       FACTORY_CONFIG=str(Path(self.tmp.name) / "no-config"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("unsupported", p.stderr)
+        self.assertIn("github.int.example.com", p.stderr)
+        # The receipt was never touched — the refusal precedes all work.
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "submitting")
+        self.assertNotIn("replayAttempts", receipt)
+
     def test_submitting_without_argv0_stays_put(self):
         job = self._job("o-r-issue-4-a1", "submitting", argv=False)
         p = self._status(job)

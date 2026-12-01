@@ -256,11 +256,11 @@ then the same flow as local — clone at the **same tested factory revision**
 (the project's lock pins it), doctor, prepare, services, `factory run`. Keep
 the SSH observation session disposable; a second terminal watches status.
 
-On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
-
-- `export GH_HOST=github.int.exe.xyz` → ambient `gh` auth through exe.dev's
-  internal GitHub; no token file needed (`gh repo clone …` for the checkout).
-- Unset `GH_HOST` → the App installation token file, exactly as on the laptop.
+On exe.dev, keep `GH_HOST` **unset** → the App installation token file,
+exactly as on the laptop. (The proxy mode formerly here —
+`GH_HOST=github.int.exe.xyz` — is unsupported: zeroshot >=16 cannot submit
+through exe.dev's repo-scoped proxy and the factory now refuses the
+configuration loudly. See `docs/credentials.md` §5.)
 
 ## Recovery (all manual in v1)
 

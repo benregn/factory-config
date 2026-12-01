@@ -137,7 +137,8 @@ find ~/.local/state/factory/jobs -name run.lock   # locks held only while a verb
 #      ZEROSHOT_GITHUB_TOKEN_FILE at submit (never a static GH_TOKEN), and
 #      zeroshot re-reads the file per token issuance — so re-writing it
 #      mid-run refreshes a live run's delivery credential.
-#    Proxy mode: nothing — GH_HOST ambient auth (bootstrap persisted it)
+#    Proxy mode: unsupported — GH_HOST other than github.com fails loudly
+#    (the repo-scoped proxy cannot pass zeroshot's GHE version probe)
 
 # 2. Stage the job checkout — clone at the locked revision, feature branch,
 #    doctor, services, factory:prepare. `factory stage` must run inside a
