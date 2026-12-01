@@ -29,8 +29,8 @@ RUNTIME_TEMPLATE="$FACTORY_HOME/runtime/pi.json.in"
 CONFIG_FILE="${FACTORY_CONFIG:-$HOME/.config/factory/config}"
 
 # Pinned expectations (kept in sync with nix/packages.nix).
-PIN_ZEROSHOT="17.1.1"
-PIN_PI="1.6.0"
+PIN_ZEROSHOT="17.5.0"
+PIN_PI="1.7.0"
 
 # Runtime defaults; override per environment or config file.
 PI_PROVIDER="${FACTORY_PI_PROVIDER:-openai}"
