@@ -132,8 +132,18 @@ def request(key=None, data=None):
 
 def smoke(model):
     key = (ROOT / 'api-key').read_text().strip()
+    # systemctl reports success before a Type=simple service has bound its port.
+    for attempt in range(50):
+        try:
+            status, _ = request()
+            break
+        except urllib.error.URLError:
+            if attempt == 49:
+                raise SystemExit('Proxy did not become reachable; inspect its user service.')
+            time.sleep(0.2)
     for candidate in (None, 'invalid-pilot-key'):
-        status, _ = request(candidate)
+        if candidate is not None:
+            status, _ = request(candidate)
         if status != 401:
             raise SystemExit(f'Auth check failed: expected 401, got {status}; stop the pilot.')
     print('Unauthenticated and invalid-key requests rejected (401).', flush=True)
