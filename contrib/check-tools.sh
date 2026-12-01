@@ -24,8 +24,15 @@ lookup_failed=0
 jget() { # jget URL python-expr — GET json, print expr(d). Exit 3 on failure;
          # callers run it inside $(), so failure must surface via exit code,
          # not a flag assignment (which would stay in the subshell).
-  local body
-  body="$(curl -fsSL --max-time 15 "$1" 2>/dev/null)" || return 3
+  local body auth=()
+  # api.github.com allows 60 unauthenticated req/h per IP — shared CI egress
+  # IPs are pre-exhausted. Scoped to GitHub so the token never leaks elsewhere.
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    case "$1" in
+      https://api.github.com/*) auth=(-H "Authorization: Bearer $GITHUB_TOKEN") ;;
+    esac
+  fi
+  body="$(curl -fsSL --max-time 15 ${auth[@]+"${auth[@]}"} "$1" 2>/dev/null)" || return 3
   printf '%s' "$body" | python3 -c "$2" 2>/dev/null
 }
 
