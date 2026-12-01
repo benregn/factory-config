@@ -59,6 +59,25 @@ class DevinPilotSafetyTests(unittest.TestCase):
             db.execute('DELETE FROM auth_tokens')
         self.assertNotEqual(self.serve().returncode, 0)
 
+class DevinPilotReadinessTests(unittest.TestCase):
+    def test_smoke_retries_connection_refusal(self):
+        import importlib.util
+        import urllib.error
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('pilot_readiness', SCRIPT)
+        pilot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pilot)
+        with tempfile.TemporaryDirectory() as home:
+            pilot.ROOT = Path(home)
+            (pilot.ROOT / 'api-key').write_text('test-key')
+            with patch.object(pilot, 'request', side_effect=[
+                urllib.error.URLError('connection refused'), (401, {}),
+                (401, {}), (200, {'data': []})
+            ]) as request, patch.object(pilot.time, 'sleep'):
+                pilot.smoke(None)
+            self.assertEqual(request.call_count, 4)
+
+
 class DevinPilotHTTPTests(unittest.TestCase):
     def test_request_does_not_use_proxy_or_follow_redirects(self):
         import importlib.util
