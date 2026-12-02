@@ -151,6 +151,13 @@ class FactoryReworkEnvTest(unittest.TestCase):
         self.assertEqual(Path(os.fsdecode(
             argv[argv.index(b"--runtime-config") + 1])).resolve(),
             (job / "runtime.json").resolve())
+        runtime = json.loads((job / "runtime.json").read_text())
+        ext = str(self.factory_home / "resources/extensions/pi-devin/dist/index.js")
+        worker_args = runtime["nodes"]["worker"]["harnessConfig"]["args"]
+        self.assertEqual(worker_args.count(ext), 1)
+        self.assertEqual(worker_args[worker_args.index(ext) - 1], "--extension")
+        for node in ("acceptance", "code"):
+            self.assertNotIn(ext, runtime["nodes"][node]["harnessConfig"]["args"])
 
     def test_rework_rejects_empty_or_multiple_runtime_objects(self):
         job = self._job_after_run(self.env)

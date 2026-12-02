@@ -8,6 +8,9 @@
 #   pi       : the published @earendil-works/pi-coding-agent npm distribution,
 #              installed with the vendored package-lock.json (locked deps) and
 #              launched on a private Node runtime.
+#   devin    : official CLI release archive, installed with its companion files.
+#   devin-2api : pinned upstream binary for the unofficial Devin API adapter.
+#   pi-devin : prebuilt, pinned npm extension in the factory resource bundle.
 #   tools    : the factory wrapper plus its immutable resource bundle, rendered
 #              to $out/share/factory and reached as $FACTORY_HOME.
 
@@ -17,6 +20,9 @@ let
   versions = {
     zeroshot = "17.5.0";
     pi = "1.7.0";
+    devin = "3000.15.14";
+    devin2api = "0.18.0";
+    piDevin = "0.1.17";
     tools = "0.1.0";
   };
 
@@ -46,6 +52,114 @@ let
   };
 
   system = pkgs.stdenv.hostPlatform.system;
+  # Hashes from the official 3000.15.14 release manifest.
+  devinRelease = {
+    "aarch64-darwin" = {
+      artifact = "aarch64-apple-darwin";
+      hash = "23911fdf9b5c45ebefa382e57ff1996e762c2b30a2fe1f4b536fa633e2fcbd1f";
+    };
+    "x86_64-darwin" = {
+      artifact = "x86_64-apple-darwin";
+      hash = "5f9197bac49d90c1c213a9405326588503d7813942f347cdcc4a21bdab6b5189";
+    };
+    "aarch64-linux" = {
+      artifact = "aarch64-unknown-linux";
+      hash = "66a84d89ffff16bb0c4acdd8597102d752b3f4bf4ab53ff249637ac6ec698f87";
+    };
+    "x86_64-linux" = {
+      artifact = "x86_64-unknown-linux";
+      hash = "d219f885ed601d1424ae2ecdf5b37441cf60f15a38a4961d2a6f0b41ec913f28";
+    };
+  };
+  devinTarget =
+    devinRelease.${system}
+      or (throw "factory: no pinned devin binary for ${system}; extend devinRelease in nix/packages.nix");
+
+  devin = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+    pname = "devin";
+    version = versions.devin;
+    src = pkgs.fetchurl {
+      url = "https://static.devin.ai/cli/${finalAttrs.version}/devin-${finalAttrs.version}-${devinTarget.artifact}.tar.gz";
+      sha256 = devinTarget.hash;
+    };
+    sourceRoot = ".";
+    dontStrip = true;
+    installPhase = ''
+      runHook preInstall
+      mkdir -p $out
+      cp -R bin libexec share $out/
+      runHook postInstall
+    '';
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      version="$(HOME="$TMPDIR" $out/bin/devin --version)"
+      test "''${version%% (*}" = "devin ${finalAttrs.version}"
+      runHook postInstallCheck
+    '';
+    meta.mainProgram = "devin";
+  });
+
+  # SHA-256s from the WncFht/devin2api v0.18.0 release checksums.txt.
+  devin2apiRelease = {
+    "aarch64-darwin" = {
+      artifact = "devin-2api-darwin-arm64";
+      hash = "fb8343ef93b3d796db7e2b0856355ae16a383bc33f69572e4ae0e398b1c1469a";
+    };
+    "x86_64-darwin" = {
+      artifact = "devin-2api-darwin-amd64";
+      hash = "b49db6f9900c544ec9bcba22bdd1eb7b14c0f832ae765fa423dd7f92c30f9a8a";
+    };
+    "aarch64-linux" = {
+      artifact = "devin-2api-linux-arm64";
+      hash = "52eb0eea54d44ff0aeee71d6088b1253b85b930d4687a79c1ddd39db5085ce5a";
+    };
+    "x86_64-linux" = {
+      artifact = "devin-2api-linux-amd64";
+      hash = "d8dd5b2800c08104613f0b48be89b458a520f5ff4fef357de9b37f45e73d0734";
+    };
+  };
+  devin2apiTarget =
+    devin2apiRelease.${system}
+      or (throw "factory: no pinned devin-2api binary for ${system}; extend devin2apiRelease in nix/packages.nix");
+
+  devin2api = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+    pname = "devin-2api";
+    version = versions.devin2api;
+    src = pkgs.fetchurl {
+      url = "https://github.com/WncFht/devin2api/releases/download/v${finalAttrs.version}/${devin2apiTarget.artifact}";
+      sha256 = devin2apiTarget.hash;
+    };
+
+    # These are raw, CGO-disabled Go executables. Preserve the verified bytes.
+    dontUnpack = true;
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 "$src" "$out/bin/devin-2api"
+      runHook postInstall
+    '';
+
+    doInstallCheck = pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      version="$(HOME="$TMPDIR" "$out/bin/devin-2api" --version)"
+      test "$version" = "v${finalAttrs.version}"
+      runHook postInstallCheck
+    '';
+
+    meta = {
+      description = "Unofficial Devin model API adapter";
+      homepage = "https://github.com/WncFht/devin2api";
+      license = lib.licenses.mit;
+      mainProgram = "devin-2api";
+      platforms = builtins.attrNames devin2apiRelease;
+    };
+  });
+
   zsTarget =
     zeroshotRelease.${system}
       or (throw "factory: no pinned zeroshot binary for ${system}; extend zeroshotRelease in nix/packages.nix");
@@ -143,6 +257,13 @@ let
     meta.mainProgram = "pi";
   });
 
+  # The published extension bundles its runtime dependencies; Pi supplies the
+  # peer APIs. Keep the whole tarball, including its chunks and license files.
+  piDevinTarball = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/@buyong/pi-devin/-/pi-devin-${versions.piDevin}.tgz";
+    hash = "sha512-7F8TeufP+vfpAJjdUbcq/zafnFakyxQpAj5IfCyL+nxHQVnbu4TF6m+rn5X6QbBpwLGd9bFgBo16L0apa8fEMg==";
+  };
+
   tools = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "factory-tools";
     version = versions.tools;
@@ -165,6 +286,8 @@ let
       runHook preInstall
       mkdir -p $out/bin $out/share/factory
       cp -R resources runtime docs libexec $out/share/factory/
+      mkdir -p $out/share/factory/resources/extensions/pi-devin
+      tar -xzf ${piDevinTarball} -C $out/share/factory/resources/extensions/pi-devin --strip-components=1
       cp README.md $out/share/factory/README.md
       substitute bin/factory $out/bin/factory \
         --replace-fail "@FACTORY_HOME@" "$out/share/factory" \
@@ -180,6 +303,7 @@ let
       test -x $out/bin/factory
       test -f $out/share/factory/runtime/pi.json.in
       test -f $out/share/factory/resources/extensions/common.ts
+      test -f $out/share/factory/resources/extensions/pi-devin/dist/index.js
       test -f $out/share/factory/libexec/factory_job.py
       test -f $out/share/factory/libexec/factory_resources.py
       test -f $out/share/factory/libexec/factory_locks.py
@@ -225,6 +349,8 @@ in
   inherit
     zeroshot
     pi
+    devin
+    devin2api
     tools
     ghShim
     versions

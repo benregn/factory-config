@@ -334,6 +334,7 @@ doctor() {
 
   for f in "$RUNTIME_TEMPLATE" \
     "$FACTORY_HOME/resources/extensions/common.ts" \
+    "$FACTORY_HOME/resources/extensions/pi-devin/dist/index.js" \
     "$FACTORY_HOME/resources/skills/factory-implementation/SKILL.md" \
     "$FACTORY_HOME/resources/skills/factory-acceptance/SKILL.md" \
     "$FACTORY_HOME/resources/skills/factory-code-review/SKILL.md" \
