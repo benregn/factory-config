@@ -1,0 +1,39 @@
+README.md
+  s_d64520930b033f::t_94d3198eae3c10 16,28,307,313-316,326-343
+bin/factory
+  s_d64520930b033f::t_1eddd25779ae32 337
+contrib/devin-pilot.py
+  s_d64520930b033f::t_dca0caba89dfb5 1-180
+coordinator/test_factory_rework_env.py
+  s_d64520930b033f::t_d64dc629f30884 154-160
+coordinator/test_factory_run_env.py
+  s_d64520930b033f::t_c4bf02edccf35b 106-111
+devenv.nix
+  s_d64520930b033f::t_e5992f519a0009 13,31,33-45
+docs/devin-proxy-pilot.md
+  s_d64520930b033f::t_5fc5c61a5a6849 1-75
+nix/packages.nix
+  s_d64520930b033f::t_f070d5d9a93e2a 11-13,23-25,55-162,260-266,289-290,306,352-353
+profiles/factory/devenv.nix
+  s_d64520930b033f::t_51f2facdad2f98 13-14
+runtime/pi.json.in
+  s_d64520930b033f::t_58eb40f2631f8a 17
+tests/test_devin_pilot.py
+  s_d64520930b033f::t_adcc2e06580439 1-120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6cdf7ddddea430a3f030bec1ccc5a12d8a0d514a",
+  "prompts": {},
+  "sessions": {
+    "s_d64520930b033f": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "6c74113c-062a-4b45-bbb0-9915e10e6e1b",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
