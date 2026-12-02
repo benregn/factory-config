@@ -105,6 +105,15 @@ App's PR sits "waiting for review" until you approve.
 
 ## 5. exe.dev GitHub integration (GH_HOST mode)
 
+> **Unsupported for submissions.** `GH_HOST` set to anything other than
+> `github.com` now fails loudly at factory startup. The exe.dev proxy is
+> repo-scoped and cannot answer the `GET /meta` version probe zeroshot >=16
+> requires of non-github.com forges (Enterprise Server >= 3.22.2), so every
+> submission fails deterministically at preflight before any run exists —
+> and the receipt machine used to loop on it until the stop deadline.
+> GitHub App mode (unset `GH_HOST`) is the only supported delivery. The
+> rest of this section is kept for historical context only.
+
 On exe.dev, `GH_HOST=github.int.exe.xyz` gives `gh` ambient credentials through
 the internal GitHub host — no App token file is needed on the VM.
 `bootstrap-vm.sh` detects this automatically: it queries

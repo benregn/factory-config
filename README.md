@@ -13,7 +13,7 @@ factory-config/
   coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
   coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
   dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
-  nix/packages.nix                         # pinned zeroshot 17.5.0, pi 1.7.0, tools 0.1.0
+  nix/packages.nix                         # pinned zeroshot 17.5.0, pi 1.7.0, tools 0.1.0, devin 3000.15.14, devin-2api 0.18.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
@@ -25,6 +25,7 @@ factory-config/
   bootstrap-control.sh                     # control-VM preparation (coordinator + dashboard units)
   update-vms.sh                            # deploy factory-config to both VMs, restart services
   contrib/mint-app-token.sh                # mint an App installation token on a trusted machine
+  docs/devin-proxy-pilot.md                # isolated, opt-in Devin proxy experiment
   docs/credentials.md                      # GitHub App, token, branch protection runbook
   docs/project-integration.md              # how a project wires in
   docs/operations.md                       # worker-VM runbook
@@ -256,11 +257,11 @@ then the same flow as local — clone at the **same tested factory revision**
 (the project's lock pins it), doctor, prepare, services, `factory run`. Keep
 the SSH observation session disposable; a second terminal watches status.
 
-On exe.dev there are **two credential modes** (see `docs/credentials.md` §5):
-
-- `export GH_HOST=github.int.exe.xyz` → ambient `gh` auth through exe.dev's
-  internal GitHub; no token file needed (`gh repo clone …` for the checkout).
-- Unset `GH_HOST` → the App installation token file, exactly as on the laptop.
+On exe.dev, keep `GH_HOST` **unset** → the App installation token file,
+exactly as on the laptop. (The proxy mode formerly here —
+`GH_HOST=github.int.exe.xyz` — is unsupported: zeroshot >=16 cannot submit
+through exe.dev's repo-scoped proxy and the factory now refuses the
+configuration loudly. See `docs/credentials.md` §5.)
 
 ## Recovery (all manual in v1)
 
@@ -303,14 +304,16 @@ check and sweeps directly. Other flags: `--dry-run`, `--keep-checkout`,
 ## Upgrade procedure
 
 Only while idle: `contrib/check-tools.sh` reports pinned-vs-latest for
-every external dep (exit 1 on drift); `contrib/bump-tools.sh <zeroshot|pi>`
+the dependencies it tracks (exit 1 on drift); `contrib/bump-tools.sh <zeroshot|pi>`
 does the mechanical bump — zeroshot SHA256SUMS + target hashes, pi tarball
 integrity + regenerated `nix/pi-package-lock.json` + `npmDepsHash`, plus the
 `PIN_*` mirrors in `bin/factory` and this file's layout comment — then runs
 `devenv --profile factory test`. `lock:*` rows and the devenv CLI pin are
 advisory: `devenv update` refreshes them and needs a full retest, not a
-scripted bump. Never run an unpinned updater (`pi update`, `zeroshot
-self-update`) against the store packages. Keep the previous closure's GC root
+scripted bump. Update Devin's version and platform hashes in `nix/packages.nix`
+from its official release manifest, then retest; the bump scripts do not yet
+track Devin. Never run an unpinned updater (`pi update`, `zeroshot
+self-update`, `devin update`) against the store packages. Keep the previous closure's GC root
 until its jobs are swept (`factory done` releases job roots).
 
 ## Developing this repository
@@ -319,6 +322,24 @@ Use `devenv --profile factory shell` for the worker tools, and
 `devenv --profile control shell` for the coordinator and dashboard. A plain
 shell here does not load either set of tools. `devenv --profile factory test`
 and `devenv --profile control test` smoke-test the two environments.
+
+The factory shell includes the pinned Devin CLI for interactive use. Run
+`devin auth login` to authenticate separately; credentials remain in your
+user configuration, not this repository or the Nix store. This does not
+change factory jobs, which continue to use the Pi/Zeroshot runtime.
+
+Factory worker Pi sessions also explicitly load the pinned
+`@buyong/pi-devin` extension (currently 0.1.17); review nodes do not.
+It is an unofficial provider using private Devin APIs, not a Cognition
+product, and its use may carry account or terms-of-service risks. Loading it
+does not change the configured model or enable Devin as a factory provider:
+the current factory/Zeroshot lane and credential handling do not support a
+Devin worker provider. The extension pin is updated separately from the
+Pi and Zeroshot bump scripts. Before rolling this out, remove any existing
+user-wide installation on the worker with `pi remove npm:@buyong/pi-devin`,
+and remove any separate copy from `.factory/` resources or Pi settings.
+Duplicate copies can prevent Pi from starting when they register the same
+tool.
 
 This repository's nixpkgs pin supports Linux and Apple Silicon macOS, not
 Intel macOS (`x86_64-darwin`). The Zeroshot package still has an Intel release

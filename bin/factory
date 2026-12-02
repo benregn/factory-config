@@ -94,11 +94,15 @@ load_config() {
   # applies only when nothing was injected.
   DEADLINE_MINUTES="${DEADLINE_MINUTES_INJECTED:-${FACTORY_DEADLINE_MINUTES:-$DEADLINE_MINUTES}}"
   CHECKPOINTS="${FACTORY_CHECKPOINTS:-$CHECKPOINTS}"
-  # GH_HOST selects the credential mode: set (e.g. exe.dev's internal GitHub)
-  # -> gh's ambient auth for that host; unset -> GitHub App installation token.
-  # Export it so gh, git helpers and the detached controller inherit the mode.
+  # GH_HOST selects the credential mode — but only github.com delivery is
+  # supported: any other host makes zeroshot treat the forge as GitHub
+  # Enterprise and demand a `/meta` version probe (GHE >= 3.22.2) that
+  # repo-scoped proxies (e.g. exe.dev's github.int.exe.xyz) cannot answer.
+  # The submission then fails deterministically at preflight, before any
+  # run exists. Fail loudly here rather than wedging jobs at submit time.
   if [ -n "${GH_HOST:-}" ]; then
     [[ "$GH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail "GH_HOST must be a hostname"
+    [ "$GH_HOST" = "github.com" ] || fail "GH_HOST=$GH_HOST is unsupported: zeroshot >=16 cannot submit through non-github.com forges (repo-scoped proxies fail its GHE version probe) — unset GH_HOST for App token mode"
     export GH_HOST
   fi
 }
@@ -330,6 +334,7 @@ doctor() {
 
   for f in "$RUNTIME_TEMPLATE" \
     "$FACTORY_HOME/resources/extensions/common.ts" \
+    "$FACTORY_HOME/resources/extensions/pi-devin/dist/index.js" \
     "$FACTORY_HOME/resources/skills/factory-implementation/SKILL.md" \
     "$FACTORY_HOME/resources/skills/factory-acceptance/SKILL.md" \
     "$FACTORY_HOME/resources/skills/factory-code-review/SKILL.md" \
@@ -464,12 +469,13 @@ doctor() {
     fi
   else
     printf 'FAIL %s missing; see docs/credentials.md to store the App installation token\n' "$TOKEN_FILE" >&2
-    # On exe.dev a github integration makes the token file unnecessary — hint it.
-    local ints exe_host
+    # On exe.dev a github integration exists — but its repo-scoped proxy
+    # cannot answer zeroshot's GHE version probe, so GH_HOST mode is
+    # unsupported regardless. Say so explicitly: older docs recommended it.
+    local ints
     ints="$(curl -fsS --max-time 3 https://reflection.int.exe.xyz/integrations 2>/dev/null || true)"
     if printf '%s' "$ints" | grep -q '"type"[[:space:]]*:[[:space:]]*"github"'; then
-      exe_host="$(printf '%s' "$ints" | grep -oE 'https://[^/"[:space:]]+' | grep -m1 github | sed 's#https://##')"
-      note "exe.dev github integration detected — export GH_HOST=${exe_host:-github.int.exe.xyz} (or add to $CONFIG_FILE) instead"
+      note "exe.dev github integration detected — do NOT export GH_HOST for it: the repo-scoped proxy fails zeroshot's GHE version probe; use the App installation token instead"
     fi
     problems=$((problems + 1))
   fi
@@ -1598,8 +1604,9 @@ All commands run inside the factory profile:
 
 Environment:
   FACTORY_ALLOWED_REPO   allowlisted owner/repo (or ~/.config/factory/config)
-  GH_HOST                github.com (unset) = App token mode;
-                         a GHES/proxy host (e.g. github.int.exe.xyz) = ambient gh auth mode
+  GH_HOST                keep unset (App token mode); github.com is tolerated.
+                         Any other host fails loudly: non-github.com forges
+                         cannot pass zeroshot's GHE version probe at submit
   FACTORY_STATE_DIR      job receipts + run locks (~/.local/state/factory)
   FACTORY_WORK_ROOT      job checkouts (~/factory-work)
   FACTORY_PI_{PROVIDER,MODEL,EFFORT}   worker model lane (openai, openai-codex/gpt-6-luna, high)

@@ -103,6 +103,12 @@ class FactoryRunEnvTest(unittest.TestCase):
         # connection resolves to a static env value that shadows the file.
         runtime = json.loads((job / "runtime.json").read_text())
         self.assertNotIn("connections", runtime["nodes"]["deliver"])
+        ext = str(self.factory_home / "resources/extensions/pi-devin/dist/index.js")
+        worker_args = runtime["nodes"]["worker"]["harnessConfig"]["args"]
+        self.assertEqual(worker_args.count(ext), 1)
+        self.assertEqual(worker_args[worker_args.index(ext) - 1], "--extension")
+        for node in ("acceptance", "code"):
+            self.assertNotIn(ext, runtime["nodes"][node]["harnessConfig"]["args"])
         # No .factory/ in this checkout: nothing repo-supplied is injected
         # and the evidence slot records the empty resolution.
         for n in ("worker", "acceptance", "code"):
