@@ -41,6 +41,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
@@ -154,10 +155,6 @@ def validate_input(data: Any) -> dict[str, Any]:
 
 # ------------------------------------------------------------ brief --------
 
-def _trunc(s: str, n: int) -> str:
-    return s if len(s) <= n else s[:n] + "…[truncated]"
-
-
 def render_brief(data: dict[str, Any]) -> str:
     """The task string the agent reads. Everything the turn knows, frozen:
     the issue, its body, the whole comment thread with the triggering batch
@@ -177,7 +174,10 @@ def render_brief(data: dict[str, Any]) -> str:
         "workspace. Read it to ground your judgment; never write to it.",
         "",
         f"--- Current issue body (verbatim, frozen at {frozen}) ---",
-        issue["body"].strip() or "(the issue body is empty)",
+        # Verbatim — no strip: the planning stage must reproduce the scoped
+        # part byte-for-byte, which is impossible if the bytes never reach
+        # the agent.
+        issue["body"] if issue["body"] else "(the issue body is empty)",
         "--- End issue body ---",
         "",
         f"--- Comment thread (oldest first, frozen at {frozen}) ---",
@@ -190,7 +190,9 @@ def render_brief(data: dict[str, Any]) -> str:
         mark = " · NEW" if c["id"] in new_ids else ""
         lines.append(
             f"### comment · @{c['author']} · {c['createdAt']} · id {c['id']}{mark}")
-        lines.append(_trunc(c["body"], 4000))
+        # The whole comment, untruncated: the cursor commits the batch as
+        # digested, so anything cut here would be silently lost feedback.
+        lines.append(c["body"])
         lines.append("")
     lines += [
         "--- End comment thread ---",
@@ -356,9 +358,11 @@ def refresh_planning_checkout(repo: str, notes: list[str]) -> Path:
         if p.returncode != 0:
             fail(f"planning fetch failed: {p.stdout.strip()[:300]}")
     # Default branch: the remote's HEAD, re-asserted every turn — the remote
-    # can rename its default and the checkout must follow.
-    p = _run(["git", "-C", str(planning), "remote", "set-head", "origin", "--auto"],
-             merged=True)
+    # can rename its default and the checkout must follow. This probe contacts
+    # the remote, so it needs the same inline credentials as clone/fetch — on
+    # an App-mode worker there are no ambient ones.
+    p = _run(["git", "-C", str(planning), *_git_cred_args(),
+              "remote", "set-head", "origin", "--auto"], merged=True)
     if p.returncode != 0:
         fail(f"planning default-branch probe failed: {p.stdout.strip()[:200]}")
     p = _run(["git", "-C", str(planning), "rev-parse", "--verify", "origin/HEAD"],
@@ -389,6 +393,14 @@ def cmd_turn(args: list[str]) -> int:
     turn = TURNS_ROOT / key
     notes: list[str] = []
 
+    if (turn / "input.json").exists():
+        # The key-for-input rule outranks the redrive fast path: compare the
+        # freeze BEFORE anything else, so a reused key with different input
+        # fails loudly even when a receipt already exists.
+        prior = (turn / "input.json").read_text()
+        if prior != raw and prior.strip():
+            fail(f"turn dir {turn} already holds a DIFFERENT freeze — "
+                 "a submission key must never be reused across inputs")
     existing = _json_file(turn / "receipt.json")
     if isinstance(existing, dict) and existing.get("submissionKey") == key:
         # Redrive after a lost ssh ack: the freeze is byte-identical by
@@ -400,16 +412,14 @@ def cmd_turn(args: list[str]) -> int:
                "runId": existing.get("runId"), "redriven": True}
         print(json.dumps(out))
         return 0
-    if (turn / "input.json").exists():
-        prior = (turn / "input.json").read_text()
-        if prior != raw and prior.strip():
-            fail(f"turn dir {turn} already holds a DIFFERENT freeze — "
-                 "a submission key must never be reused across inputs")
     turn.mkdir(parents=True, exist_ok=True)
-    (turn / "input.json").write_text(raw)
+    # Atomic write: a kill mid-write must never leave a truncated freeze the
+    # byte-identical redrive then mismatches against, wedging the turn.
+    tmp_in = turn / "input.json.tmp"
+    tmp_in.write_text(raw)
+    os.replace(tmp_in, turn / "input.json")
 
     repo = _repo_slug(data["issue"]["url"])
-    planning = refresh_planning_checkout(repo, notes)
 
     # Graph input: the structured freeze rendered into the agent's brief.
     task = render_brief(data)
@@ -446,7 +456,7 @@ def cmd_turn(args: list[str]) -> int:
         "submissionKey": key, "stage": stage,
         "issue": {"number": data["issue"]["number"], "url": data["issue"]["url"],
                   "title": data["issue"]["title"]},
-        "repository": repo, "planningCheckout": str(planning),
+        "repository": repo, "planningCheckout": str(WORK_ROOT / "_planning"),
         "createdAt": utcnow(),
         "runtime": {"provider": provider, "model": model, "effort": effort},
     })
@@ -456,6 +466,10 @@ def cmd_turn(args: list[str]) -> int:
     lock_acquire(LOCKS_DIR / "submit", verb="turn", pid=os.getpid(),
                  wait=120, out=_FAIL_OUT, label="turn", target=key)
     try:
+        # The planning checkout is machine-shared mutable state exactly like
+        # the connection config: an orphaned concurrent verb must never
+        # reset the tree out from under this submission's workspace copy.
+        planning = refresh_planning_checkout(repo, notes)
         notes.append(sync_lane_connection(provider))
 
         zs_args = [
@@ -577,7 +591,10 @@ def cmd_observe(args: list[str]) -> int:
     run_id = receipt.get("runId") or ""
     base.update({"submissionKey": key, "stage": receipt.get("stage"),
                  "note": receipt.get("note") or ""})
-    if state in ("submitting", "validated") and not run_id:
+    if state in ("submitting", "validated", "prepared") and not run_id:
+        # 'prepared' is replayable too: the argv0 froze before the receipt
+        # initialized, so the frozen submission always exists — and the
+        # executor dedups by key even if the original verb is still alive.
         run_id = _observe_replay(turn, receipt, uncertainty)
         receipt = _json_file(turn / "receipt.json") or receipt
         state = receipt.get("state")
@@ -585,6 +602,7 @@ def cmd_observe(args: list[str]) -> int:
         # pre-submit truth: 'submitting' still awaiting a bind, or a
         # replay-exhausted validation-level failure.
         phase = {"submitting": "submitting", "validated": "submitting",
+                 "prepared": "submitting",
                  "failed": "failed"}.get(state, state or "unknown")
         print(json.dumps({**base, "phase": phase, "runId": None,
                           "output": None, "terminal": None,
@@ -640,18 +658,48 @@ def cmd_stop(args: list[str]) -> int:
     if not isinstance(receipt, dict):
         fail(f"turn-stop: {turn} is not a turn directory")
     run_id = receipt.get("runId") or ""
+    state = receipt.get("state")
+    uncertainty: list[dict[str, str]] = []
+    if not run_id and state in ("submitting", "validated", "prepared"):
+        # 'No run id yet' is not 'nothing admitted': the original submission
+        # may have landed while its ack was lost. Reconcile by key first —
+        # the replay binds the truth (the executor dedups), at the price of
+        # at most a few seconds of compute when admission genuinely never
+        # happened: the replayed submission is then stopped immediately
+        # below. Closing the receipt blind would abandon a possible live
+        # run behind the coordinator's back.
+        run_id = _observe_replay(turn, receipt, uncertainty)
+        receipt = _json_file(turn / "receipt.json") or receipt
+        state = receipt.get("state")
     if not run_id:
-        # Nothing admitted — force the receipt closed so nothing binds later
-        # behind the coordinator's back. A replay after this is harmless:
-        # the coordinator already abandoned the turn and never observes it.
+        # Confirmed pre-admission (or replay-exhausted): force the receipt
+        # closed so nothing binds later behind the coordinator's back.
         receipt_state(turn, "failed", "stopped before a run id bound")
         print(json.dumps({"contract": TURN_CONTRACT, "stopped": False,
-                          "note": "no run id bound; receipt closed"}))
+                          "confirmed": True,
+                          "note": "no run id bound; receipt closed",
+                          "uncertainty": uncertainty}))
         return 0
+    # Already terminal? force-stop is then a harmless no-op — issuing it
+    # unconditionally keeps the verb simple and idempotent for the
+    # coordinator's reissuing retirement loop.
     p = _run(["zeroshot", "force-stop", run_id], merged=True)
     note = p.stdout.strip()[:200]
-    print(json.dumps({"contract": TURN_CONTRACT, "stopped": p.returncode == 0,
-                      "runId": run_id, "note": note}))
+    # force-stop is asynchronous: confirm with a bounded poll so callers
+    # learn the difference between 'stop requested' and 'stop confirmed'.
+    confirmed = False
+    tries = int(os.environ.get("FACTORY_TURN_STOP_TRIES", "4"))
+    nap = float(os.environ.get("FACTORY_TURN_STOP_SECONDS", "3"))
+    for _ in range(tries):
+        st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
+        if st is not None and run_terminal(st):
+            confirmed = True
+            break
+        time.sleep(nap)
+    out = {"contract": TURN_CONTRACT, "stopped": p.returncode == 0,
+           "runId": run_id, "confirmed": confirmed, "note": note,
+           "uncertainty": uncertainty}
+    print(json.dumps(out))
     return 0 if p.returncode == 0 else 1
 
 

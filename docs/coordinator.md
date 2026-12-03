@@ -229,8 +229,9 @@ label evaluates its stage:
 - `factory:ready` — the implementation path below. A row still in a
   planning stage *advances*: the same row transitions to `queued` (the
   empty-body and blocked-by gates apply exactly as for first sightings),
-  an in-flight turn finishes and applies or is dropped with its stage,
-  and the implementation ladder runs untouched.
+  an in-flight turn retires conclusively (see **Retirement** below — the
+  implementation claims only once the turn is confirmed terminal), and
+  the implementation ladder runs untouched.
 
 **Label path** — apply `factory:ready` to an open issue in the
 allowlisted repo. The poller (every `POLL_SECONDS`) claims it:
@@ -341,12 +342,33 @@ turns on the worker, one per feedback batch, driven entirely by labels and
 comments. A turn is a custom single-node zeroshot graph
 (`runtime/factory-turn.graph.json` + the stage skill) whose agent reads the
 frozen issue body, the frozen comment thread and a read-only copy of the
-repository, and returns a typed `{body, comment}` output. The run
-environment carries **no GitHub credentials of any kind** and the agent
-never writes anywhere: application is control-side only, so a hallucinating
-turn can at worst propose.
+repository, and returns a typed `{body, comment}` output.
 
-**Triggers.** Entering a stage dispatches a first turn immediately.
+**Read-only is enforced, not instructed.** The runtime restricts pi to
+`--tools read,grep,find,ls` — bash, edit and write are never even declared
+to the model — and loads `resources/extensions/turn-guard.ts`, which
+independently blocks any write-capable tool call and confines every
+read-family path to the workspace copy (realpath-checked, symlink escapes
+included), so worker credential files stay unreachable even though pi's
+read tool itself is not path-confined. The workspace copy carries no
+`.git` credentials (the checkout sync uses inline credential config only),
+the submission environment strips every GitHub authority variable, and
+application is control-side only — a hallucinating or injected turn can at
+worst propose. The residual channel is the agent's own typed output: it is
+the designed egress, reviewed by the person on the issue — there is nothing
+sensitive within read reach to leak through it. (Verified live against pi:
+write tools blocked with and without the `--tools` selection, workspace-
+external reads blocked, in-workspace reads working. Zeroshot injects its
+typed-output tool at session level, which the CLI tool selection does not
+filter — the typed contract is unaffected.)
+
+**Triggers.** Entering a stage dispatches its first turn immediately —
+tracked per stage (`turn_stages_done` on the row), because the comment
+cursor is shared across stages: a row re-labeled from scoping to planning
+owes planning its initial turn even though scoping already committed the
+cursor. Re-entering a stage the row already completed does not re-fire —
+nothing new exists to digest; any fresh authorized comment still triggers.
+
 Afterwards exactly one thing dispatches a turn: a NEW comment from an
 authorized human author (`OWNER`/`MEMBER`/`COLLABORATOR`, never a bot) —
 the agent's own replies and drive-by comments never do. One turn is in
@@ -370,15 +392,42 @@ reconciled by replay (the executor dedups by submission key), a lost
 dispatch redriven control-side with the byte-identical stored freeze.
 
 **Application.** When the turn ends terminal-success with a usable typed
-output, the coordinator — never the agent — applies it: a non-empty `body`
-PATCHes the issue body, a non-empty `comment` posts as its own new issue
-comment through the durable outbox (kind `turn`, deduped by turn key — each
-is a distinct conversation entry and never collapses into the status
-comment). Empty fields are no-ops, and both empty is a valid quiet turn.
-Only then does the durable cursor commit: the batch is digested exactly
-once. Re-application after a crash is idempotent — the PATCH repeats
-byte-identical content and the outbox dedups — so application is not
-atomic but converges; redundant revisions are the accepted minor cost.
+output, the coordinator — never the agent — applies it. Validation answers
+for the turn's *frozen* stage, not the row's current one (a label swap
+mid-turn must not impose the new stage's contract on the old stage's
+output). A planning-stage body revision is enforced append-only: the
+frozen scoped bytes byte-for-byte, then whitespace, then the
+`## Implementation plan` section — anything else is rejected before any
+side effect and counted a turn failure, because silently rewriting the
+reviewed scope is data loss. A non-empty `body` then PATCHes the issue
+body **verbatim** (byte-preservation is the point of the prefix contract);
+a non-empty `comment` posts as its own new issue comment through the
+durable outbox (kind `turn`, deduped by turn key — each is a distinct
+conversation entry and never collapses into the status comment). Empty
+fields are no-ops, and both empty is a valid quiet turn. Only then does
+the durable cursor commit: the batch is digested exactly once.
+
+Turn comments carry a hidden deterministic marker
+(`<!-- factory-turn:<key> -->`). The POST and the local `posted_at` commit
+are separate effects, so before posting, the flush reconciles the remote
+thread for the marker: finding it proves the comment already landed (a
+crash or lost response mid-commit) and suppresses the duplicate — the
+local dedup alone cannot see remote effects. Application is still not
+atomic, but every step converges without duplicating visible output.
+
+**Retirement.** Parking, cancellation, promotion and the deadline all end
+a turn the same way — conclusively. `turn_stopping` marks the row durably,
+the worker verb first reconciles uncertain submissions by key (an unbound
+run id is not proof nothing admitted) and force-stops whatever exists, and
+the observe loop re-confirms every pass: only a terminal/failed/absent
+verdict releases the submission key, the freeze and — with them — the
+worker slot. Output finishing mid-retirement is dropped by design (the row
+already moved on; the uncommitted cursor means nothing is lost). Failure
+strikes never land on retiring turns, so a dying planning turn cannot
+drag an implementation row into `needs-decision`. A resuming stage or a
+promoted implementation waits out the confirmation rather than overlapping
+the abandoned run — `claim_queued` skips rows still holding a turn key, and
+the key counts against `MAX_RUNNING` on every row, including its own.
 
 **Failures.** A crashed/failed/stopped turn, a terminal success without
 usable output, an over-deadline turn, and a dispatch refusal each count one

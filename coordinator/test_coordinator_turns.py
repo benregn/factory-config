@@ -59,13 +59,24 @@ class TurnIntakeTest(CoordinatorHarness):
         self.clear_issue_lists()
         self.set_issue_view(7, labels=[], state="OPEN")
         self.coord.poll_intake(force=True)
-        # Parking stops the in-flight turn: parked means no compute.
+        # Parking retires the in-flight turn: the stop is issued at once,
+        # but the key (and worker slot) release only when the run is
+        # confirmed terminal — 'stop requested' is not 'stopped'.
         self.assertTrue(self.ssh_calls("turn-stop"))
+        row = self.coord.db.conn.execute(
+            "SELECT id FROM jobs WHERE issue_number = 7").fetchone()
+        job = self.coord.db.get(row["id"])
+        self.assertIsNotNone(job.turn_key)
+        self.assertEqual(job.turn_stopping, 1)
+        # The fake controller reports the stop landed: the next pass confirms
+        # terminal and releases the bookkeeping. Retirement observing is the
+        # exact opposite of abandonment — it is how the slot frees honestly.
         self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertIsNone(job.turn_key)
+        self.assertEqual(job.turn_stopping, 0)
         self.force_tick()
         self.assertEqual(self.turn_dispatch_count(), 1)
-        # And nothing observes the abandoned turn either.
-        self.assertFalse(self.ssh_calls("turn-observe"))
 
     def test_relabeling_resumes_the_same_row(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
@@ -96,8 +107,14 @@ class TurnIntakeTest(CoordinatorHarness):
         self.coord.poll_intake(force=True)
         job = self.coord.db.get(job.id)
         self.assertEqual(job.state, State.CANCELLED)
-        self.assertIsNone(job.turn_key)
         self.assertTrue(self.ssh_calls("turn-stop"))
+        # Cancelled is terminal for the job, but the turn's slot bookkeeping
+        # outlives the transition until the run is confirmed terminal.
+        self.assertIsNotNone(job.turn_key)
+        self.assertEqual(job.turn_stopping, 1)
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertIsNone(job.turn_key)
 
     def test_ambiguous_labels_park_without_comment_inside_window(self):
         both = ["factory:scope", "factory:ready"]
@@ -259,7 +276,9 @@ class TurnLifecycleTest(CoordinatorHarness):
         gh = self.gh_log.read_text()
         self.assertIn("PATCH", gh)
         self.assertIn('{"body": "revised body"}', gh)   # the stdin payload log
-        self.assertIn('{"body": "a question"}', gh)
+        # The hidden deterministic turn-key marker rides along — the flush
+        # loop's remote-reconciliation anchor against double-posting.
+        self.assertIn('{"body": "<!-- factory-turn:o-r-issue-7-a1-t1 -->\\na question"}', gh)
 
     def test_turn_comment_posts_as_new_comment_not_status(self):
         job = self._scoping_job()
@@ -267,7 +286,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.force_tick()
         row = self.coord.db.conn.execute(
             "SELECT kind, turn_key, posted_at FROM outbox"
-            " WHERE comment_body = 'turn comment one'").fetchone()
+            " WHERE comment_body LIKE '%turn comment one'").fetchone()
         self.assertEqual(row["kind"], "turn")
         self.assertTrue(row["turn_key"].endswith("-t1"))
         self.assertIsNotNone(row["posted_at"])
@@ -567,31 +586,47 @@ class TurnEdgeTest(CoordinatorHarness):
         self.coord.poll_intake(force=True)
         self.assertEqual(self.coord.db.get(job.id).state, State.SCOPING)
 
-    def test_in_flight_turn_survives_promotion_and_applies(self):
-        # The person swaps scope for ready while a turn is in flight: the
-        # row enters the implementation pipeline AND the turn still
-        # completes — its output applies.
+    def test_promotion_retires_the_turn_before_implementation(self):
+        # The person swaps scope for ready while a turn is in flight. The
+        # turn retires conclusively: its output must never apply (it would
+        # rewrite the body the implementation already froze), its failure
+        # must never strike the implementation row, and the implementation
+        # must not claim while the dying turn still owns its worker slot.
         job = self._scoping_job()
         self.assertIsNotNone(job.turn_key)
         self.clear_issue_lists()
         self.set_issue_list([self.issue(7, labels=["factory:ready"])], label="ready")
+        # The critical race: the stop is accepted but never takes effect
+        # (ZS_STOP_LANDS=0), and the turn finishes WITH valid output while
+        # the retirement is still waiting. The output must be dropped BY
+        # DESIGN: nothing PATCHes, nothing posts, the cursor stays
+        # uncommitted.
+        os.environ["ZS_STOP_LANDS"] = "0"
         self.coord.poll_intake(force=True)
         job = self.coord.db.get(job.id)
-        self.assertIn(job.state, (State.QUEUED, State.CLAIMED, State.PREPARING,
-                                  State.RUNNING))
-        key = job.turn_key
-        self.assertIsNotNone(key)
-        # The turn finishes: observe still processes it despite the row no
-        # longer being in a planning stage.
+        self.assertEqual(job.state, State.QUEUED)
+        self.assertIsNotNone(job.turn_key)
+        self.assertEqual(job.turn_stopping, 1)
+        self.assertTrue(self.ssh_calls("turn-stop"))
         self.turn_terminal(job, 1, body="final scoped body",
                            comment="last question answered")
         self.force_tick()
         job = self.coord.db.get(job.id)
-        self.assertIsNone(job.turn_key)
-        self.assertIsNotNone(job.plan_cursor)
         gh = self.gh_log.read_text()
-        self.assertIn('{"body": "final scoped body"}', gh)
-        # No new turn dispatches — the row is in implementation now.
+        self.assertNotIn('{"body": "final scoped body"}', gh)
+        self.assertIsNone(job.plan_cursor)
+        self.assertEqual(job.turn_failures, 0)
+        # The terminal confirmation still releases the key and the slot.
+        self.assertIsNone(job.turn_key)
+        os.environ["ZS_STOP_LANDS"] = "1"
+        # Implementation proceeds once the slot is honestly free.
+        for _ in range(3):
+            self.force_tick()
+            if self.coord.db.get(job.id).state in (
+                    State.CLAIMED, State.PREPARING, State.RUNNING):
+                break
+        self.assertIn(self.coord.db.get(job.id).state,
+                      (State.CLAIMED, State.PREPARING, State.RUNNING))
         self.assertEqual(self.turn_dispatch_count(), 1)
 
     def test_non_stage_labels_never_create_ambiguity(self):
@@ -655,6 +690,278 @@ class TurnEdgeTest(CoordinatorHarness):
             (self.remote / "turn-stdin.1").read_text())
         self.assertEqual(frozen["stage"], "planning")
         self.assertTrue(frozen["firstTurn"])
+
+
+
+class TurnReviewFixesTest(CoordinatorHarness):
+    """The cycle-1 review's regression tests: each pins one finding's fixed
+    behavior so the failure boundary cannot silently reopen."""
+
+
+    def remote_turn_by_index(self, n: int) -> Path:
+        """The nth turn dir on the fake worker — tests that never held the
+        job row (list-driven intake) locate the freeze by dispatch order."""
+        turns = self.remote / "home/.local/state/factory/turns"
+        return sorted(turns.iterdir())[n - 1]
+
+    def _scoping_job(self, number=7):
+        self.set_issue_list([self.issue(number, labels=["factory:scope"])],
+                            label="scope")
+        self.force_tick()
+        row = self.coord.db.conn.execute(
+            "SELECT id FROM jobs WHERE issue_number = ?", (number,)).fetchone()
+        return self.coord.db.get(row["id"])
+
+    # -- finding 8: while a retirement is unconfirmed the slot stays owned —
+    # a resuming stage waits rather than overlapping the abandoned run.
+    def test_new_turn_waits_for_unconfirmed_retirement(self):
+        job = self._scoping_job()
+        self.assertEqual(self.turn_dispatch_count(), 1)
+        # Park with a stop that never takes effect, and a turn that never
+        # finishes: the retirement can neither confirm nor release.
+        os.environ["ZS_STOP_LANDS"] = "0"
+        self.clear_issue_lists()
+        self.set_issue_view(7, labels=[], state="OPEN")
+        self.coord.poll_intake(force=True)
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.turn_stopping, 1)
+        # The label returns — the person wants the stage back NOW. The row
+        # resumes, but no new turn may dispatch over the unconfirmed one.
+        self.clear_issue_lists()
+        self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
+        self.coord.poll_intake(force=True)
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.state, State.SCOPING)
+        self.force_tick()
+        self.force_tick()
+        self.assertEqual(self.turn_dispatch_count(), 1)   # still no overlap
+        job = self.coord.db.get(job.id)
+        self.assertIsNotNone(job.turn_key)
+        # The abandoned run finally reports terminal: the slot frees and the
+        # waiting stage dispatches its continuation turn.
+        self.turn_terminal(job, 1, status="failed")
+        os.environ["ZS_STOP_LANDS"] = "1"
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertIsNone(job.turn_key)        # retirement confirmed
+        self.force_tick()
+        self.assertEqual(self.turn_dispatch_count(), 2)   # now it may run
+
+    # -- finding 2: entering a stage dispatches its first turn even when the
+    # shared cursor is already committed by an earlier stage.
+    def test_stage_swap_dispatches_planning_first_turn(self):
+        job = self._scoping_job()
+        self.turn_terminal(job, 1, body="", comment="scoping looks settled")
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertIsNotNone(job.plan_cursor)   # scoping committed the cursor
+        self.assertEqual(job.turn_stages_done, "scoping")
+        # The swap arrives with NO new comments at all — before the fix the
+        # shared cursor meant planning never engaged.
+        self.clear_issue_lists()
+        self.set_issue_list([self.issue(7, labels=["factory:plan"])], label="plan")
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.state, State.PLANNING)
+        self.assertIsNotNone(job.turn_key)
+        self.assertEqual(self.turn_dispatch_count(), 2)
+        frozen = json.loads((self.remote / "turn-stdin.2").read_text())
+        self.assertEqual(frozen["stage"], "planning")
+        self.assertTrue(frozen["firstTurn"])
+
+    def test_old_stage_turn_applies_with_its_own_contract_after_swap(self):
+        # Swap mid-turn: the in-flight SCOPING turn completes after the row
+        # is already planning. Its output applies under the scoping contract
+        # (no planning prefix enforcement — the frozen stage decides), and
+        # planning's own first turn still follows.
+        job = self._scoping_job()
+        self.clear_issue_lists()
+        self.set_issue_list([self.issue(7, labels=["factory:plan"])], label="plan")
+        self.coord.poll_intake(force=True)
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.state, State.PLANNING)
+        self.assertIsNotNone(job.turn_key)   # the scoping turn still in flight
+        # A scoping output that does NOT preserve the frozen body as a
+        # prefix — legitimate in scoping, fatal in planning.
+        self.turn_terminal(job, 1, body="completely rewritten scope",
+                           comment="scoped")
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        gh = self.gh_log.read_text()
+        self.assertIn('{"body": "completely rewritten scope"}', gh)
+        self.assertEqual(job.turn_failures, 0)
+        # And planning's first turn dispatches once the slot frees.
+        self.force_tick()
+        self.assertEqual(self.turn_dispatch_count(), 2)
+
+    # -- finding 4: a remote copy carrying the turn's marker suppresses the
+    # repost and reconciles the row.
+    def test_turn_comment_reconciles_against_remote_marker(self):
+        job = self._scoping_job()
+        self.turn_terminal(job, 1, body="", comment="the answer")
+        self.force_tick()
+        rows = self.coord.db.conn.execute(
+            "SELECT id, turn_key FROM outbox WHERE kind='turn'").fetchall()
+        self.assertEqual(len(rows), 1)
+        # The crash window: the POST landed remotely but the local commit
+        # never happened. Simulate by unmarking the row while the thread
+        # carries the marker-bearing comment.
+        self.coord.db.conn.execute(
+            "UPDATE outbox SET posted_at = NULL WHERE id = ?", (rows[0]["id"],))
+        self.coord.db.conn.commit()
+        marker = f"<!-- factory-turn:{rows[0]['turn_key']} -->"
+        self.set_issue_comments(7, [self.ic(150, body=f"{marker}\nthe answer",
+                                            login="factory-bot", bot=True)])
+        posts_before = len([l for l in self.gh_log.read_text().splitlines()
+                            if "POST" in l and "comments" in l])
+        self.coord.flush_outbox()
+        posts_after = len([l for l in self.gh_log.read_text().splitlines()
+                           if "POST" in l and "comments" in l])
+        self.assertEqual(posts_before, posts_after)   # no repost
+        row = self.coord.db.conn.execute(
+            "SELECT posted_at FROM outbox WHERE id = ?", (rows[0]["id"],)).fetchone()
+        self.assertIsNotNone(row["posted_at"])        # reconciled instead
+
+    # -- finding 5: a failed turn post must not be discarded by a successful
+    # status flush for the same job.
+    def test_status_flush_never_discards_failed_turn_comment(self):
+        job = self._scoping_job()
+        self.turn_terminal(job, 1, body="", comment="must not be lost")
+        # One tick now observes the terminal output (queueing the turn
+        # comment) and then flushes: the turn comment's POST fails while the
+        # job's pending status comment posts fine — the exact interleaving
+        # that used to discard the turn row.
+        os.environ["STUB_FAIL"] = "turn-post"
+        self.coord.queue_comment(job.id, "factory: a status line")
+        self.force_tick()
+        os.environ["STUB_FAIL"] = ""
+        row = self.coord.db.conn.execute(
+            "SELECT posted_at, attempts FROM outbox WHERE kind='turn'").fetchone()
+        self.assertIsNotNone(row)   # sanity: the turn row exists
+        self.assertIsNone(row["posted_at"])   # still pending — NOT discarded
+        self.assertGreaterEqual(row["attempts"], 1)
+        status_rows = self.coord.db.conn.execute(
+            "SELECT posted_at FROM outbox WHERE kind='status'"
+            " AND comment_body LIKE '%a status line%'").fetchall()
+        self.assertTrue(all(r["posted_at"] for r in status_rows))
+        # And once the failure clears the turn comment genuinely posts.
+        self.coord.flush_outbox()
+        row = self.coord.db.conn.execute(
+            "SELECT posted_at FROM outbox WHERE kind='turn'").fetchone()
+        self.assertIsNotNone(row["posted_at"])
+
+    # -- finding 6: a nonzero dispatch whose receipt shows a live submission
+    # attempt is not a refusal — no strike, the pending record survives.
+    def test_uncertain_dispatch_is_not_a_strike(self):
+        os.environ["ZS_RUN_MODE"] = "conflict"   # submit errors post-receipt
+        self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
+        self.force_tick()
+        row = self.coord.db.conn.execute(
+            "SELECT * FROM jobs WHERE issue_number = 7").fetchone()
+        self.assertEqual(row["turn_failures"], 0)      # no strike landed
+        self.assertIsNotNone(row["turn_key"])          # still pending
+        os.environ["ZS_RUN_MODE"] = ""
+
+    # -- finding 7: a crash after receipt init (state 'prepared') replays the
+    # frozen submission on observe instead of deferring forever.
+    def test_prepared_receipt_replays_on_observe(self):
+        job = self._scoping_job()
+        turn = self.remote_turn(job, 1)
+        receipt = json.loads((turn / "receipt.json").read_text())
+        receipt["state"] = "prepared"
+        receipt.pop("runId", None)
+        (turn / "receipt.json").write_text(json.dumps(receipt))
+        self.force_tick()
+        receipt2 = json.loads((turn / "receipt.json").read_text())
+        self.assertTrue(receipt2.get("runId"),
+                        f"prepared receipt never replayed: {receipt2}")
+
+    # -- finding 9: planning output must carry the frozen scoped body as a
+    # byte-for-byte prefix.
+    def _planning_job_with_body(self, body: str):
+        self.set_issue_view(7, body=body, labels=["factory:plan"])
+        self.set_issue_list([self.issue(7, body=body, labels=["factory:plan"])],
+                            label="plan")
+        self.force_tick()
+        row = self.coord.db.conn.execute(
+            "SELECT id FROM jobs WHERE issue_number = 7").fetchone()
+        job = self.coord.db.get(row["id"])
+        self.assertIsNotNone(job.turn_key)
+        return job
+
+    def test_planning_append_only_output_applies(self):
+        self._planning_job_with_body("the agreed scope")
+        job = self.coord.db.get(self.coord.db.conn.execute(
+            "SELECT id FROM jobs WHERE issue_number = 7").fetchone()["id"])
+        self.turn_terminal(
+            job, 1, body="the agreed scope\n\n## Implementation plan\n1. step",
+            comment="planned")
+        self.force_tick()
+        gh = self.gh_log.read_text()
+        self.assertIn("PATCH", gh)
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.turn_failures, 0)
+
+    def test_planning_altered_prefix_is_rejected_and_strikes(self):
+        self._planning_job_with_body("the agreed scope")
+        job = self.coord.db.get(self.coord.db.conn.execute(
+            "SELECT id FROM jobs WHERE issue_number = 7").fetchone()["id"])
+        self.turn_terminal(
+            job, 1, body="the agreed scope, gently improved\n\n## Implementation plan",
+            comment="planned")
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.turn_failures, 1)   # counted as a failed turn
+        gh = self.gh_log.read_text()
+        self.assertNotIn('"body": "the agreed scope, gently improved', gh)
+
+    def test_leading_whitespace_scoped_body_survives(self):
+        # The reviewer's exact byte-loss case: a scoped body starting with
+        # whitespace must round-trip through freeze, brief and application.
+        self._planning_job_with_body("\n\n  indented scope")
+        frozen = json.loads((self.remote / "turn-stdin.1").read_text())
+        self.assertEqual(frozen["issue"]["body"], "\n\n  indented scope")
+        job = self.coord.db.get(self.coord.db.conn.execute(
+            "SELECT id FROM jobs WHERE issue_number = 7").fetchone()["id"])
+        self.turn_terminal(
+            job, 1, body="\n\n  indented scope\n\n## Implementation plan\n1. x",
+            comment="ok")
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertEqual(job.turn_failures, 0)
+        self.assertIn("indented scope", self.gh_log.read_text())
+
+    # -- finding 10: the default-branch probe carries the same inline
+    # credentials as clone/fetch.
+    def test_set_head_probe_carries_credentials(self):
+        self._scoping_job()
+        log = (self.remote / "git.log").read_text()
+        set_head = [l for l in log.splitlines() if "set-head" in l]
+        self.assertTrue(set_head, "no set-head probe ran")
+        for line in set_head:
+            self.assertIn("credential", line)
+
+    # -- finding 11: long comments reach the agent untruncated.
+    def test_long_comment_reaches_the_brief_untruncated(self):
+        big = "decision-context-" + "x" * 5000 + "-end"
+        self.set_issue_comments(7, [self.ic(101, body=big)])
+        self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
+        self.force_tick()
+        gi = json.loads(
+            (self.remote_turn_by_index(1) / "graph-input.json").read_text())
+        self.assertIn(big, gi["task"])
+
+    # -- finding 1: the rendered runtime restricts the agent to read-only
+    # tools and loads the confining guard extension.
+    def test_runtime_restricts_tools_and_loads_guard(self):
+        job = self._scoping_job()
+        rt = json.loads(
+            (self.remote_turn(job, 1) / "runtime.json").read_text())
+        args = rt["nodes"]["turn"]["harnessConfig"]["args"]
+        self.assertIn("--tools", args)
+        self.assertIn("read,grep,find,ls", args)
+        self.assertNotIn("bash", " ".join(args).split("--tools")[-1])
+        self.assertTrue(any("turn-guard.ts" in a for a in args))
 
 
 if __name__ == "__main__":

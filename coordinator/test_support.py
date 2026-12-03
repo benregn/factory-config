@@ -165,6 +165,8 @@ EOF
       FACTORY_WORK_ROOT="$R/home/factory-work" \
       FACTORY_HOME="@FACTORY_HOME@" \
       FACTORY_REPLAY_BUDGET=3 \
+      FACTORY_TURN_STOP_TRIES=2 FACTORY_TURN_STOP_SECONDS=0.01 \
+      ZS_RUN_MODE="${ZS_RUN_MODE:-}" \
       ZS_DB="$R/zsdb" ZS_STATUS="$zs_st" ZS_STATUS_FILE="$zs_file" \
       ZS_STOP_LANDS="${ZS_STOP_LANDS:-1}" \
       STUB_FAIL="${STUB_FAIL:-}" \
@@ -218,7 +220,16 @@ echo "GH: $*" >> "$GH_LOG"
 case " $* " in
   *" --input - "*)
     payload="$(cat)"
-    echo "GH-STDIN: $payload" >> "$GH_LOG" ;;
+    echo "GH-STDIN: $payload" >> "$GH_LOG"
+    # Turn comments post via --input - to the comments endpoint; status
+    # comments via -f body=, and body revisions PATCH the issue itself.
+    # The turn-post failure mode hits ONLY the conversation entries.
+    case " ${STUB_FAIL:-} " in
+      *" turn-post "*)
+        case " $* " in
+          *comments*--input*) echo "turn post boom" >&2; exit 1 ;;
+        esac ;;
+    esac ;;
 esac
 case " ${STUB_FAIL:-} " in
   *" issue-list "*) echo "list boom" >&2; exit 1 ;;

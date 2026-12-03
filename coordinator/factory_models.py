@@ -103,6 +103,9 @@ class Job:
     stage_conflict: str | None = None     # JSON sorted ambiguous label set
     stage_conflict_at: str | None = None  # first sighting of that set
     stage_conflict_posted: int = 0        # the one conflict comment went out
+    turn_stages_done: str = ""            # csv stages whose first turn committed
+    turn_stopping: int = 0                # turn retiring; key clears only when
+                                          # the run is confirmed terminal
     created_at: str = ""
     updated_at: str = ""
 
@@ -135,5 +138,7 @@ class Job:
             stage_conflict=r["stage_conflict"],
             stage_conflict_at=r["stage_conflict_at"],
             stage_conflict_posted=r["stage_conflict_posted"] or 0,
+            turn_stages_done=r["turn_stages_done"] or "",
+            turn_stopping=r["turn_stopping"] or 0,
             created_at=r["created_at"], updated_at=r["updated_at"],
         )
