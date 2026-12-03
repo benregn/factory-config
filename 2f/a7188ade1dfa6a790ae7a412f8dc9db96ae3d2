@@ -1,0 +1,20 @@
+docs/agentsview-session-discovery.md
+  s_aa6e6087c21585::t_9d95feb771a26b 1-102,104-176
+  s_aa6e6087c21585::t_c674a33eb6de9d 103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2fa7188ade1dfa6a790ae7a412f8dc9db96ae3d2",
+  "prompts": {},
+  "sessions": {
+    "s_aa6e6087c21585": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "505a2d54-d3b0-4443-b710-e99c69d26911",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
