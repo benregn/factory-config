@@ -1,0 +1,81 @@
+coordinator/test_coordinator_turns.py
+  s_eb0f98453c5dd0::t_9ea2d6544b3325 62-64,66-73,75-77
+  s_eb0f98453c5dd0::t_b330b64b39a28f 279-281,289
+  s_eb0f98453c5dd0::t_b2da3e2705c0b6 589-594,599-604,607-610,616-618,622-629
+  s_eb0f98453c5dd0::t_27110d8894a964 111-117
+  s_eb0f98453c5dd0::t_a0e3fb9466ca3f 619-621
+  s_eb0f98453c5dd0::t_d2314b7faa6738 695-966
+libexec/factory_turn.py
+  s_eb0f98453c5dd0::t_1747f1cc8c8c45 594-597,605
+  s_eb0f98453c5dd0::t_cbd79428c81e35 177-180,193-195
+  s_eb0f98453c5dd0::t_4303c2d7a9b13d 361-365
+  s_eb0f98453c5dd0::t_63214a91a6ef92 396-403
+  s_eb0f98453c5dd0::t_0e84fe500ab5f0 416-420
+  s_eb0f98453c5dd0::t_0325f073117711 459
+  s_eb0f98453c5dd0::t_a634ad0f181013 661-673,675-676,679-681,683-685,688-702
+  s_eb0f98453c5dd0::t_ad6082e4a973af 44,469-472
+coordinator/factory_models.py
+  s_eb0f98453c5dd0::t_c0b7b2ee70fa13 106-108,141-142
+bin/factory
+  s_eb0f98453c5dd0::t_8111bad072dcd2 381-382
+coordinator/factory_storage.py
+  s_eb0f98453c5dd0::t_ce9ec171e6191d 96-98
+resources/extensions/turn-guard.ts
+  s_eb0f98453c5dd0::t_6772081ff06e2f 1-70
+runtime/pi-turn.json.in
+  s_eb0f98453c5dd0::t_d4bad9f81840d1 16-17
+coordinator/test_support.py
+  s_eb0f98453c5dd0::t_11a1919e6b56e1 169,223,232
+  s_eb0f98453c5dd0::t_3f95a6245ec6a9 168
+  s_eb0f98453c5dd0::t_c55d437cc00043 224-226
+  s_eb0f98453c5dd0::t_a36606e0ee3f5d 227-231
+coordinator/coordinator.py
+  s_eb0f98453c5dd0::t_1ba4284887660d 734-743,795,816-819,821
+  s_eb0f98453c5dd0::t_d23e1e38dca8ad 834-840,850-878
+  s_eb0f98453c5dd0::t_9bd782203e6be6 1847-1849,1852-1853,1858-1859
+  s_eb0f98453c5dd0::t_d3927f03432c59 1131-1134,1140,1144
+  s_eb0f98453c5dd0::t_0cf5f002b388ff 1148-1152,1154,1169-1173
+  s_eb0f98453c5dd0::t_5be8e3baa39c60 378-382,385-386,388-389
+  s_eb0f98453c5dd0::t_322634533493c1 1794,1801-1815
+  s_eb0f98453c5dd0::t_13b50c301db26e 1049-1053,1073,1075,1097
+  s_eb0f98453c5dd0::t_e1f98eec23f247 907-909,911-912,991-992,996-999,1001-1002,1018,1021-1027,1035
+  s_eb0f98453c5dd0::t_2b72dbd12ee7a8 448-457
+  s_eb0f98453c5dd0::t_386b5478da0cdd 1056,1058-1068,1070-1071
+  s_eb0f98453c5dd0::t_4c4e4fb6dcbc90 311-314,316,318,540-545,547-548
+  s_eb0f98453c5dd0::t_a8adb91ce09a92 1177
+  s_eb0f98453c5dd0::t_bb662fa0aba95a 703-710
+  s_eb0f98453c5dd0::t_9f75ae2ba27a66 1863-1870
+  s_eb0f98453c5dd0::t_7697407ac8e6c4 939-954,959,963-989
+  s_eb0f98453c5dd0::t_85af7da952bf84 1041-1046,1055,1057,1069,1072,1088-1090,1094,1100-1110,1112,1120-1121,1123-1124,1126
+  s_eb0f98453c5dd0::t_54ec1452065eab 990
+  s_eb0f98453c5dd0::t_ef058c6ea42d7c 1111
+  s_eb0f98453c5dd0::t_591249173085dc 1113-1115,1117-1119
+  s_eb0f98453c5dd0::t_0d52d101fb9380 1122
+  s_eb0f98453c5dd0::t_e8daebd7220fd1 1125
+  s_eb0f98453c5dd0::t_1c8390463c82fe 1127
+  s_eb0f98453c5dd0::t_c6b6a1edc1a022 1871
+  s_eb0f98453c5dd0::t_f1e13d42a92a76 1116
+docs/coordinator.md
+  s_eb0f98453c5dd0::t_9004ba2ce89180 232-234
+  s_eb0f98453c5dd0::t_c8c73efb47b279 345-370,395-430
+coordinator/coordinator_test_support.py
+  s_eb0f98453c5dd0::t_7f34e0c62f521f 32-33
+resources/skills/factory-scoping/SKILL.md
+  s_eb0f98453c5dd0::t_1d340a0f8b227c 16,26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "77585a8e1c6ca25e4dedf15894c5d29002850a43",
+  "prompts": {},
+  "sessions": {
+    "s_eb0f98453c5dd0": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "15daa2fe-49d6-4690-ac4d-54b3756f3730",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
