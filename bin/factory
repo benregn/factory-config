@@ -378,7 +378,8 @@ doctor() {
     turn_rt="$FACTORY_HOME/runtime/pi-turn.json.in" turn_problems=0
   for f in "$turn_graph" "$turn_rt" \
     "$FACTORY_HOME/resources/skills/factory-scoping/SKILL.md" \
-    "$FACTORY_HOME/resources/skills/factory-planning/SKILL.md"; do
+    "$FACTORY_HOME/resources/skills/factory-planning/SKILL.md" \
+    "$FACTORY_HOME/resources/extensions/turn-guard.ts"; do
     if [ -f "$f" ]; then pass "resource $f"; else
       printf 'FAIL resource %s missing\n' "$f" >&2; problems=$((problems + 1))
       turn_problems=$((turn_problems + 1))

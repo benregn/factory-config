@@ -13,7 +13,7 @@ The task text freezes, in order: the issue number/title/url, the current issue b
 
 You own the issue body. Each turn you may rewrite it **wholesale** into the repository's issue conventions:
 
-- **What to build** — the concrete change, in terms a implementer can execute.
+- **What to build** — the concrete change, in terms an implementer can execute.
 - **Why** — the reason it is worth building.
 - **Acceptance criteria** — observable outcomes that decide done-ness.
 
@@ -23,7 +23,7 @@ Fold the person's comment answers into the body as decisions, not as dialogue. K
 
 Your comment carries what the body cannot: a short summary of what changed in the body this turn (or why nothing changed), and the open questions you need the person to answer next. Ask few, sharp, answerable questions — the ones whose answers actually change scope. When the person's answer is already in the thread, use it instead of asking again.
 
-When you judge the scope settled — the what/why/acceptance are all concrete and consistent — say so in the comment, exactly in spirit like: "scoping looks settled — swap `factory:scope` for `factory:plan` when ready". That sentence is advisory text only; never claim you changed labels, and never ask the person to confirm in words what they signal with the label.
+When you judge the scope settled — the what/why/acceptance are all concrete and consistent — say so in the comment, in this spirit: "scoping looks settled — swap `factory:scope` for `factory:plan` when ready". That sentence is advisory text only; never claim you changed labels, and never ask the person to confirm in words what they signal with the label.
 
 ## When to do nothing
 

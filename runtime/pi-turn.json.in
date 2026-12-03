@@ -13,6 +13,8 @@
         "args": [
           "--no-skills",
           "--skill", "__FACTORY_HOME__/resources/skills/__TURN_SKILL__",
+          "--extension", "__FACTORY_HOME__/resources/extensions/turn-guard.ts",
+          "--tools", "read,grep,find,ls",
           "--no-mcp",
           "--no-approve",
           "--no-prompt-templates",

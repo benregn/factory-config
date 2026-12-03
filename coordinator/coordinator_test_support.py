@@ -29,7 +29,8 @@ class CoordinatorHarness(unittest.TestCase):
         self._env = {}
         for k in ("REMOTE_ROOT", "SSH_LOG", "GH_LOG", "GH_FIXTURES",
                   "MINT_LOG", "STUB_FAIL", "STUB_ZS_MAJOR", "ZS_STOP_LANDS",
-                  "GH_PR_STATE", "GH_PR_HEAD", "GIT_LOG", "ZS_STATUS"):
+                  "GH_PR_STATE", "GH_PR_HEAD", "GIT_LOG", "ZS_STATUS",
+                  "ZS_RUN_MODE"):
             self._env[k] = os.environ.get(k)
 
         self.tmp = tempfile.TemporaryDirectory()

@@ -93,7 +93,9 @@ class Database:
                          ("turn_dispatched_at", "TEXT"),
                          ("stage_conflict", "TEXT"),
                          ("stage_conflict_at", "TEXT"),
-                         ("stage_conflict_posted", "INTEGER NOT NULL DEFAULT 0")):
+                         ("stage_conflict_posted", "INTEGER NOT NULL DEFAULT 0"),
+                         ("turn_stages_done", "TEXT NOT NULL DEFAULT ''"),
+                         ("turn_stopping", "INTEGER NOT NULL DEFAULT 0")):
             cols = {r["name"] for r in
                     self.conn.execute("PRAGMA table_info(jobs)")}
             if col not in cols:

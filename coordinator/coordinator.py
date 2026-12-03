@@ -308,13 +308,14 @@ class Coordinator:
                 self.log(f"intake: #{job.issue_number} state probe inconclusive "
                          f"(state {state or 'missing'}) — deferring")
                 return None
-            # Issue closed — the job cancels. An in-flight turn is stopped:
-            # parked means no NEW compute, but a closed issue owns nothing.
+            # Issue closed — the job cancels. An in-flight turn retires:
+            # its bookkeeping stays on the cancelled row until the run is
+            # confirmed terminal, so a still-admitting submission can never
+            # finish behind the factory's back and leak its slot forever.
             if job.turn_key:
-                self._stop_turn(job)
+                self._retire_turn(job, "issue closed")
             self.db.transition(
-                job, State.CANCELLED, fail_reason="issue closed",
-                turn_key=None, turn_input=None, turn_pending_cursor=None)
+                job, State.CANCELLED, fail_reason="issue closed")
             self.log(f"intake: #{job.issue_number} closed — "
                      f"{job.state} job cancelled")
             return None
@@ -374,11 +375,18 @@ class Coordinator:
 
         if existing is not None and existing.state == State.NEEDS_DECISION:
             # One re-evaluation per content change, same discipline as the
-            # ready path: edit the issue and the stage resumes.
+            # ready path: edit the issue and the stage resumes. The edit IS
+            # the new input — reset the stage's first-turn marker and the
+            # failure budget with it, or the recovered row would sit idle
+            # waiting for comments nobody owes, one strike from the same
+            # hole the person just dug it out of.
             if digest == existing.content_digest:
                 return "tracked"
+            done = [s for s in (existing.turn_stages_done or "").split(",")
+                    if s and s != stage]
             self.db.transition(
-                existing, target, content_digest=digest, issue_url=iss["url"])
+                existing, target, content_digest=digest, issue_url=iss["url"],
+                turn_stages_done=",".join(done), turn_failures=0)
             self.queue_comment(
                 existing.id,
                 f"factory: {stage} — issue updated after needs-decision"
@@ -437,8 +445,16 @@ class Coordinator:
 
         if existing is not None and existing.state in PRE_IMPLEMENTATION:
             # Advancement — the person's hand moved the issue forward. The
-            # same row enters the implementation pipeline; any in-flight
-            # turn finishes and applies or is dropped with its stage.
+            # same row enters the implementation pipeline. An in-flight turn
+            # RETIRES here, conclusively: letting it finish would race the
+            # implementation freeze (the turn's later PATCH rewrites the
+            # body the run already froze), double-book the shared worker
+            # slot, and — worst — a late turn failure could strike the
+            # implementation row into needs-decision. The person promotes
+            # because the body already says what they need; nothing they
+            # reviewed is lost by dropping the unfinished turn's output.
+            if existing.turn_key:
+                self._retire_turn(existing, "advanced to implementation")
             if not body.strip():
                 self.db.transition(existing, State.NEEDS_DECISION,
                                    content_digest=digest)
@@ -521,15 +537,15 @@ class Coordinator:
         return "needs-decision"
 
     def _park_row(self, job: Job) -> None:
-        """Parked means no compute: an in-flight turn is stopped and the
-        pending record clears — without a failure strike, since parking is
-        the person's control, not the turn's fault. Comments that arrive
-        while parked digest on resume: the cursor never committed."""
+        """Parked means no compute: an in-flight turn retires — no failure
+        strike, since parking is the person's control, not the turn's fault.
+        The turn's bookkeeping stays until the run is confirmed terminal;
+        a resuming stage waits out the retirement rather than overlapping
+        the abandoned run. Comments that arrive while parked digest on
+        resume: the cursor never committed."""
         if job.turn_key:
-            self._stop_turn(job)
-        self.db.transition(job, State.PARKED,
-                           turn_key=None, turn_input=None,
-                           turn_pending_cursor=None)
+            self._retire_turn(job, "parked")
+        self.db.transition(job, State.PARKED)
 
     def _track_conflict(self, job: Job, sls: set[str]) -> None:
         """One conflict comment per distinct ambiguous label set, only after
@@ -684,6 +700,14 @@ class Coordinator:
                 and time.time() - ts < self.cfg.turn_hot_seconds)
 
     def _advance_turn_one(self, job: Job, fast: bool = False) -> None:
+        if job.turn_key and job.turn_stopping:
+            # A retiring turn belongs to no stage anymore — the row may be
+            # parked, queued or cancelled. Its key (and worker slot) clears
+            # only when the run is CONFIRMED terminal; until then no new turn
+            # dispatches on this row, so overlapping turns can never run.
+            if not fast:
+                self._observe_retirement(job)
+            return
         if job.turn_key and not fast:
             self._observe_turn(job)
             job = self.db.get(job.id)   # observe may have transitioned it
@@ -707,12 +731,16 @@ class Coordinator:
 
     def _turn_trigger(self, job: Job) -> str | None:
         """Why this row wants a turn now, or None. Entering a stage
-        dispatches a first turn immediately (nothing ever committed);
-        afterwards only NEW authorized comments trigger, digesting the
-        whole new batch. The poll is due-gated: hot conversations poll
-        every turn_fast_seconds, quiet ones once a tick."""
-        if job.plan_cursor is None:
-            return "first turn"
+        dispatches a first turn immediately — tracked PER STAGE, because the
+        comment cursor is shared across stages: a row scoped then re-labeled
+        to planning owes planning its initial turn even though scoping
+        already committed the cursor. Afterwards only NEW authorized
+        comments trigger, digesting the whole new batch. The poll is
+        due-gated: hot conversations poll every turn_fast_seconds, quiet
+        ones once a tick."""
+        stage = "scoping" if job.state == State.SCOPING else "planning"
+        if stage not in (job.turn_stages_done or "").split(","):
+            return f"first {stage} turn"
         now = time.time()
         if now < self._turn_poll_due.get(job.id, 0):
             return None
@@ -764,7 +792,7 @@ class Coordinator:
         comments = self._issue_comments(job.repo, job.issue_number)
         self._note_comment_activity(job, comments)
         cursor = max([c.get("id") or 0 for c in comments] + [0])
-        first = job.plan_cursor is None
+        first = stage not in (job.turn_stages_done or "").split(",")
         seq = job.turn_seq + 1
         key = f"{job.submission_key}-t{seq}"
         payload = {
@@ -785,8 +813,12 @@ class Coordinator:
                  "body": c.get("body") or ""}
                 for c in comments
             ],
+            # The batch is always the cursor-based truth — comments newer
+            # than the last commit. A stage's first turn after another stage
+            # can therefore carry an empty batch: the digest target is the
+            # whole thread in the NEW stage's light, which firstTurn frames.
             "newCommentIds": [c.get("id") for c in comments
-                              if first or (c.get("id") or 0) > (job.plan_cursor or 0)],
+                              if (c.get("id") or 0) > (job.plan_cursor or 0)],
             "firstTurn": first,
         }
         raw = json.dumps(payload)
@@ -799,7 +831,13 @@ class Coordinator:
     def _invoke_turn(self, job: Job, raw: str) -> None:
         """One dispatch effect: fresh token (the checkout fetch needs it),
         then the verb. Transport loss leaves the pending record for the
-        observe loop; a verb refusal is a strike."""
+        observe loop. A nonzero verb exit is NOT automatically a refusal:
+        the worker keeps a 'submitting' receipt exactly because admission may
+        already have happened when zeroshot errored — probe the receipt first
+        and strike only a confirmed pre-submission refusal. Anything else
+        stays pending for the observe loop's key-based reconciliation; the
+        alternative is abandoning the receipt and admitting an overlapping
+        turn under a fresh key."""
         try:
             if self.cfg.app_id:  # the checkout fetch may have sat idle for days
                 self.runner.install_token(self.runner.mint())
@@ -809,7 +847,35 @@ class Coordinator:
         except TransientError:
             raise   # outcome unknown — the observe loop owns it from here
         except FactoryError as e:
-            self._turn_strike(job, f"dispatch refused: {e}")
+            if self._turn_receipt_confirms_refusal(job):
+                self._turn_strike(job, f"dispatch refused: {e}")
+            else:
+                self.log(f"job {job.submission_key}: dispatch exited nonzero "
+                         "but the receipt does not confirm a pre-submission "
+                         "refusal — leaving the pending record to the observe "
+                         "loop's reconciliation")
+
+    def _turn_receipt_confirms_refusal(self, job: Job) -> bool:
+        """Probe the worker receipt once after a nonzero dispatch. True only
+        when NOTHING exists worker-side ('absent') or the receipt already
+        settled failed pre-admission — a genuine refusal. Any other answer,
+        including an unreadable probe, is not proof: admission uncertainty
+        belongs to the observe loop, which reconciles by submission key."""
+        turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
+        try:
+            out = self.runner.factory(
+                self.cfg.driver_dir, "turn-observe", turn_dir,
+                timeout=self.cfg.api_timeout + 60)
+            obs = json.loads(out)
+        except (FactoryError, TransientError, json.JSONDecodeError) as e:
+            self.log(f"job {job.submission_key}: post-dispatch probe deferred ({e})")
+            return False
+        phase = obs.get("phase") or ""
+        if phase == "absent":
+            return True
+        if phase == "failed" and not obs.get("runId"):
+            return True   # validation-level failure — nothing ever admitted
+        return False
 
     def _observe_turn(self, job: Job) -> None:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
@@ -838,9 +904,12 @@ class Coordinator:
             dispatched = parse_iso(job.turn_dispatched_at)
             if dispatched and utcnow() - dispatched > timedelta(
                     minutes=self.cfg.turn_deadline_minutes):
-                self._stop_turn(job)
+                # The deadline strike retires rather than forgets: the run
+                # may still be live, and only a confirmed terminal frees the
+                # slot and lets the batch redetect.
                 self._turn_strike(
-                    job, f"turn exceeded the {self.cfg.turn_deadline_minutes}m deadline")
+                    job, f"turn exceeded the {self.cfg.turn_deadline_minutes}m deadline",
+                    retire=True)
             return
         if phase == "failed":
             term = (obs.get("terminal") or {}).get("status") or obs.get("note") or "run failed"
@@ -867,21 +936,70 @@ class Coordinator:
             self.db.update(job, turn_dispatched_at=iso(utcnow()))
         self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
 
-    def _stop_turn(self, job: Job) -> None:
+    def _retire_turn(self, job: Job, why: str) -> None:
+        """Begin conclusively retiring the in-flight turn: the person or the
+        clock ended its stage, so its output must never apply and its failure
+        must never strike — but the worker slot stays owned until the run is
+        CONFIRMED terminal. 'stop requested' is not 'stopped': an unbound
+        submission can still admit after a transport loss, and force-stop is
+        asynchronous. The durable stopping flag survives restarts; the
+        observe loop reissues the stop until confirmation lands."""
+        if not job.turn_key:
+            return
+        if not job.turn_stopping:
+            self.db.update(job, turn_stopping=1)
+            self.log(f"job {job.submission_key}: turn retiring ({why})")
+        self._issue_turn_stop(job)
+
+    def _issue_turn_stop(self, job: Job) -> None:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
         try:
             self.runner.factory(
                 self.cfg.driver_dir, "turn-stop", turn_dir,
-                timeout=self.cfg.api_timeout)
+                timeout=self.cfg.api_timeout + 60)
         except (FactoryError, TransientError) as e:
             self.log(f"job {job.submission_key}: turn-stop deferred ({e})")
 
-    def _turn_strike(self, job: Job, reason: str, clear: bool = True) -> None:
+    def _observe_retirement(self, job: Job) -> None:
+        """Confirm a retiring turn dead, then release its bookkeeping and
+        slot. terminal/failed/absent are all proof: the run ended, or never
+        existed at all. Anything else reissues the stop — the first attempt
+        may have hit a transport loss, and force-stop is asynchronous. The
+        output of a turn that finishes while retiring is dropped BY DESIGN:
+        the row already moved on, and the uncommitted cursor means nothing
+        digested is lost — a later turn redigests the same thread."""
+        turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
+        try:
+            out = self.runner.factory(
+                self.cfg.driver_dir, "turn-observe", turn_dir,
+                timeout=self.cfg.api_timeout + 60)
+            obs = json.loads(out)
+        except FactoryError as e:
+            self.log(f"job {job.submission_key}: retirement observe deferred ({e})")
+            return
+        except json.JSONDecodeError as e:
+            raise TransientError(f"retirement observe unparsable: {e}") from e
+        phase = obs.get("phase") or ""
+        if phase in ("terminal", "failed", "absent"):
+            self.db.update(job, turn_key=None, turn_input=None,
+                           turn_pending_cursor=None, turn_stopping=0)
+            self.log(f"job {job.submission_key}: turn retirement confirmed "
+                     f"({phase}) — slot released")
+            return
+        self._issue_turn_stop(job)
+
+    def _turn_strike(self, job: Job, reason: str, clear: bool = True,
+                     retire: bool = False) -> None:
         """One consecutive failure. Below the bound the pending record
         clears (or stays, for application retries) and the batch redetects
         next pass; at the bound the row lands in needs-decision with one
-        comment — the exact shape other factory failures take."""
+        comment — the exact shape other factory failures take. With
+        retire=True the turn may still be LIVE worker-side (the deadline
+        path): the key never clears early — the stopping bookkeeping owns
+        the slot until the run is confirmed terminal."""
         n = job.turn_failures + 1
+        if retire:
+            self._retire_turn(job, reason)
         if n >= self.cfg.max_turn_failures:
             # needs-decision declines THE CONTENT THAT FAILED — the frozen
             # input's issue text, not the stale creation-time digest. Without
@@ -897,11 +1015,16 @@ class Coordinator:
                         f"{frozen['issue'].get('body', '')}".encode()).hexdigest()
                 except (json.JSONDecodeError, KeyError, TypeError):
                     pass
-            self.db.transition(
-                job, State.NEEDS_DECISION,
-                turn_key=None, turn_input=None, turn_pending_cursor=None,
+            nd_fields: dict[str, Any] = dict(
                 turn_failures=n, content_digest=digest,
                 fail_reason=f"{n} consecutive turn failures — last: {reason}")
+            if not retire:
+                # A retiring turn keeps its key/input until the run is
+                # confirmed terminal — the observe loop's retirement path,
+                # not this transition, releases them.
+                nd_fields.update(turn_key=None, turn_input=None,
+                                 turn_pending_cursor=None)
+            self.db.transition(job, State.NEEDS_DECISION, **nd_fields)
             self.queue_comment(
                 job.id,
                 f"factory: needs-decision — {n} consecutive turns failed "
@@ -909,23 +1032,47 @@ class Coordinator:
             self.log(f"job {job.submission_key}: {n} consecutive turn failures — needs-decision")
             return
         fields: dict[str, Any] = {"turn_failures": n}
-        if clear:
+        if clear and not retire:
             fields.update(turn_key=None, turn_input=None, turn_pending_cursor=None)
         self.db.update(job, **fields)
         self.log(f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}")
 
     def _apply_turn(self, job: Job, output: dict[str, Any]) -> None:
-        """Control-side application: PATCH the issue body when non-empty,
-        queue the comment through the durable outbox, and only then commit
-        the cursor. Every step is idempotent — the PATCH repeats byte-identical
-        content and the outbox dedups by turn key — so a crash anywhere
-        simply re-applies from the same frozen output next pass.
+        """Control-side application: validate against the frozen input, PATCH
+        the issue body when non-empty, queue the comment through the durable
+        outbox, and only then commit the cursor. Every application step is
+        idempotent — the PATCH repeats byte-identical content and the outbox
+        dedups by turn key — so a crash anywhere simply re-applies from the
+        same frozen output next pass.
         shortcut: turn application is not atomic, upgrade to outbox-backed
         body edits if redundant revisions ever bite."""
-        body = (output.get("body") or "").strip()
+        # The body applies VERBATIM — stripping it would recreate exactly
+        # the byte-loss the prefix check exists to catch (a scoped body
+        # starting with whitespace could never survive otherwise). Only the
+        # emptiness test normalizes: whitespace-only means no revision.
+        body = output.get("body") or ""
         comment = (output.get("comment") or "").strip()
+        stage, frozen_body = self._turn_frozen_context(job)
+        if body.strip() and body != frozen_body and stage == "planning" and frozen_body:
+            # The planning contract is append-only over the scoped body the
+            # person already reviewed: byte-for-byte frozen bytes, then
+            # whitespace, then the plan section the turn actually owns.
+            # `startswith` alone is too weak — 'scoped text, gently edited'
+            # passes it while rewriting meaning the person signed off. A
+            # violation is data loss on a reviewed artifact, not an
+            # application hiccup — reject BEFORE any side effect and count
+            # the turn failed so a fresh one redigests instead of retrying
+            # the same bad output forever.
+            rest = body[len(frozen_body):] if body.startswith(frozen_body) else body
+            if not (body.startswith(frozen_body)
+                    and re.match(r"^\s*## Implementation plan", rest)):
+                self._turn_strike(
+                    job, "planning output altered the scoped body — the part "
+                         "above '## Implementation plan' must survive byte-for-byte")
+                return
+        revise = bool(body.strip())
         try:
-            if body:
+            if revise:
                 self.runner.gh(
                     "api", "-X", "PATCH",
                     f"repos/{job.repo}/issues/{job.issue_number}",
@@ -938,37 +1085,73 @@ class Coordinator:
             # rejection must not retry forever.
             self._turn_strike(job, f"application failed: {e}", clear=False)
             return
+        done = [s for s in (job.turn_stages_done or "").split(",") if s]
+        if stage and stage not in done:
+            done.append(stage)
         self.db.update(
             job, plan_cursor=job.turn_pending_cursor,
             turn_key=None, turn_pending_cursor=None, turn_input=None,
-            turn_failures=0)
+            turn_failures=0, turn_stages_done=",".join(done))
         self.log(
             f"job {job.submission_key}: turn applied — "
-            f"body {'revised' if body else 'unchanged'}, "
+            f"body {'revised' if revise else 'unchanged'}, "
             f"comment {'posted' if comment else 'none'}")
+
+    def _turn_frozen_context(self, job: Job) -> tuple[str, str]:
+        """The turn's own truth from its frozen input — the stage it was
+        dispatched as and the issue body it saw. The row's current state is
+        the wrong source: the person may have swapped labels while the turn
+        ran, and the output must validate against what the agent was asked."""
+        try:
+            frozen = json.loads(job.turn_input or "")
+            return (frozen.get("stage") or "",
+                    (frozen.get("issue") or {}).get("body") or "")
+        except (json.JSONDecodeError, AttributeError):
+            return "", ""
+
+    def _turn_frozen_context(self, job: Job) -> tuple[str, str]:
+        """The turn's own truth from the frozen input, not the row's current
+        state: a stage swap or promotion can intervene between dispatch and
+        application, and validation must answer for the stage the turn was
+        dispatched as. Returns (stage, frozen issue body) — both empty when
+        the freeze is unreadable, which skips prefix enforcement rather than
+        inventing a constraint."""
+        if not job.turn_input:
+            return "", ""
+        try:
+            frozen = json.loads(job.turn_input)
+            return (frozen.get("stage") or "",
+                    (frozen.get("issue") or {}).get("body") or "")
+        except (json.JSONDecodeError, TypeError):
+            return "", ""
 
     def _queue_turn_comment(self, job: Job, body: str) -> None:
         """Dedupe by turn key: re-application after a crash must never
         double-post. Turn comments never collapse — each is a distinct
-        conversation entry, posted as its own new issue comment."""
+        conversation entry, posted as its own new issue comment. The hidden
+        key marker is the flush loop's remote-reconciliation anchor: the POST
+        and the posted_at commit are separate effects, so only a deterministic
+        body marker can prove a remote copy is THIS turn's."""
         exists = self.db.conn.execute(
             "SELECT 1 FROM outbox WHERE job_id = ? AND turn_key = ?",
             (job.id, job.turn_key)).fetchone()
         if exists:
             return
+        marked = f"<!-- factory-turn:{job.turn_key} -->\n" + body
         self.db.conn.execute(
             "INSERT INTO outbox (job_id, comment_body, kind, turn_key)"
             " VALUES (?,?,?,?)",
-            (job.id, body, "turn", job.turn_key))
+            (job.id, marked, "turn", job.turn_key))
         self.db.conn.commit()
 
     def _in_flight_count(self) -> int:
-        """Worker slots in use: implementation in-flight states, plus rows
-        holding a live turn that are not already counted there."""
+        """Worker slots in use: implementation in-flight states, plus every
+        live-or-unconfirmed turn — INCLUDING one sharing the row with a
+        claimed implementation. The overlap is real compute: a retiring turn
+        keeps burning worker capacity until confirmed terminal, so the
+        honest count never merges the two into one slot."""
         impl = self.db.jobs_in(*IN_FLIGHT_STATES)
-        impl_ids = {j.id for j in impl}
-        turns = sum(1 for j in self._turn_rows()
-                    if j.turn_key and j.id not in impl_ids)
+        turns = sum(1 for j in self._turn_rows() if j.turn_key)
         return len(impl) + turns
 
     # --------------------------------------------------------------- claim --
@@ -983,11 +1166,15 @@ class Coordinator:
             return
         in_flight = self._in_flight_count()
         free = max(self.cfg.max_running - in_flight, 0)
-        admitted = queued[:free]
+        # A row promoted out of the planning stages claims only after its
+        # retired turn is confirmed terminal — the implementation must never
+        # overlap the dying turn's worker compute or its in-flight effects.
+        claimable = [j for j in queued if not j.turn_key]
+        admitted = claimable[:free]
         for job in admitted:
             self.db.transition(job, State.CLAIMED)
             self.log(f"job {job.submission_key}: claimed")
-        blocked = [j.submission_key for j in queued[len(admitted):]]
+        blocked = [j.submission_key for j in queued if j not in admitted]
         slots = f"{in_flight + len(admitted)}/{self.cfg.max_running}"
         if admitted:
             verdict = (f"admitted {len(admitted)} of {len(queued)} queued"
@@ -1604,13 +1791,28 @@ class Coordinator:
         # entries cannot reorder.
         blocked_jobs: set[int] = set()
         turn_rows = self.db.conn.execute(
-            "SELECT id, job_id, comment_body FROM outbox"
+            "SELECT id, job_id, comment_body, turn_key FROM outbox"
             " WHERE posted_at IS NULL AND kind = 'turn' ORDER BY id").fetchall()
         for row in turn_rows:
             if row["job_id"] in blocked_jobs:
                 continue
             job = self.db.get(row["job_id"])
             try:
+                # Reconcile BEFORE posting, every time: the POST and the
+                # posted_at commit are separate effects, so a crash or a lost
+                # response can leave a remote copy the bookkeeping never
+                # recorded. The deterministic turn-key marker makes the
+                # remote copy findable; without this pass the retry would
+                # double-post the turn's conversation entry.
+                if row["turn_key"] and self._turn_comment_posted_remote(
+                        job, row["turn_key"]):
+                    self.db.conn.execute(
+                        "UPDATE outbox SET posted_at = ? WHERE id = ?",
+                        (iso(utcnow()), row["id"]))
+                    self.db.conn.commit()
+                    self.log(f"turn comment for job {job.submission_key} already "
+                             "remote — reconciled without reposting")
+                    continue
                 self.runner.gh(
                     "api", "-X", "POST",
                     f"repos/{job.repo}/issues/{job.issue_number}/comments",
@@ -1642,16 +1844,30 @@ class Coordinator:
             try:
                 self._post_comment(job, body)
             except (TransientError, FactoryError) as e:
+                # kind-scoped like the success update below: a turn comment
+                # row for the same job must never inherit status bookkeeping —
+                # an undelivered turn entry would be silently discarded.
                 self.db.conn.execute(
                     "UPDATE outbox SET attempts = attempts + 1"
-                    " WHERE job_id = ? AND posted_at IS NULL", (job.id,))
+                    " WHERE job_id = ? AND posted_at IS NULL AND kind = 'status'",
+                    (job.id,))
                 self.db.conn.commit()
                 self.log(f"comment for job {job.submission_key} deferred ({e})")
                 continue
             self.db.conn.execute(
-                "UPDATE outbox SET posted_at = ? WHERE job_id = ? AND posted_at IS NULL",
+                "UPDATE outbox SET posted_at = ? WHERE job_id = ?"
+                " AND posted_at IS NULL AND kind = 'status'",
                 (iso(utcnow()), job.id))
             self.db.conn.commit()
+
+    def _turn_comment_posted_remote(self, job: Job, turn_key: str) -> bool:
+        """True when the issue thread already carries this turn's comment —
+        detected by the hidden deterministic marker `_queue_turn_comment`
+        embeds. A read failure raises TransientError like any poll, so the
+        poster defers instead of risking the double-post."""
+        marker = f"<!-- factory-turn:{turn_key} -->"
+        return any(marker in (c.get("body") or "")
+                   for c in self._issue_comments(job.repo, job.issue_number))
 
     def _post_comment(self, job: Job, body: str) -> None:
         """Upsert the job's single status comment: PATCH by stored comment id,
