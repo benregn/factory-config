@@ -1,0 +1,19 @@
+docs/zeroshot-plannotator-human-requests.md
+  s_b242f4be834740::t_4f1643b171583a 1-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "364fb1b5b7295b0af5cac2439a84f85c0a9c1616",
+  "prompts": {},
+  "sessions": {
+    "s_b242f4be834740": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "007e4840-c4f8-4f30-9293-b743000d967f",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
