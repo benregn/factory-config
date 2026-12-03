@@ -18,6 +18,12 @@ factory-config/
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
                                            # (+ the factory.job/v1 machine contract)
+  libexec/factory_turn.py                  # planning-turn verbs: turn / turn-observe / turn-stop
+                                           # (+ the factory.turn/v1 machine contract)
+  runtime/factory-turn.graph.json          # the single-agent-node scoping/planning turn graph
+  runtime/pi-turn.json.in                  # turn runtime plan template (no checkpoints, no delivery)
+  resources/skills/factory-scoping/        # the scoping stage skill (owns the issue body)
+  resources/skills/factory-planning/       # the planning stage skill (owns ## Implementation plan)
   bin/factory-git-credential               # git credential helper (plumbing, not a workflow command)
   runtime/pi.json.in                       # worker/acceptance/code/deliver runtime plan template
   resources/                               # audited shared extension + role skills

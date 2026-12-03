@@ -1,11 +1,26 @@
 # Factory coordinator operations (control VM)
 
 Runbook for the small control VM that owns durable intake and
-reconciliation. It claims `factory:ready` issues, drives the worker VM
+reconciliation. It claims stage-labeled issues, drives the worker VM
 through the audited `factory` verbs over SSH, and keeps one updatable
 status comment per job. The person is still the outer loop: label the
-issue, review the PR, merge by hand. The coordinator never invokes
-`zeroshot` directly and never puts issue text into a command line.
+issue, answer the planning agent's questions in comments, review the PR,
+merge by hand. The coordinator never invokes `zeroshot` directly and
+never puts issue text into a command line.
+
+Labels are the whole control surface, exactly one per issue:
+
+| Label | Meaning |
+| --- | --- |
+| `factory:scope` | Comment-driven scoping turns refine the issue body (what/why/acceptance). |
+| `factory:plan` | A first automatic planning turn drafts the implementation plan; comments revise it. The plan lives under the final `## Implementation plan` heading of the issue body. |
+| `factory:ready` | The implementation pipeline, unchanged: implement → verify → PR → rework → merge. |
+
+An issue may skip stages by starting at a later label. Only the person
+advances stages — the agent may *advise* a swap in its comments but never
+flips a label. No stage label parks the job (no turns, no compute); several
+stage labels make the issue ambiguous — the job parks and, if the same set
+persists a few minutes, earns exactly one conflict comment.
 
 Prereqs: `bootstrap-control.sh` has run once (Nix, devenv, roots,
 factory-config checkout, App key, env file, worker ssh key, linger,
@@ -180,11 +195,42 @@ Optional overrides (defaults in parentheses):
 | `FACTORY_CONTROL_REWORK_SUBMIT_SECONDS` | `600` — `reworking` with no new run id after this long → `needs-decision` |
 | `FACTORY_CONTROL_GH_TOKEN`          | preseeded control-side token (proxy/dev mode; else minted lazily) |
 | `FACTORY_CONTROL_{GH,SSH,DEVENV,MINT}_BIN` | `gh` / `ssh` / `~/.nix-profile/bin/devenv` / `contrib/mint-app-token.sh` |
+| `FACTORY_CONTROL_SCOPE_LABEL`       | `factory:scope`                                                   |
+| `FACTORY_CONTROL_PLAN_LABEL`        | `factory:plan`                                                    |
+| `FACTORY_CONTROL_MAX_TURN_FAILURES` | `3` — consecutive turn failures before `needs-decision`           |
+| `FACTORY_CONTROL_TURN_DEADLINE_MINUTES` | `60` — a turn exceeding this is stopped and counted a failure  |
+| `FACTORY_CONTROL_TURN_FAST_SECONDS` | `10` — comment poll cadence inside a hot conversation window      |
+| `FACTORY_CONTROL_TURN_HOT_SECONDS`  | `300` — how long after the latest comment the window stays hot    |
+| `FACTORY_CONTROL_STAGE_CONFLICT_SECONDS` | `300` — an ambiguous label set must persist this long before its one conflict comment |
 
 After editing the env file: `systemctl --user restart factory-coordinator
 factory-dashboard` (the dashboard reads the same `EnvironmentFile`).
 
 ## Intake
+
+**Stage labels** — the poller (every `POLL_SECONDS`) scans all three stage
+labels and merges per issue; an issue's own label set — not the list it
+surfaced in — decides. Zero stage labels park a tracked job (no turns, no
+compute: an in-flight turn is stopped, and comments arriving while parked
+digest on resume). Several stage labels park it too, tracked per distinct
+set — one conflict comment if the same set persists beyond
+`STAGE_CONFLICT_SECONDS`, never repeated while the set is unchanged, so a
+manual flip's momentary two-label state never produces one. Exactly one
+label evaluates its stage:
+
+- `factory:scope` / `factory:plan` — the row enters `scoping`/`planning`
+  (or stays — a label swap between the two moves it). Cheap conversation
+  is the whole point, so the dependency gate never applies and an empty
+  body is fine — scoping exists to build one. A terminal row behind a
+  still-labeled issue simply starts a fresh attempt: turns are cheap
+  conversation and the label is an explicit ask. An issue closed with the
+  label still on cancels the row (and stops any in-flight turn), like any
+  other job.
+- `factory:ready` — the implementation path below. A row still in a
+  planning stage *advances*: the same row transitions to `queued` (the
+  empty-body and blocked-by gates apply exactly as for first sightings),
+  an in-flight turn finishes and applies or is dropped with its stage,
+  and the implementation ladder runs untouched.
 
 **Label path** — apply `factory:ready` to an open issue in the
 allowlisted repo. The poller (every `POLL_SECONDS`) claims it:
@@ -249,7 +295,9 @@ Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 ## Job states
 
 `queued → claimed → preparing → running → verified → publishing →
-awaiting-review → merged`. Side states: `reworking` (rework submitted,
+awaiting-review → merged`. Planning states: `scoping`, `planning` (the
+turn lifecycle below), `parked` (no stage label, or several — resumes
+when exactly one returns). Side states: `reworking` (rework submitted,
 new run id not yet bound), `stopping` (stop requested, confirmation
 pending — slot held), `closed` (PR closed without merge — re-queues as
 the next attempt while the issue stays open and labeled), `failed`,
@@ -259,7 +307,9 @@ the next attempt while the issue stays open and labeled), `failed`,
 `claim_queued` admits queued jobs FIFO while fewer than `MAX_RUNNING`
 jobs sit in *in-flight* states (`claimed`, `preparing`, `running`,
 `stopping`, `reworking` — anything that holds or is about to hold a
-live run). Worker locking is job-scoped, so distinct jobs genuinely run
+live run) plus rows holding a live planning turn. Turns admit *ahead* of
+queued implementation — a scoping conversation must not starve behind
+implementation runs that take hours. Worker locking is job-scoped, so distinct jobs genuinely run
 concurrently: `$job/run.lock` serializes run/rework/done verbs per job,
 a `ws-<hash>` lock plus the live-job workspace check keeps two runs off
 one checkout, and a short `submit` mutex serializes the shared zeroshot
@@ -283,6 +333,64 @@ When a PR is first discovered `OPEN`, the comment also notes any other
 open factory PR on the repo sharing a touched path
 (`overlaps #N: path, …; merge order matters`) — advisory only; it never
 blocks, and a failed lookup quietly produces the plain comment.
+
+## Planning turns (scoping / planning)
+
+The planning stages are *conversations*, not runs: short stateless batch
+turns on the worker, one per feedback batch, driven entirely by labels and
+comments. A turn is a custom single-node zeroshot graph
+(`runtime/factory-turn.graph.json` + the stage skill) whose agent reads the
+frozen issue body, the frozen comment thread and a read-only copy of the
+repository, and returns a typed `{body, comment}` output. The run
+environment carries **no GitHub credentials of any kind** and the agent
+never writes anywhere: application is control-side only, so a hallucinating
+turn can at worst propose.
+
+**Triggers.** Entering a stage dispatches a first turn immediately.
+Afterwards exactly one thing dispatches a turn: a NEW comment from an
+authorized human author (`OWNER`/`MEMBER`/`COLLABORATOR`, never a bot) —
+the agent's own replies and drive-by comments never do. One turn is in
+flight per issue at a time; comments arriving mid-turn batch into the next
+dispatch, oldest first. Comment polling is responsive: while the latest
+comment (whoever the author) is younger than `TURN_HOT_SECONDS`, the poll
+runs every `TURN_FAST_SECONDS`, otherwise once a tick — worst-case latency
+is one tick, hot conversations turn around in seconds. Turns admit ahead of
+queued implementation within the same `MAX_RUNNING` bound.
+
+**Freeze discipline.** At dispatch the coordinator re-fetches the issue and
+the thread, freezes everything into a `factory.turn-input/v1` document
+(issue, thread, the batch's comment ids), persists it on the job row
+*before* the worker effect, and hands it over ssh **stdin** — issue text
+never enters a command line anywhere. The worker refreshes the shared
+read-only planning checkout (`$FACTORY_WORK_ROOT/_planning`, reset to the
+remote default branch, credentials inline and never persisted), renders the
+brief worker-side, and submits detached with the same receipt discipline as
+implementation runs: frozen `zeroshot.argv0` before submit, a lost reply
+reconciled by replay (the executor dedups by submission key), a lost
+dispatch redriven control-side with the byte-identical stored freeze.
+
+**Application.** When the turn ends terminal-success with a usable typed
+output, the coordinator — never the agent — applies it: a non-empty `body`
+PATCHes the issue body, a non-empty `comment` posts as its own new issue
+comment through the durable outbox (kind `turn`, deduped by turn key — each
+is a distinct conversation entry and never collapses into the status
+comment). Empty fields are no-ops, and both empty is a valid quiet turn.
+Only then does the durable cursor commit: the batch is digested exactly
+once. Re-application after a crash is idempotent — the PATCH repeats
+byte-identical content and the outbox dedups — so application is not
+atomic but converges; redundant revisions are the accepted minor cost.
+
+**Failures.** A crashed/failed/stopped turn, a terminal success without
+usable output, an over-deadline turn, and a dispatch refusal each count one
+consecutive failure; success resets the count. Below
+`MAX_TURN_FAILURES` the batch redetects and redispatches fresh; at the
+bound the job lands in `needs-decision` with one comment — the exact shape
+other factory failures take — and the content digest freezes at what
+failed, so only a human edit re-enters the stage (never a self-loop).
+
+**Advisory, never authority.** Turn agents may say a stage looks settled
+and advise the label swap in their comment — text only. Labels move when
+the person moves them.
 
 ## Review feedback → rework
 

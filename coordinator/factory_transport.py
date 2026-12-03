@@ -74,10 +74,13 @@ class Runner:
 
     def factory(self, cwd: str, verb: str, *args: str,
                 timeout: int | None = None,
-                env: dict[str, str] | None = None) -> str:
+                env: dict[str, str] | None = None,
+                stdin: str | None = None) -> str:
         # `K=V exec cmd` makes the assignments part of the exec'd environment —
         # this is how control-owned settings (deadline) reach `factory run`
-        # and get frozen into meta.json authoritatively.
+        # and get frozen into meta.json authoritatively. `stdin` is the file
+        # channel for payloads that must never appear in a command line — the
+        # standing invariant for issue text (turn freezes travel here).
         prefix = ""
         if env:
             prefix = " ".join(
@@ -87,7 +90,7 @@ class Runner:
             f"{self._rp(self.cfg.devenv_bin)} --profile factory shell"
             f" factory {verb} " + " ".join(self._arg(a) for a in args)
         )
-        return self.ssh(remote, timeout=timeout)
+        return self.ssh(remote, stdin=stdin, timeout=timeout)
 
     @staticmethod
     def _arg(token: str) -> str:
@@ -142,12 +145,14 @@ class Runner:
             self._control_token = (token, time.time() + 3300)
         return self._control_token[0]
 
-    def gh(self, *args: str, timeout: int | None = None) -> str:
+    def gh(self, *args: str, timeout: int | None = None,
+           stdin: str | None = None) -> str:
+        """Bodies and issue text go on stdin (`--input -`), never argv."""
         env_overrides = {"GH_TOKEN": self.control_token()}
         try:
             p = subprocess.run(
                 [self.cfg.gh_bin, *args],
-                capture_output=True, text=True,
+                capture_output=True, text=True, input=stdin,
                 timeout=timeout or self.cfg.api_timeout,
                 env={**os.environ, **env_overrides},
             )

@@ -49,6 +49,7 @@ def overview(jobs, unit, probe, pending, run_table, db_path,
                 j["state"] in in_flight or j["state"] in ("claimed", "queued")
             ),
         ),
+        ("planning", lambda j: j["state"] in ("scoping", "planning", "parked")),
         ("awaiting review", lambda j: j["state"] == "awaiting-review"),
         ("finished", lambda j: True),
     ]

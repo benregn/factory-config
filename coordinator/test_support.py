@@ -136,6 +136,42 @@ EOF
     esac
     printf 'PASS rework submitted\n  run id:         %s\n' "$rid" ;;
 
+  *factory\ turn*)
+    # The turn verbs run the REAL libexec/factory_turn.py against the fake
+    # remote FS — stdin (the freeze) flows straight through. Stub zeroshot
+    # and git from $STUB_BIN keep the network and the executor out of it.
+    # `.terminal`/`.status` sentinels in the turn dir steer the run verdict
+    # exactly like the job verbs' sentinels do.
+    verb="$(printf '%s' "$remote" \
+      | grep -oE 'factory (turn|turn-observe|turn-stop)' | awk '{print $2}')"
+    t="$(rmap "${remote##* }")"
+    [ "$verb" = "turn" ] && t=""
+    zs_st="${ZS_STATUS:-live}"; zs_file="${ZS_STATUS_FILE:-}"
+    if [ -n "$t" ]; then
+      [ -f "$t/.terminal" ] && zs_st="$(cat "$t/.terminal")"
+      [ "$zs_st" = "finished" ] && zs_st="terminal"
+      [ -f "$t/.status" ] && zs_file="$t/.status"
+    fi
+    mkdir -p "$R/zsdb"
+    stdin_file="/dev/null"
+    if [ "$verb" = "turn" ]; then
+      n="$(cat "$R/turn-stdin.count" 2>/dev/null || echo 0)"; n=$((n + 1))
+      echo "$n" > "$R/turn-stdin.count"
+      stdin_file="$R/turn-stdin.$n"
+      cat > "$stdin_file"
+    fi
+    env -i PATH="@STUB_BIN@:$PATH" HOME="$R/home" \
+      FACTORY_STATE_DIR="$R/home/.local/state/factory" \
+      FACTORY_WORK_ROOT="$R/home/factory-work" \
+      FACTORY_HOME="@FACTORY_HOME@" \
+      FACTORY_REPLAY_BUDGET=3 \
+      ZS_DB="$R/zsdb" ZS_STATUS="$zs_st" ZS_STATUS_FILE="$zs_file" \
+      ZS_STOP_LANDS="${ZS_STOP_LANDS:-1}" \
+      STUB_FAIL="${STUB_FAIL:-}" \
+      GIT_LOG="${GIT_LOG:-$R/git.log}" \
+      PI_PROVIDER="${PI_PROVIDER:-openai}" PI_MODEL="${PI_MODEL:-test-model}" \
+      python3 "@FACTORY_TURN@" "$verb" $t < "$stdin_file" ;;
+
   *factory\ status*|*factory\ observe*|*factory\ stop*|*factory\ done*)
     # The job-record verbs run the REAL implementation module against the
     # fake remote FS — the same file bin/factory delegates to — with the
@@ -177,13 +213,33 @@ esac
 FAKE_GH = r"""#!/usr/bin/env bash
 set -uo pipefail
 echo "GH: $*" >> "$GH_LOG"
+# Bodies travel on stdin (`--input -`), never argv — log them separately so
+# tests can assert what was actually PATCHed/POSTed.
+case " $* " in
+  *" --input - "*)
+    payload="$(cat)"
+    echo "GH-STDIN: $payload" >> "$GH_LOG" ;;
+esac
 case " ${STUB_FAIL:-} " in
   *" issue-list "*) echo "list boom" >&2; exit 1 ;;
 esac
 case "$1" in
   issue)
     case "$2" in
-      list) cat "$GH_FIXTURES/issue_list.json" ;;
+      list)
+        # Per-label lists: intake polls each stage label separately, and an
+        # issue's labels array (not the list it surfaced in) decides its
+        # stage set. Label chars sanitize to a file suffix.
+        label="$(printf '%s' "$*" | grep -oE -- '--label [^ ]+' | awk '{print $2}' | tr -cd 'A-Za-z0-9_-')"
+        f="$GH_FIXTURES/issue_list_${label}.json"
+        [ -f "$f" ] && cat "$f" || echo '[]' ;;
+      view)
+        # Per-number fixture first (vanish probes and multi-issue tests),
+        # then the shared issue.json.
+        num="$(printf '%s' "$*" | grep -oE 'view [0-9]+' | awk '{print $2}')"
+        f="$GH_FIXTURES/issue-$num.json"
+        { [ -n "$num" ] && [ -f "$f" ]; } || f="$GH_FIXTURES/issue.json"
+        cat "$f" ;;
       *)    cat "$GH_FIXTURES/issue.json" ;;
     esac ;;
   pr)
@@ -217,7 +273,13 @@ case "$1" in
       "POST "*issues/*/comments*) echo '{"id":555}' ;;
       "GET "*pulls/*/reviews*)    cat "$GH_FIXTURES/reviews.json" ;;
       "GET "*pulls/*/comments*)   cat "$GH_FIXTURES/pull_comments.json" ;;
-      "GET "*issues/*/comments*)  cat "$GH_FIXTURES/issue_comments.json" ;;
+      "GET "*issues/*/comments*)
+        # Per-number comment thread first — turn polling reads the issue's
+        # own thread, review feedback reads the PR's.
+        cnum="$(printf '%s' "$*" | grep -oE 'issues/[0-9]+/comments' | cut -d/ -f2)"
+        cf="$GH_FIXTURES/issue_comments_$cnum.json"
+        { [ -n "$cnum" ] && [ -f "$cf" ]; } || cf="$GH_FIXTURES/issue_comments.json"
+        cat "$cf" ;;
       *) echo "fake-gh: unhandled $method api $*" >&2; exit 1 ;;
     esac ;;
   *) echo "fake-gh: unhandled $*" >&2; exit 1 ;;
@@ -269,3 +331,31 @@ def write_exe(path: Path, body: str) -> str:
     path.write_text(body)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return str(path)
+
+
+FAKE_GIT = r"""#!/usr/bin/env bash
+# Stub git for the planning-checkout sync: clone materializes an empty
+# .git-bearing directory; fetch/reset/clean/rev-parse succeed in place.
+# GIT_LOG records every invocation for credential-plumbing assertions.
+echo "GIT: $*" >> "${GIT_LOG:-/dev/null}"
+sub=""
+for a in "$@"; do
+  case "$a" in
+    clone|fetch|reset|clean|rev-parse|remote|set-head) [ -z "$sub" ] && sub="$a" ;;
+  esac
+done
+case " ${STUB_FAIL:-} " in
+  *" git "*) echo "git boom" >&2; exit 1 ;;
+esac
+case "$sub" in
+  clone)
+    dest="${!#}"
+    mkdir -p "$dest/.git" ;;
+  rev-parse)
+    echo "0123456789abcdef0123456789abcdef01234567" ;;
+  fetch|reset|clean|remote|set-head)
+    : ;;
+  *) echo "fake-git: unhandled $*" >&2; exit 2 ;;
+esac
+exit 0
+"""

@@ -21,6 +21,11 @@ def parse_iso(s: str | None) -> datetime | None:
 
 
 class State(StrEnum):
+    SCOPING = "scoping"            # factory:scope — turn-driven scoping stage
+    PLANNING = "planning"          # factory:plan — turn-driven planning stage
+    PARKED = "parked"              # planning row whose stage labels are gone
+                                   # or ambiguous — no turns, no compute,
+                                   # resumes the moment exactly one returns
     QUEUED = "queued"
     CLAIMED = "claimed"
     PREPARING = "preparing"
@@ -35,6 +40,13 @@ class State(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     NEEDS_DECISION = "needs-decision"
+
+
+# The pre-implementation planning stages: labels own these rows, and exactly
+# one stage label at a time. Once the row reaches queued the implementation
+# pipeline owns it and stage labels no longer move it.
+PLANNING_STAGES = (State.SCOPING, State.PLANNING)
+PRE_IMPLEMENTATION = (State.SCOPING, State.PLANNING, State.PARKED)
 
 
 TERMINAL_STATES = frozenset(
@@ -81,6 +93,16 @@ class Job:
     rework_started_at: str | None = None
     rework_count: int = 0
     retry_count: int = 0
+    plan_cursor: int | None = None        # committed issue-comment id watermark
+    turn_key: str | None = None           # in-flight turn's submission key
+    turn_pending_cursor: int | None = None  # batch watermark of the in-flight turn
+    turn_input: str | None = None         # frozen factory.turn-input/v1 JSON
+    turn_seq: int = 0                     # turns ever dispatched for this row
+    turn_failures: int = 0                # consecutive failed/unusable turns
+    turn_dispatched_at: str | None = None
+    stage_conflict: str | None = None     # JSON sorted ambiguous label set
+    stage_conflict_at: str | None = None  # first sighting of that set
+    stage_conflict_posted: int = 0        # the one conflict comment went out
     created_at: str = ""
     updated_at: str = ""
 
@@ -103,5 +125,15 @@ class Job:
             rework_started_at=r["rework_started_at"],
             rework_count=r["rework_count"] or 0,
             retry_count=r["retry_count"] or 0,
+            plan_cursor=r["plan_cursor"],
+            turn_key=r["turn_key"],
+            turn_pending_cursor=r["turn_pending_cursor"],
+            turn_input=r["turn_input"],
+            turn_seq=r["turn_seq"] or 0,
+            turn_failures=r["turn_failures"] or 0,
+            turn_dispatched_at=r["turn_dispatched_at"],
+            stage_conflict=r["stage_conflict"],
+            stage_conflict_at=r["stage_conflict_at"],
+            stage_conflict_posted=r["stage_conflict_posted"] or 0,
             created_at=r["created_at"], updated_at=r["updated_at"],
         )

@@ -262,6 +262,18 @@ receipt_state() { fjob receipt-state "$@"; }
 record_delivery_head() { fjob record-delivery-head "$@"; }
 extract_run_id() { fjob extract-run-id "$1"; }
 
+# Turn-record implementation: the planning-turn primitives (dispatch,
+# observe, stop) live in libexec/factory_turn.py — same stdlib discipline,
+# shipped under $FACTORY_HOME.
+FACTORY_TURN="${FACTORY_TURN_IMPL:-$FACTORY_HOME/libexec/factory_turn.py}"
+if [ ! -f "$FACTORY_TURN" ]; then
+  FACTORY_TURN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libexec/factory_turn.py"
+fi
+fturn() {
+  [ -f "$FACTORY_TURN" ] || fail "turn implementation module not found at $FACTORY_TURN"
+  "$FACTORY_PYTHON" "$FACTORY_TURN" "$@"
+}
+
 # Job-scoped locking (replaces the machine-wide `active` marker): the run
 # verb holds $job/run.lock for its whole duration, the checkout's ws-* lock
 # while it mutates the tree, and the submit mutex while it touches shared
@@ -356,6 +368,62 @@ doctor() {
   else
     printf 'FAIL job impl missing or broken: %s via %s\n' "$FACTORY_JOB" "$FACTORY_PYTHON" >&2
     problems=$((problems + 1))
+  fi
+
+  # The planning-turn bundle (spec: scoping/planning turns): graph, runtime
+  # template, stage skills — structurally consistent, and admitted by the
+  # executor. The validation render uses the same substitution the turn
+  # verb performs; the probe input satisfies the graph's initialInput.
+  local turn_graph="$FACTORY_HOME/runtime/factory-turn.graph.json" \
+    turn_rt="$FACTORY_HOME/runtime/pi-turn.json.in" turn_problems=0
+  for f in "$turn_graph" "$turn_rt" \
+    "$FACTORY_HOME/resources/skills/factory-scoping/SKILL.md" \
+    "$FACTORY_HOME/resources/skills/factory-planning/SKILL.md"; do
+    if [ -f "$f" ]; then pass "resource $f"; else
+      printf 'FAIL resource %s missing\n' "$f" >&2; problems=$((problems + 1))
+      turn_problems=$((turn_problems + 1))
+    fi
+  done
+  if [ -f "$FACTORY_TURN" ] \
+    && "$FACTORY_PYTHON" "$FACTORY_TURN" --version >/dev/null 2>&1; then
+    pass "turn impl $FACTORY_TURN ($("$FACTORY_PYTHON" "$FACTORY_TURN" --version))"
+  else
+    printf 'FAIL turn impl missing or broken: %s via %s\n' "$FACTORY_TURN" "$FACTORY_PYTHON" >&2
+    problems=$((problems + 1)); turn_problems=$((turn_problems + 1))
+  fi
+  if [ "$turn_problems" -eq 0 ] && have zeroshot && have jq; then
+    local turn_nodes rt_nodes
+    turn_nodes="$(jq -c '[.. | objects | select(.kind? == "step" or .kind? == "verifier") | .name] | unique' "$turn_graph" 2>/dev/null)"
+    rt_nodes="$(jq -c '.nodes | keys | unique' "$turn_rt" 2>/dev/null)"
+    if [ -n "$turn_nodes" ] && [ "$turn_nodes" = "$rt_nodes" ]; then
+      pass "turn graph nodes match runtime template ($turn_nodes)"
+    else
+      printf 'FAIL turn graph executable nodes %s != runtime template nodes %s\n' \
+        "${turn_nodes:-?}" "${rt_nodes:-?}" >&2
+      problems=$((problems + 1)); turn_problems=$((turn_problems + 1))
+    fi
+    local turn_scratch
+    turn_scratch="$(mktemp -d "${TMPDIR:-/tmp}/factory-turn-doctor.XXXXXX")"
+    sed -e "s#__SIZE__##g" \
+        -e "s#__FACTORY_HOME__#$FACTORY_HOME#g" \
+        -e "s#__PI_PROVIDER__#$PI_PROVIDER#g" \
+        -e "s#__PI_MODEL__#$PI_MODEL#g" \
+        -e "s#__PI_EFFORT__#$PI_EFFORT#g" \
+        -e "s#__TURN_SKILL__#factory-scoping#g" "$turn_rt" \
+      | jq -e 'del(.size) | if type == "object" then . else empty end' >"$turn_scratch/runtime.json" 2>/dev/null
+    printf '%s\n' '{"stage":"scoping","task":"doctor validation probe"}' \
+      >"$turn_scratch/input.json"
+    if [ -s "$turn_scratch/runtime.json" ] \
+      && zeroshot run --title "turn bundle doctor" \
+        --graph "$turn_graph" --input "$turn_scratch/input.json" \
+        --runtime-config "$turn_scratch/runtime.json" \
+        --workspace --cwd "$turn_scratch" --validate-only >/dev/null 2>&1; then
+      pass "turn bundle validates (graph + rendered runtime admitted)"
+    else
+      printf 'FAIL turn bundle does not validate — graph/rendered runtime rejected\n' >&2
+      problems=$((problems + 1))
+    fi
+    rm -rf -- "$turn_scratch"
   fi
 
   if [ "$tools_only" -eq 1 ]; then
@@ -1553,6 +1621,27 @@ ensure_services() {
 # `status --json` is an observe alias. All three share one reconcile.
 
 
+# ------------------------------------------------------------------ turn ---
+# The planning-stage turn primitive (spec: scoping/planning turns upstream of
+# implementation). The coordinator pipes the frozen input (factory.turn-input/v1)
+# on stdin — issue text never travels in argv — and the module owns freeze,
+# checkout refresh, render, submission and receipt. Bash contributes only the
+# resolved lane configuration: load_config already ran, and the module reads
+# the lane from its environment, so export everything it can need — including
+# the provider credential fields, which config-file entries otherwise keep in
+# shell scope.
+turn() {
+  export PI_PROVIDER PI_MODEL PI_EFFORT \
+    FACTORY_GATEWAY_BASE_URL FACTORY_GATEWAY_API_KEY FACTORY_GATEWAY_API \
+    GATEWAY_BASE_URL GATEWAY_API_KEY GATEWAY_API \
+    OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN \
+    OPENROUTER_API_KEY COPILOT_GITHUB_TOKEN OPENCODE_API_KEY \
+    AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_ACCESS_KEY_ID \
+    AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export FACTORY_HOME
+  fturn turn
+}
+
 # -------------------------------------------------------------------- ui ---
 
 usage() {
@@ -1639,10 +1728,13 @@ main() {
       [ "$#" -eq 1 ] && [ -n "$1" ] || fail "rework: exactly one JOB_DIR is required"
       run --rework "$1" ;;
     status | observe | stop | done) fjob "$cmd" "$@" ;;
+    turn) turn "$@" ;;
+    turn-observe | turn-stop) fturn "$cmd" "$@" ;;
+    turn-render-input) fturn "$cmd" "$@" ;;
     ensure-services) ensure_services "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;
-    *) fail "unknown command $cmd (expected doctor|stage|run|rework|status|observe|ensure-services|stop|done)" ;;
+    *) fail "unknown command $cmd (expected doctor|stage|run|rework|turn|turn-observe|turn-stop|status|observe|ensure-services|stop|done)" ;;
   esac
 }
 

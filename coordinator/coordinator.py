@@ -27,12 +27,14 @@ from __future__ import annotations
 if __package__:
     from .factory_config import Config
     from .factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
+                                 PLANNING_STAGES, PRE_IMPLEMENTATION,
                                  Job, utcnow, iso, parse_iso)
     from .factory_storage import SCHEMA, Database, EVENT_KEEP
     from .factory_transport import FactoryError, TransientError, Runner
 else:
     from factory_config import Config
     from factory_models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
+                                PLANNING_STAGES, PRE_IMPLEMENTATION,
                                 Job, utcnow, iso, parse_iso)
     from factory_storage import SCHEMA, Database, EVENT_KEEP
     from factory_transport import FactoryError, TransientError, Runner
@@ -66,6 +68,26 @@ query($owner:String!, $name:String!, $number:Int!) {
 }"""
 
 
+def _parse_json_stream(text: str) -> list[Any]:
+    """Flatten `gh api --paginate` output: page arrays concatenated back to
+    back. Each parsed array extends the result; any other value appends."""
+    dec = json.JSONDecoder()
+    idx, out = 0, []
+    n = len(text or "")
+    while idx < n:
+        while idx < n and text[idx].isspace():
+            idx += 1
+        if idx >= n:
+            break
+        val, end = dec.raw_decode(text, idx)
+        idx = end
+        if isinstance(val, list):
+            out.extend(val)
+        else:
+            out.append(val)
+    return out
+
+
 def delivery_head_branch(run_id: str) -> str:
     """Managed delivery head for zeroshot <=15 local runs:
     `zeroshot/v2-` + first 20 hex chars of sha256(run_id). Derived from the
@@ -92,6 +114,9 @@ class Coordinator:
         self._last_blocked: list[str] = []
         self._svc_assert: dict[str, float] = {}
         self._issue_blockers: dict[int, list[int]] = {}
+        self._turn_poll_due: dict[int, float] = {}
+        self._turn_activity: dict[int, float] = {}
+        self._turn_blocked = ""
 
     def log(self, line: str) -> None:
         """Every line goes to the sink (the journal under systemd) and to
@@ -175,17 +200,40 @@ class Coordinator:
             return
         self._last_poll = time.time()
         try:
-            issues = json.loads(self.runner.gh(
-                "issue", "list", "--repo", self.cfg.allowed_repo,
-                "--label", self.cfg.ready_label, "--state", "open",
-                "--json", "number,id,title,body,url", "--limit", "100"))
-            open_deps = self._open_blockers([i["id"] for i in issues])
+            # Labels are the whole control surface: scan all three stage
+            # labels and merge per issue. An entry's `labels` array names
+            # every label it carries, so a multi-label (ambiguous) issue is
+            # detected even though each list query is single-label.
+            seen: dict[int, dict[str, Any]] = {}
+            for label in self._stage_labels():
+                issues = json.loads(self.runner.gh(
+                    "issue", "list", "--repo", self.cfg.allowed_repo,
+                    "--label", label, "--state", "open",
+                    "--json", "number,id,title,body,url,labels", "--limit", "100"))
+                for iss in issues:
+                    entry = seen.setdefault(iss["number"], {"iss": iss, "sls": set()})
+                    names = self._label_names(iss)
+                    entry["sls"] |= ({l for l in names if l in self._stage_labels()}
+                                     or {label})
+            # Tracked pre-implementation rows whose issue vanished from every
+            # list: unlabeled (park) or closed (cancel) — one direct fetch
+            # decides, and the fetched labels re-evaluate like a seen entry.
+            for job in self._pre_implementation_rows():
+                if job.issue_number in seen:
+                    continue
+                entry = self._vanished_entry(job)
+                if entry is not None:
+                    seen[job.issue_number] = entry
+            ready_ids = [e["iss"]["id"] for e in seen.values()
+                         if e["sls"] == {self.cfg.ready_label} and e["iss"].get("id")]
+            open_deps = self._open_blockers(ready_ids)
         except (TransientError, json.JSONDecodeError) as e:
             self.log(f"intake poll deferred ({e})")
             return
         # Dependency transitions get one line each — entering or leaving the
         # blocked set is an event; staying blocked is steady-state.
-        prev, labeled = self._issue_blockers, {i["number"] for i in issues}
+        prev = self._issue_blockers
+        labeled = {n for n, e in seen.items() if e["sls"] == {self.cfg.ready_label}}
         for n, deps in open_deps.items():
             if n not in prev:
                 self.log(f"intake: #{n} blocked by "
@@ -195,86 +243,221 @@ class Coordinator:
             if n not in open_deps and n in labeled:
                 self.log(f"intake: #{n} unblocked")
         self._issue_blockers = open_deps
-        owner, repo_name = self.cfg.allowed_repo.split("/", 1)
         outcomes: dict[str, int] = {}
-        for iss in issues:
+        for number, entry in sorted(seen.items()):
             try:
-                outcome = self._intake_one(
-                    iss, owner, repo_name, open_deps.get(iss["number"], []))
+                outcome = self._intake_entry(
+                    number, entry["iss"], entry["sls"],
+                    open_deps.get(number, []))
             except (FactoryError, TransientError, KeyError) as e:
                 outcome = "deferred"
-                self.log(f"intake #{iss.get('number', '?')}: deferred ({e})")
+                self.log(f"intake #{number}: deferred ({e})")
             outcomes[outcome] = outcomes.get(outcome, 0) + 1
-        if not issues:
+        if not seen:
             self.log("intake: no labeled issues")
             return
         counts = ", ".join(
             f"{outcomes[k]} {k}" for k in
-            ("queued", "recovered", "needs-decision", "blocked",
-             "tracked", "deferred")
+            ("queued", "scoping", "planning", "recovered", "needs-decision",
+             "blocked", "conflict", "parked", "cancelled", "tracked",
+             "deferred")
             if outcomes.get(k))
-        self.log(f"intake: {len(issues)} labeled — {counts}")
+        self.log(f"intake: {len(seen)} labeled — {counts}")
 
-    def _open_blockers(self, issue_ids: list[str]) -> dict[int, list[int]]:
-        """issue number -> [numbers of its OPEN blockers], in one batched
-        call. The REST issue list cannot see the dependency graph;
-        `nodes(ids:)` takes the global ids `issue list` already returned,
-        so a single query covers the whole poll."""
-        if not issue_ids:
-            return {}
-        ids = ",".join(f'"{i}"' for i in issue_ids)
+    def _stage_labels(self) -> dict[str, str]:
+        """label -> stage name for the whole control surface."""
+        return {self.cfg.scope_label: "scoping",
+                self.cfg.plan_label: "planning",
+                self.cfg.ready_label: "ready"}
+
+    @staticmethod
+    def _label_names(iss: dict) -> set[str]:
+        """Label names on a list/view record. gh renders label objects;
+        tolerates plain-string entries (test fixtures)."""
+        out = set()
+        for l in iss.get("labels") or []:
+            if isinstance(l, dict) and isinstance(l.get("name"), str):
+                out.add(l["name"])
+            elif isinstance(l, str):
+                out.add(l)
+        return out
+
+    def _pre_implementation_rows(self) -> list[Job]:
+        rows = self.db.conn.execute(
+            "SELECT * FROM jobs WHERE repo = ? AND state IN (?, ?, ?) ORDER BY id",
+            (self.cfg.allowed_repo, str(State.SCOPING), str(State.PLANNING),
+             str(State.PARKED))).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def _vanished_entry(self, job: Job) -> dict[str, Any] | None:
+        """A pre-implementation row whose issue vanished from every label
+        list — unlabeled (park) or closed (cancel). One direct fetch decides;
+        the fetched labels re-evaluate exactly like a list-seen entry."""
         try:
-            data = json.loads(self.runner.gh(
-                "api", "graphql", "-f",
-                "query={ nodes(ids: [" + ids + "]) { ... on Issue { number "
-                "blockedBy(first: 50) { nodes { number state } "
-                "pageInfo { hasNextPage } } } } }"))
-            nodes = data["data"]["nodes"]
-            deps: dict[int, list[int]] = {}
-            for node in nodes:
-                if (not isinstance(node, dict) or "number" not in node
-                        or not isinstance(node.get("blockedBy"), dict)):
-                    # A listed issue whose node is missing, null or shorn
-                    # of its connection can't be cleared — the same class
-                    # as a bad response, not an unblocked verdict.
-                    raise TypeError(f"bad issue node: {node!r:.120}")
-                conn = node["blockedBy"]
-                blockers = [
-                    b["number"] for b in conn.get("nodes") or []
-                    if b.get("state") == "OPEN"]
-                if (conn.get("pageInfo") or {}).get("hasNextPage"):
-                    # GitHub caps dependencies below this page size, so a
-                    # truncated page is future-proofing rather than a live
-                    # case — but an unseen tail can hide OPEN blockers, so
-                    # hold the issue (-1 logs as `#?`) instead of guessing.
-                    blockers = blockers or [-1]
-                if blockers:
-                    deps[node["number"]] = blockers
-            return deps
-        except json.JSONDecodeError as e:
-            raise TransientError(f"blockers fetch unparsable: {e}") from e
-        except (KeyError, TypeError, AttributeError) as e:
-            # GraphQL answers 200 for schema/permission errors — a missing
-            # data.nodes path lands here. Defer the poll rather than treat
-            # every issue as unblocked: silent unblocking defeats the gate.
-            raise TransientError(f"blockers fetch malformed: {e}") from e
+            v = json.loads(self.runner.gh(
+                "issue", "view", str(job.issue_number), "--repo", job.repo,
+                "--json", "number,id,title,body,url,labels,state"))
+        except (TransientError, json.JSONDecodeError) as e:
+            self.log(f"intake: #{job.issue_number} state probe deferred ({e})")
+            return None
+        state = str(v.get("state") or "").upper()
+        if state != "OPEN":
+            if state != "CLOSED":
+                # Never cancel on absent/malformed data — only a positive
+                # CLOSED verdict ends a job.
+                self.log(f"intake: #{job.issue_number} state probe inconclusive "
+                         f"(state {state or 'missing'}) — deferring")
+                return None
+            # Issue closed — the job cancels. An in-flight turn is stopped:
+            # parked means no NEW compute, but a closed issue owns nothing.
+            if job.turn_key:
+                self._stop_turn(job)
+            self.db.transition(
+                job, State.CANCELLED, fail_reason="issue closed",
+                turn_key=None, turn_input=None, turn_pending_cursor=None)
+            self.log(f"intake: #{job.issue_number} closed — "
+                     f"{job.state} job cancelled")
+            return None
+        sls = {l for l in self._label_names(v) if l in self._stage_labels()}
+        return {"iss": v, "sls": sls}
 
-    def _intake_one(self, iss: dict, owner: str, repo_name: str,
-                    open_deps: list[int]) -> str:
-        """Outcome for the poll summary: queued | needs-decision |
-        recovered | blocked | tracked."""
-        number, body = iss["number"], iss.get("body") or ""
+    def _intake_entry(self, number: int, iss: dict, sls: set[str],
+                      open_deps: list[int]) -> str:
+        """One labeled issue's intake decision. Labels are the only control
+        surface and exactly one stage label is valid: zero parks, several
+        park + conflict-track, one evaluates its stage."""
+        owner, repo_name = self.cfg.allowed_repo.split("/", 1)
+        body = iss.get("body") or ""
         digest = hashlib.sha256(
             f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
         existing = self._job_for_issue(self.cfg.allowed_repo, number)
 
+        if len(sls) != 1:
+            if existing is not None and existing.state in PLANNING_STAGES:
+                self._park_row(existing)
+                self.log(f"intake: #{number} parked — "
+                         + ("no stage label" if not sls else
+                            "ambiguous stage labels: " + ", ".join(sorted(sls))))
+            if len(sls) > 1:
+                # The conflict is a property of the issue, not of a stage —
+                # track it on whatever row exists (implementation rows keep
+                # running; the note is still owed). First sightings need a
+                # row for the durable comment bookkeeping.
+                if existing is None:
+                    existing = self._create_job(
+                        owner=owner, repo_name=repo_name, number=number,
+                        url=iss["url"], node_id=iss.get("id"),
+                        title=iss.get("title", ""), body=body,
+                        state=State.PARKED)
+                    self.log(f"intake: #{number} parked on first sighting — "
+                             "ambiguous stage labels")
+                self._track_conflict(existing, sls)
+                return "conflict"
+            self._clear_conflict(existing)
+            return "parked"
+
+        self._clear_conflict(existing)
+        stage = self._stage_labels()[next(iter(sls))]
+        if stage == "ready":
+            return self._intake_ready(iss, existing, open_deps, digest)
+        return self._intake_stage(iss, existing, stage, digest)
+
+    def _intake_stage(self, iss: dict, existing: Job | None, stage: str,
+                      digest: str) -> str:
+        """scoping/planning intake: cheap conversation, so the label is the
+        whole truth — blockers never apply, empty bodies are fine (scoping
+        exists to build one), and a terminal row behind a still-labeled
+        issue simply starts a fresh attempt."""
+        number = iss["number"]
+        owner, repo_name = self.cfg.allowed_repo.split("/", 1)
+        target = State.SCOPING if stage == "scoping" else State.PLANNING
+
+        if existing is not None and existing.state == State.NEEDS_DECISION:
+            # One re-evaluation per content change, same discipline as the
+            # ready path: edit the issue and the stage resumes.
+            if digest == existing.content_digest:
+                return "tracked"
+            self.db.transition(
+                existing, target, content_digest=digest, issue_url=iss["url"])
+            self.queue_comment(
+                existing.id,
+                f"factory: {stage} — issue updated after needs-decision"
+                f" · key `{existing.submission_key}`")
+            self.log(f"intake: #{number} recovered to {stage} after edit")
+            return "recovered"
+
+        if existing is not None and existing.state in TERMINAL_STATES:
+            # A closed/cancelled/failed/merged row behind a still-labeled
+            # issue: turns are cheap conversation, not implementation runs —
+            # the label is an explicit ask, so a fresh attempt starts. The
+            # stateless turn re-reads the world, so nothing is lost.
+            existing = None
+
+        if existing is None:
+            job = self._create_job(
+                owner=owner, repo_name=repo_name, number=number,
+                url=iss["url"], node_id=iss.get("id"),
+                title=iss.get("title", ""), body=iss.get("body") or "",
+                state=target)
+            self.queue_comment(
+                job.id,
+                f"factory: {stage} — the {stage} agent works in turns here: "
+                "answer its questions in comments. Advance by swapping this "
+                "label for the next stage's when its comment says the stage "
+                f"looks settled · key `{job.submission_key}`")
+            self.log(f"intake: {stage} {job.submission_key}")
+            return stage
+
+        if existing.state in PRE_IMPLEMENTATION:
+            if existing.state != target:
+                self.db.transition(existing, target)
+                self.log(f"intake: #{number} {existing.state} -> {stage}")
+            return "tracked"
+        # queued or beyond: the implementation pipeline owns the row;
+        # planning labels no longer move it.
+        return "tracked"
+
+    def _intake_ready(self, iss: dict, existing: Job | None,
+                      open_deps: list[int], digest: str) -> str:
+        """The factory:ready path — the pre-existing implementation intake,
+        plus advancement: a row still in a planning stage transitions the
+        same row to queued and the ladder runs untouched."""
+        owner, repo_name = self.cfg.allowed_repo.split("/", 1)
+        number, body = iss["number"], iss.get("body") or ""
+
         if open_deps and (existing is None or existing.state in
-                          (State.CLOSED, State.NEEDS_DECISION)):
+                          (State.CLOSED, State.NEEDS_DECISION) or
+                          existing.state in PRE_IMPLEMENTATION):
             # Open blockers hold NEW work only — first sightings, closed-PR
-            # retries, and needs-decision recoveries all wait for their
-            # blockers. A live job is never recalled for a dependency
-            # added after it started (the label can't cancel either).
+            # retries, needs-decision recoveries, and advancements out of
+            # the planning stages all wait for their blockers. A live job
+            # is never recalled for a dependency added after it started
+            # (the label can't cancel either).
             return "blocked"
+
+        if existing is not None and existing.state in PRE_IMPLEMENTATION:
+            # Advancement — the person's hand moved the issue forward. The
+            # same row enters the implementation pipeline; any in-flight
+            # turn finishes and applies or is dropped with its stage.
+            if not body.strip():
+                self.db.transition(existing, State.NEEDS_DECISION,
+                                   content_digest=digest)
+                self.queue_comment(
+                    existing.id,
+                    "factory: needs-decision — the issue body is empty. "
+                    "Add a task description; the label stays but nothing "
+                    "runs until the issue describes the work.")
+                self.log(f"intake: needs-decision #{number} (empty body)")
+                return "needs-decision"
+            self.db.transition(
+                existing, State.QUEUED, content_digest=digest,
+                issue_url=iss["url"])
+            self.queue_comment(
+                existing.id,
+                f"factory: queued — advanced to implementation"
+                f" · key `{existing.submission_key}`")
+            self.log(f"intake: #{number} advanced to queued")
+            return "queued"
 
         if existing is not None and existing.state != State.CLOSED:
             if (existing.state != State.NEEDS_DECISION
@@ -337,9 +520,97 @@ class Coordinator:
         self.log(f"intake: needs-decision #{number} (empty body)")
         return "needs-decision"
 
+    def _park_row(self, job: Job) -> None:
+        """Parked means no compute: an in-flight turn is stopped and the
+        pending record clears — without a failure strike, since parking is
+        the person's control, not the turn's fault. Comments that arrive
+        while parked digest on resume: the cursor never committed."""
+        if job.turn_key:
+            self._stop_turn(job)
+        self.db.transition(job, State.PARKED,
+                           turn_key=None, turn_input=None,
+                           turn_pending_cursor=None)
+
+    def _track_conflict(self, job: Job, sls: set[str]) -> None:
+        """One conflict comment per distinct ambiguous label set, only after
+        the set persists — a manual flip passes through a two-label state
+        for seconds and must never produce one."""
+        key = json.dumps(sorted(sls))
+        if job.stage_conflict != key:
+            self.db.update(job, stage_conflict=key,
+                           stage_conflict_at=iso(utcnow()),
+                           stage_conflict_posted=0)
+            return
+        if job.stage_conflict_posted:
+            return
+        since = parse_iso(job.stage_conflict_at)
+        if not since or utcnow() - since < timedelta(
+                seconds=self.cfg.stage_conflict_seconds):
+            return
+        labels = "`, `".join(sorted(sls))
+        self.queue_comment(
+            job.id,
+            f"factory: parked — this issue carries several stage labels "
+            f"(`{labels}`); exactly one of `{self.cfg.scope_label}`, "
+            f"`{self.cfg.plan_label}`, `{self.cfg.ready_label}` may be "
+            "present. Remove all but one and the job resumes; remove them "
+            "all and it waits parked.")
+        self.db.update(job, stage_conflict_posted=1)
+        self.log(f"intake: #{job.issue_number} ambiguous labels — conflict commented")
+
+    def _clear_conflict(self, existing: Job | None) -> None:
+        if existing is not None and existing.stage_conflict:
+            self.db.update(existing, stage_conflict=None,
+                           stage_conflict_at=None, stage_conflict_posted=0)
+
+    def _open_blockers(self, issue_ids: list[str]) -> dict[int, list[int]]:
+        """issue number -> [numbers of its OPEN blockers], in one batched
+        call. The REST issue list cannot see the dependency graph;
+        `nodes(ids:)` takes the global ids `issue list` already returned,
+        so a single query covers the whole poll."""
+        if not issue_ids:
+            return {}
+        ids = ",".join(f'"{i}"' for i in issue_ids)
+        try:
+            data = json.loads(self.runner.gh(
+                "api", "graphql", "-f",
+                "query={ nodes(ids: [" + ids + "]) { ... on Issue { number "
+                "blockedBy(first: 50) { nodes { number state } "
+                "pageInfo { hasNextPage } } } } }"))
+            nodes = data["data"]["nodes"]
+            deps: dict[int, list[int]] = {}
+            for node in nodes:
+                if (not isinstance(node, dict) or "number" not in node
+                        or not isinstance(node.get("blockedBy"), dict)):
+                    # A listed issue whose node is missing, null or shorn
+                    # of its connection can't be cleared — the same class
+                    # as a bad response, not an unblocked verdict.
+                    raise TypeError(f"bad issue node: {node!r:.120}")
+                conn = node["blockedBy"]
+                blockers = [
+                    b["number"] for b in conn.get("nodes") or []
+                    if b.get("state") == "OPEN"]
+                if (conn.get("pageInfo") or {}).get("hasNextPage"):
+                    # GitHub caps dependencies below this page size, so a
+                    # truncated page is future-proofing rather than a live
+                    # case — but an unseen tail can hide OPEN blockers, so
+                    # hold the issue (-1 logs as `#?`) instead of guessing.
+                    blockers = blockers or [-1]
+                if blockers:
+                    deps[node["number"]] = blockers
+            return deps
+        except json.JSONDecodeError as e:
+            raise TransientError(f"blockers fetch unparsable: {e}") from e
+        except (KeyError, TypeError, AttributeError) as e:
+            # GraphQL answers 200 for schema/permission errors — a missing
+            # data.nodes path lands here. Defer the poll rather than treat
+            # every issue as unblocked: silent unblocking defeats the gate.
+            raise TransientError(f"blockers fetch malformed: {e}") from e
+
     # --------------------------------------------------------------- tick --
     def tick(self) -> None:
         self.poll_intake()
+        self.advance_turns()     # turns admit ahead of queued implementation
         self.claim_queued()
         self.advance()
         self.refresh_worker_tokens()
@@ -351,12 +622,354 @@ class Coordinator:
 
     def loop(self) -> None:
         self.log(f"coordinator: tick every {self.cfg.tick_seconds}s, db {self.cfg.db_path}")
+        last_tick = 0.0
+        # Between full ticks the loop wakes on a short slice so hot planning
+        # conversations get their 10s comment cadence; everything heavy stays
+        # inside the tick. A tick bug must not kill the service; neither may
+        # a fast-pass bug.
+        slice_s = min(2.0, max(0.5, self.cfg.tick_seconds / 10))
         while True:
+            now = time.time()
+            if now - last_tick >= self.cfg.tick_seconds:
+                try:
+                    self.tick()
+                except Exception as e:  # top-level guard: a tick bug must not kill the service
+                    self.log(f"tick error: {e}")
+                last_tick = time.time()
+            else:
+                try:
+                    self.advance_turns(fast=True)
+                except Exception as e:
+                    self.log(f"turn fast pass error: {e}")
+            time.sleep(slice_s)
+
+    # --------------------------------------------------------------- turns --
+    # Scoping/planning turns: short stateless batch runs on the worker, one
+    # per feedback batch, driven entirely by issue labels and comments. The
+    # coordinator owns detection, dispatch (frozen input over ssh stdin —
+    # never argv), application (body PATCH + durable outbox comment) and the
+    # cursor that makes every step crash-safe. The run environment holds no
+    # GitHub credentials and the agent never writes: application is
+    # control-side only, so a hallucinating turn can at worst propose.
+
+    def _turn_rows(self) -> list[Job]:
+        """Rows the turn lifecycle touches: anything in a planning stage,
+        plus strays whose in-flight turn outlived the stage (a promotion to
+        queued clears no bookkeeping — the output still applies)."""
+        rows = self.db.conn.execute(
+            "SELECT * FROM jobs WHERE state IN (?, ?, ?)"
+            "   OR turn_key IS NOT NULL ORDER BY id",
+            (str(State.SCOPING), str(State.PLANNING), str(State.PARKED)),
+        ).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def advance_turns(self, fast: bool = False) -> None:
+        """The turn lifecycle pass. Full passes (per tick) observe in-flight
+        turns and run every due trigger poll; fast passes (between ticks)
+        only poll hot conversations — hotness is per-row and derivable, so
+        a restart simply falls back to the slow cadence for one cycle."""
+        for job in self._turn_rows():
+            if fast and not self._turn_hot(job.id):
+                continue
             try:
-                self.tick()
-            except Exception as e:  # top-level guard: a tick bug must not kill the service
-                self.log(f"tick error: {e}")
-            time.sleep(self.cfg.tick_seconds)
+                self._advance_turn_one(job, fast=fast)
+            except TransientError as e:
+                self.log(f"job {job.submission_key}: turn deferred ({e})")
+            except (FactoryError, ValueError, KeyError, json.JSONDecodeError) as e:
+                self.log(f"job {job.submission_key}: turn error ({e})")
+
+    def _turn_hot(self, job_id: int) -> bool:
+        ts = self._turn_activity.get(job_id)
+        return (ts is not None
+                and time.time() - ts < self.cfg.turn_hot_seconds)
+
+    def _advance_turn_one(self, job: Job, fast: bool = False) -> None:
+        if job.turn_key and not fast:
+            self._observe_turn(job)
+            job = self.db.get(job.id)   # observe may have transitioned it
+        if job.turn_key or job.state not in PLANNING_STAGES:
+            return
+        trigger = self._turn_trigger(job)
+        if not trigger:
+            return
+        # Admission: turns count toward MAX_RUNNING like other worker runs,
+        # and this pass runs before claim_queued, so waiting turns admit
+        # ahead of queued implementation jobs — a scoping conversation must
+        # not starve behind implementations that take hours.
+        if self._in_flight_count() >= self.cfg.max_running:
+            if job.submission_key != self._turn_blocked:
+                self.log(f"job {job.submission_key}: turn waiting — "
+                         f"{self._in_flight_count()}/{self.cfg.max_running} slots in use")
+                self._turn_blocked = job.submission_key
+            return
+        self._turn_blocked = ""
+        self._dispatch_turn(job, trigger)
+
+    def _turn_trigger(self, job: Job) -> str | None:
+        """Why this row wants a turn now, or None. Entering a stage
+        dispatches a first turn immediately (nothing ever committed);
+        afterwards only NEW authorized comments trigger, digesting the
+        whole new batch. The poll is due-gated: hot conversations poll
+        every turn_fast_seconds, quiet ones once a tick."""
+        if job.plan_cursor is None:
+            return "first turn"
+        now = time.time()
+        if now < self._turn_poll_due.get(job.id, 0):
+            return None
+        comments = self._issue_comments(job.repo, job.issue_number)
+        self._note_comment_activity(job, comments)
+        new = [c for c in comments if (c.get("id") or 0) > job.plan_cursor]
+        if any(self._authorized(c) for c in new):
+            return f"{sum(1 for c in new if self._authorized(c))} authorized comment(s)"
+        return None
+
+    def _note_comment_activity(self, job: Job, comments: list[dict]) -> None:
+        """The fast window keys off the latest comment timestamp whoever
+        the author — the agent's own replies keep it open exactly while a
+        conversation is live."""
+        now = time.time()
+        latest = 0.0
+        for c in comments:
+            dt = parse_iso(c.get("created_at"))
+            if dt:
+                latest = max(latest, dt.timestamp())
+        if latest:
+            self._turn_activity[job.id] = latest
+        hot = bool(latest) and (now - latest) < self.cfg.turn_hot_seconds
+        self._turn_poll_due[job.id] = now + (
+            self.cfg.turn_fast_seconds if hot else self.cfg.tick_seconds)
+
+    def _issue_comments(self, repo: str, number: int) -> list[dict]:
+        """The issue's full comment thread, pages flattened. `--method GET`
+        is load-bearing exactly as in the PR feedback fetch: a fielded call
+        otherwise POSTs."""
+        out = self.runner.gh(
+            "api", "--method", "GET",
+            f"repos/{repo}/issues/{number}/comments",
+            "-f", "per_page=100", "--paginate")
+        try:
+            items = _parse_json_stream(out)
+        except json.JSONDecodeError as e:
+            raise TransientError(f"issue comments unparsable: {e}") from e
+        return [c for c in items if isinstance(c, dict) and c.get("id")]
+
+    def _dispatch_turn(self, job: Job, trigger: str) -> None:
+        """Freeze the input (issue + thread fresh at dispatch), persist the
+        pending record BEFORE the worker effect, then hand the freeze to the
+        worker over ssh stdin — issue text never enters a command line."""
+        stage = "scoping" if job.state == State.SCOPING else "planning"
+        issue = json.loads(self.runner.gh(
+            "issue", "view", str(job.issue_number), "--repo", job.repo,
+            "--json", "number,title,body,url"))
+        comments = self._issue_comments(job.repo, job.issue_number)
+        self._note_comment_activity(job, comments)
+        cursor = max([c.get("id") or 0 for c in comments] + [0])
+        first = job.plan_cursor is None
+        seq = job.turn_seq + 1
+        key = f"{job.submission_key}-t{seq}"
+        payload = {
+            "contract": "factory.turn-input/v1",
+            "key": key,
+            "stage": stage,
+            "issue": {
+                "number": job.issue_number,
+                "title": issue.get("title") or "",
+                "url": issue.get("url") or job.issue_url,
+                "body": issue.get("body") or "",
+            },
+            "comments": [
+                {"id": c.get("id"),
+                 "author": (c.get("user") or {}).get("login") or "?",
+                 "authorAssociation": c.get("author_association") or "",
+                 "createdAt": c.get("created_at") or "",
+                 "body": c.get("body") or ""}
+                for c in comments
+            ],
+            "newCommentIds": [c.get("id") for c in comments
+                              if first or (c.get("id") or 0) > (job.plan_cursor or 0)],
+            "firstTurn": first,
+        }
+        raw = json.dumps(payload)
+        self.db.update(job, turn_key=key, turn_pending_cursor=cursor,
+                       turn_input=raw, turn_seq=seq,
+                       turn_dispatched_at=iso(utcnow()))
+        self._invoke_turn(job, raw)
+        self.log(f"job {job.submission_key}: {stage} turn {seq} dispatched ({trigger})")
+
+    def _invoke_turn(self, job: Job, raw: str) -> None:
+        """One dispatch effect: fresh token (the checkout fetch needs it),
+        then the verb. Transport loss leaves the pending record for the
+        observe loop; a verb refusal is a strike."""
+        try:
+            if self.cfg.app_id:  # the checkout fetch may have sat idle for days
+                self.runner.install_token(self.runner.mint())
+            self.runner.factory(
+                self.cfg.driver_dir, "turn",
+                timeout=self.cfg.ssh_timeout, stdin=raw)
+        except TransientError:
+            raise   # outcome unknown — the observe loop owns it from here
+        except FactoryError as e:
+            self._turn_strike(job, f"dispatch refused: {e}")
+
+    def _observe_turn(self, job: Job) -> None:
+        turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
+        try:
+            out = self.runner.factory(
+                self.cfg.driver_dir, "turn-observe", turn_dir,
+                timeout=self.cfg.api_timeout + 60)
+        except FactoryError as e:
+            # The observe verb itself failing is observation trouble, not a
+            # turn failure — defer, never strike.
+            self.log(f"job {job.submission_key}: turn-observe deferred ({e})")
+            return
+        try:
+            obs = json.loads(out)
+        except json.JSONDecodeError as e:
+            raise TransientError(f"turn-observe unparsable: {e}") from e
+        phase = obs.get("phase") or ""
+        if phase == "absent":
+            # Nothing exists worker-side — the dispatch never landed (or a
+            # pre-submit refusal left no receipt). Redrive the byte-identical
+            # stored freeze; the freeze must not drift newer comments into a
+            # batch whose cursor was already fixed.
+            self._redrive_turn(job)
+            return
+        if phase in ("submitting", "active", "unknown"):
+            dispatched = parse_iso(job.turn_dispatched_at)
+            if dispatched and utcnow() - dispatched > timedelta(
+                    minutes=self.cfg.turn_deadline_minutes):
+                self._stop_turn(job)
+                self._turn_strike(
+                    job, f"turn exceeded the {self.cfg.turn_deadline_minutes}m deadline")
+            return
+        if phase == "failed":
+            term = (obs.get("terminal") or {}).get("status") or obs.get("note") or "run failed"
+            self._turn_strike(job, f"turn run failed — {term}")
+            return
+        if phase == "terminal":
+            output = obs.get("output")
+            if not output:
+                self._turn_strike(job, "turn succeeded without usable output")
+                return
+            self._apply_turn(job, output)
+            return
+        self.log(f"job {job.submission_key}: turn-observe phase {phase!r} — deferring")
+
+    def _redrive_turn(self, job: Job) -> None:
+        if not job.turn_input:
+            # Defensive: the pending record always carries its freeze. Drop
+            # the marker so the batch redetects and refreezes instead.
+            self.db.update(job, turn_key=None, turn_pending_cursor=None)
+            return
+        self._invoke_turn(job, job.turn_input)
+        job = self.db.get(job.id)
+        if job.turn_key:   # still pending (no strike landed): note the retry clock
+            self.db.update(job, turn_dispatched_at=iso(utcnow()))
+        self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
+
+    def _stop_turn(self, job: Job) -> None:
+        turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
+        try:
+            self.runner.factory(
+                self.cfg.driver_dir, "turn-stop", turn_dir,
+                timeout=self.cfg.api_timeout)
+        except (FactoryError, TransientError) as e:
+            self.log(f"job {job.submission_key}: turn-stop deferred ({e})")
+
+    def _turn_strike(self, job: Job, reason: str, clear: bool = True) -> None:
+        """One consecutive failure. Below the bound the pending record
+        clears (or stays, for application retries) and the batch redetects
+        next pass; at the bound the row lands in needs-decision with one
+        comment — the exact shape other factory failures take."""
+        n = job.turn_failures + 1
+        if n >= self.cfg.max_turn_failures:
+            # needs-decision declines THE CONTENT THAT FAILED — the frozen
+            # input's issue text, not the stale creation-time digest. Without
+            # this a turn-evolved body would never match the stored digest
+            # and the recovery path would re-enter the stage on its own,
+            # looping failures forever with no human edit involved.
+            digest = job.content_digest
+            if job.turn_input:
+                try:
+                    frozen = json.loads(job.turn_input)
+                    digest = hashlib.sha256(
+                        f"{frozen['issue'].get('title', '')}\n"
+                        f"{frozen['issue'].get('body', '')}".encode()).hexdigest()
+                except (json.JSONDecodeError, KeyError, TypeError):
+                    pass
+            self.db.transition(
+                job, State.NEEDS_DECISION,
+                turn_key=None, turn_input=None, turn_pending_cursor=None,
+                turn_failures=n, content_digest=digest,
+                fail_reason=f"{n} consecutive turn failures — last: {reason}")
+            self.queue_comment(
+                job.id,
+                f"factory: needs-decision — {n} consecutive turns failed "
+                f"(last: {reason}); edit the issue to re-evaluate.")
+            self.log(f"job {job.submission_key}: {n} consecutive turn failures — needs-decision")
+            return
+        fields: dict[str, Any] = {"turn_failures": n}
+        if clear:
+            fields.update(turn_key=None, turn_input=None, turn_pending_cursor=None)
+        self.db.update(job, **fields)
+        self.log(f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}")
+
+    def _apply_turn(self, job: Job, output: dict[str, Any]) -> None:
+        """Control-side application: PATCH the issue body when non-empty,
+        queue the comment through the durable outbox, and only then commit
+        the cursor. Every step is idempotent — the PATCH repeats byte-identical
+        content and the outbox dedups by turn key — so a crash anywhere
+        simply re-applies from the same frozen output next pass.
+        shortcut: turn application is not atomic, upgrade to outbox-backed
+        body edits if redundant revisions ever bite."""
+        body = (output.get("body") or "").strip()
+        comment = (output.get("comment") or "").strip()
+        try:
+            if body:
+                self.runner.gh(
+                    "api", "-X", "PATCH",
+                    f"repos/{job.repo}/issues/{job.issue_number}",
+                    "--input", "-", stdin=json.dumps({"body": body}))
+            if comment:
+                self._queue_turn_comment(job, comment)
+        except TransientError as e:
+            # Keep the pending record: next pass re-observes the same frozen
+            # output and re-applies. Strikes still count — a systematic
+            # rejection must not retry forever.
+            self._turn_strike(job, f"application failed: {e}", clear=False)
+            return
+        self.db.update(
+            job, plan_cursor=job.turn_pending_cursor,
+            turn_key=None, turn_pending_cursor=None, turn_input=None,
+            turn_failures=0)
+        self.log(
+            f"job {job.submission_key}: turn applied — "
+            f"body {'revised' if body else 'unchanged'}, "
+            f"comment {'posted' if comment else 'none'}")
+
+    def _queue_turn_comment(self, job: Job, body: str) -> None:
+        """Dedupe by turn key: re-application after a crash must never
+        double-post. Turn comments never collapse — each is a distinct
+        conversation entry, posted as its own new issue comment."""
+        exists = self.db.conn.execute(
+            "SELECT 1 FROM outbox WHERE job_id = ? AND turn_key = ?",
+            (job.id, job.turn_key)).fetchone()
+        if exists:
+            return
+        self.db.conn.execute(
+            "INSERT INTO outbox (job_id, comment_body, kind, turn_key)"
+            " VALUES (?,?,?,?)",
+            (job.id, body, "turn", job.turn_key))
+        self.db.conn.commit()
+
+    def _in_flight_count(self) -> int:
+        """Worker slots in use: implementation in-flight states, plus rows
+        holding a live turn that are not already counted there."""
+        impl = self.db.jobs_in(*IN_FLIGHT_STATES)
+        impl_ids = {j.id for j in impl}
+        turns = sum(1 for j in self._turn_rows()
+                    if j.turn_key and j.id not in impl_ids)
+        return len(impl) + turns
 
     # --------------------------------------------------------------- claim --
     def claim_queued(self) -> None:
@@ -368,7 +981,7 @@ class Coordinator:
         if not queued:
             self._last_blocked = []
             return
-        in_flight = len(self.db.jobs_in(*IN_FLIGHT_STATES))
+        in_flight = self._in_flight_count()
         free = max(self.cfg.max_running - in_flight, 0)
         admitted = queued[:free]
         for job in admitted:
@@ -985,12 +1598,42 @@ class Coordinator:
         self.db.conn.commit()
 
     def flush_outbox(self) -> None:
+        # Turn comments first: each is a distinct conversation entry posted
+        # as its own NEW comment, in order — never collapsed, never patched.
+        # A failed post holds back later rows for the same job this pass so
+        # entries cannot reorder.
+        blocked_jobs: set[int] = set()
+        turn_rows = self.db.conn.execute(
+            "SELECT id, job_id, comment_body FROM outbox"
+            " WHERE posted_at IS NULL AND kind = 'turn' ORDER BY id").fetchall()
+        for row in turn_rows:
+            if row["job_id"] in blocked_jobs:
+                continue
+            job = self.db.get(row["job_id"])
+            try:
+                self.runner.gh(
+                    "api", "-X", "POST",
+                    f"repos/{job.repo}/issues/{job.issue_number}/comments",
+                    "--input", "-", stdin=json.dumps({"body": row["comment_body"]}))
+            except (TransientError, FactoryError) as e:
+                self.db.conn.execute(
+                    "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
+                    (row["id"],))
+                self.db.conn.commit()
+                blocked_jobs.add(row["job_id"])
+                self.log(f"turn comment for job {job.submission_key} deferred ({e})")
+                continue
+            self.db.conn.execute(
+                "UPDATE outbox SET posted_at = ? WHERE id = ?",
+                (iso(utcnow()), row["id"]))
+            self.db.conn.commit()
+
         # One updatable comment per job: pending rows collapse to the LATEST
         # body, posted once against the stored comment id. Replays and multiple
         # transitions in one tick can therefore never duplicate comments.
         rows = self.db.conn.execute(
             "SELECT job_id, MAX(id) AS oid FROM outbox WHERE posted_at IS NULL"
-            " GROUP BY job_id ORDER BY oid").fetchall()
+            " AND kind = 'status' GROUP BY job_id ORDER BY oid").fetchall()
         for row in rows:
             job = self.db.get(row["job_id"])  # fresh: comment id may have been set this pass
             body = self.db.conn.execute(

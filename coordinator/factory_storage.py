@@ -83,11 +83,32 @@ class Database:
                          ("feedback_cursor", "TEXT"),
                          ("rework_pending_cursor", "TEXT"),
                          ("rework_started_at", "TEXT"),
-                         ("rework_count", "INTEGER NOT NULL DEFAULT 0")):
+                         ("rework_count", "INTEGER NOT NULL DEFAULT 0"),
+                         ("plan_cursor", "INTEGER"),
+                         ("turn_key", "TEXT"),
+                         ("turn_pending_cursor", "INTEGER"),
+                         ("turn_input", "TEXT"),
+                         ("turn_seq", "INTEGER NOT NULL DEFAULT 0"),
+                         ("turn_failures", "INTEGER NOT NULL DEFAULT 0"),
+                         ("turn_dispatched_at", "TEXT"),
+                         ("stage_conflict", "TEXT"),
+                         ("stage_conflict_at", "TEXT"),
+                         ("stage_conflict_posted", "INTEGER NOT NULL DEFAULT 0")):
             cols = {r["name"] for r in
                     self.conn.execute("PRAGMA table_info(jobs)")}
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
+                self.conn.commit()
+        # Turn comments are durable outbox rows too, but unlike the per-job
+        # status comment they never collapse: each is a distinct conversation
+        # entry posted once, deduped by the turn key for crash-safe
+        # re-application.
+        ocols = {r["name"] for r in
+                 self.conn.execute("PRAGMA table_info(outbox)")}
+        for col, typ in (("kind", "TEXT NOT NULL DEFAULT 'status'"),
+                         ("turn_key", "TEXT")):
+            if col not in ocols:
+                self.conn.execute(f"ALTER TABLE outbox ADD COLUMN {col} {typ}")
                 self.conn.commit()
 
     def get(self, job_id: int) -> Job:
