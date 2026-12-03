@@ -20,7 +20,6 @@ import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const WRITE_TOOLS = ["bash", "powershell", "edit", "write"] as const;
 const READ_TOOLS = ["read", "grep", "find", "ls"] as const;
 
 function realpathOrSelf(p: string): string {
@@ -40,15 +39,24 @@ export default function (pi: ExtensionAPI) {
 			// a symlink, and the copy can sit under it.
 			root = realpathOrSelf(resolve(ctx.cwd));
 		}
-		for (const name of WRITE_TOOLS) {
-			if (isToolCallEventType(name, event)) {
-				return {
-					block: true,
-					reason:
-						`turn-guard: '${name}' is unavailable in scoping/planning turns — ` +
-						"they are read-only over the workspace copy; your output is the typed final response",
-				};
+		// Deny-by-default: anything outside the four read-only built-ins is
+			// blocked — the known write tools AND any custom/codemode/MCP tool
+			// that configuration drift might one day declare. One exception
+			// carved out below: zeroshot's session-injected typed-output tool,
+			// which is the turn's designed egress and carries no workspace or
+			// credential access at all.
+		const toolName = (event as { toolName?: string }).toolName ?? "";
+		const isReadTool = (READ_TOOLS as readonly string[]).includes(toolName);
+		if (!isReadTool) {
+			if (toolName.toLowerCase().replace(/_/g, "") === "structuredoutput") {
+				return undefined;
 			}
+			return {
+				block: true,
+				reason:
+					`turn-guard: '${toolName}' is unavailable in scoping/planning turns — ` +
+					"they are read-only over the workspace copy; your output is the typed final response",
+			};
 		}
 		for (const name of READ_TOOLS) {
 			if (isToolCallEventType(name, event)) {
