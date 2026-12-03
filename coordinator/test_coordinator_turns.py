@@ -747,6 +747,33 @@ class TurnReviewFixesTest(CoordinatorHarness):
         self.force_tick()
         self.assertEqual(self.turn_dispatch_count(), 2)   # now it may run
 
+    # -- finding 8 (worker side): turn-stop on an unbound receipt reconciles
+    # by key first — the admitted-but-unbound run must be found and stopped,
+    # not abandoned blind.
+    def test_stop_reconciles_unbound_submission_before_stopping(self):
+        job = self._scoping_job()
+        turn = self.remote_turn(job, 1)
+        # Simulate the crash window: submission admitted worker-side (the
+        # executor ledger holds the key) but the receipt never bound it.
+        receipt = json.loads((turn / "receipt.json").read_text())
+        receipt["state"] = "submitting"
+        receipt.pop("runId", None)
+        (turn / "receipt.json").write_text(json.dumps(receipt))
+        self.clear_issue_lists()
+        self.set_issue_view(7, labels=[], state="OPEN")
+        self.coord.poll_intake(force=True)   # parks -> retires -> turn-stop
+        # The stop verb replayed the frozen submission, binding the SAME run
+        # id the executor ledger already held — and then force-stopped THAT
+        # run. Before the fix the receipt was closed blind and the run lived.
+        stopped = self.remote / "zsdb" / ".stopped"
+        self.assertTrue(stopped.exists(),
+                        "nothing was force-stopped — the zombie survived")
+        self.assertIn("run-", stopped.read_text())
+        # And the retirement confirms terminal on the next pass.
+        self.force_tick()
+        job = self.coord.db.get(job.id)
+        self.assertIsNone(job.turn_key)
+
     # -- finding 2: entering a stage dispatches its first turn even when the
     # shared cursor is already committed by an earlier stage.
     def test_stage_swap_dispatches_planning_first_turn(self):
