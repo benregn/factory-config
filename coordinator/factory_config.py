@@ -52,6 +52,19 @@ class Config:
                                            # needs-decision
     rework_submit_seconds: int = 600       # REWORKING with no new run id after
                                            # this long -> needs-decision
+    scope_label: str = "factory:scope"
+    plan_label: str = "factory:plan"
+    max_turn_failures: int = 3             # consecutive failed/unusable turns
+                                           # before needs-decision
+    turn_deadline_minutes: int = 60        # a turn run exceeding this is
+                                           # force-stopped and counts failed
+    turn_fast_seconds: int = 10            # comment poll cadence while a
+                                           # conversation is hot
+    turn_hot_seconds: int = 300            # latest comment younger than this
+                                           # keeps the fast window open
+    stage_conflict_seconds: int = 300      # an ambiguous stage-label set must
+                                           # persist this long before the one
+                                           # conflict comment
 
     @staticmethod
     def _load_env_file() -> None:
@@ -116,4 +129,16 @@ class Config:
             max_rework=int(env.get("FACTORY_CONTROL_MAX_REWORK", "3")),
             rework_submit_seconds=int(
                 env.get("FACTORY_CONTROL_REWORK_SUBMIT_SECONDS", "600")),
+            scope_label=env.get("FACTORY_CONTROL_SCOPE_LABEL", "factory:scope"),
+            plan_label=env.get("FACTORY_CONTROL_PLAN_LABEL", "factory:plan"),
+            max_turn_failures=int(
+                env.get("FACTORY_CONTROL_MAX_TURN_FAILURES", "3")),
+            turn_deadline_minutes=int(
+                env.get("FACTORY_CONTROL_TURN_DEADLINE_MINUTES", "60")),
+            turn_fast_seconds=int(
+                env.get("FACTORY_CONTROL_TURN_FAST_SECONDS", "10")),
+            turn_hot_seconds=int(
+                env.get("FACTORY_CONTROL_TURN_HOT_SECONDS", "300")),
+            stage_conflict_seconds=int(
+                env.get("FACTORY_CONTROL_STAGE_CONFLICT_SECONDS", "300")),
         )

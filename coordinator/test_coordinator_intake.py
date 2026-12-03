@@ -264,8 +264,9 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.coord.tick()  # inside poll_seconds -> no second list call
         second = len([l for l in self.gh_log.read_text().splitlines()
                       if "issue list" in l])
-        self.assertEqual(first, 1)
-        self.assertEqual(second, 1)
+        # One list call per stage label per poll — scope, plan, ready.
+        self.assertEqual(first, 3)
+        self.assertEqual(second, 3)
 
     def test_poll_gh_failure_defers_without_crash(self):
         os.environ["STUB_FAIL"] = "issue-list"

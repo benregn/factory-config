@@ -1,0 +1,24 @@
+{
+  "size": "__SIZE__",
+  "harness": "pi",
+  "provider": "__PI_PROVIDER__",
+  "workspaceCheckpoints": false,
+  "nodes": {
+    "turn": {
+      "kind": "agent",
+      "model": "__PI_MODEL__",
+      "effort": "__PI_EFFORT__",
+      "sessionScope": "execution",
+      "harnessConfig": {
+        "args": [
+          "--no-skills",
+          "--skill", "__FACTORY_HOME__/resources/skills/__TURN_SKILL__",
+          "--no-mcp",
+          "--no-approve",
+          "--no-prompt-templates",
+          "--no-themes"
+        ]
+      }
+    }
+  }
+}

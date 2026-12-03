@@ -1,0 +1,269 @@
+{
+  "profile": "openengine.graph.full/v1",
+  "initialInput": {
+    "kind": "record",
+    "fields": {
+      "stage": {
+        "type": {
+          "kind": "enum",
+          "values": [
+            "planning",
+            "scoping"
+          ]
+        },
+        "required": true
+      },
+      "task": {
+        "type": {
+          "kind": "string"
+        },
+        "required": true
+      }
+    }
+  },
+  "policy": {
+    "policy": "policy.native-v2@1",
+    "default": "deny"
+  },
+  "root": {
+    "kind": "seq",
+    "name": "run",
+    "state": {
+      "kind": "record",
+      "fields": {
+        "stage": {
+          "type": {
+            "kind": "enum",
+            "values": [
+              "planning",
+              "scoping"
+            ]
+          },
+          "required": true
+        },
+        "task": {
+          "type": {
+            "kind": "string"
+          },
+          "required": true
+        },
+        "body": {
+          "type": {
+            "kind": "string"
+          },
+          "required": true
+        },
+        "comment": {
+          "type": {
+            "kind": "string"
+          },
+          "required": true
+        }
+      }
+    },
+    "promotedStatePaths": [],
+    "children": [
+      {
+        "kind": "step",
+        "name": "turn",
+        "worker": "builtin.agent.worker@1",
+        "instructions": "Perform exactly one factory planning-stage turn. The input carries the stage (scoping or planning) and a frozen brief: the issue, its current body, and the comment thread with the new batch marked. Your stage skill (factory-scoping or factory-planning) is authoritative \u2014 follow it exactly. The workspace is a read-only copy of the target repository at the default branch: read it to ground your judgment, never write to it, never use git or GitHub write operations. End with the response contract your skill specifies: one JSON object as your final message.",
+        "input": {
+          "kind": "record",
+          "fields": {
+            "stage": {
+              "type": {
+                "kind": "enum",
+                "values": [
+                  "planning",
+                  "scoping"
+                ]
+              },
+              "required": true
+            },
+            "task": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "output": {
+          "kind": "record",
+          "fields": {
+            "body": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "comment": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "inputBindings": [
+          {
+            "target": [
+              "stage"
+            ],
+            "value": {
+              "source": "state",
+              "path": [
+                "stage"
+              ]
+            }
+          },
+          {
+            "target": [
+              "task"
+            ],
+            "value": {
+              "source": "state",
+              "path": [
+                "task"
+              ]
+            }
+          }
+        ],
+        "writeBindings": [
+          {
+            "target": [
+              "body"
+            ],
+            "value": {
+              "node": "turn",
+              "channel": "out",
+              "path": [
+                "body"
+              ]
+            }
+          },
+          {
+            "target": [
+              "comment"
+            ],
+            "value": {
+              "node": "turn",
+              "channel": "out",
+              "path": [
+                "comment"
+              ]
+            }
+          }
+        ],
+        "attempts": 1
+      },
+      {
+        "kind": "choice",
+        "name": "turn_result",
+        "state": {
+          "kind": "record",
+          "fields": {
+            "stage": {
+              "type": {
+                "kind": "enum",
+                "values": [
+                  "planning",
+                  "scoping"
+                ]
+              },
+              "required": true
+            },
+            "task": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "body": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "comment": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "promotedStatePaths": [],
+        "branches": [
+          {
+            "when": {
+              "kind": "in",
+              "value": {
+                "name": "turn",
+                "source": "error",
+                "field": null
+              },
+              "labels": [
+                "crash",
+                "malformed",
+                "refusal",
+                "timeout"
+              ]
+            },
+            "node": {
+              "kind": "fail",
+              "name": "turn_failed",
+              "reason": "turn_failed"
+            }
+          }
+        ],
+        "otherwise": {
+          "kind": "succeed",
+          "name": "done",
+          "output": {
+            "kind": "record",
+            "fields": {
+              "body": {
+                "type": {
+                  "kind": "string"
+                },
+                "required": true
+              },
+              "comment": {
+                "type": {
+                  "kind": "string"
+                },
+                "required": true
+              }
+            }
+          },
+          "bindings": [
+            {
+              "target": [
+                "body"
+              ],
+              "value": {
+                "source": "state",
+                "path": [
+                  "body"
+                ]
+              }
+            },
+            {
+              "target": [
+                "comment"
+              ],
+              "value": {
+                "source": "state",
+                "path": [
+                  "comment"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

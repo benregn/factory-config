@@ -29,7 +29,7 @@ class CoordinatorHarness(unittest.TestCase):
         self._env = {}
         for k in ("REMOTE_ROOT", "SSH_LOG", "GH_LOG", "GH_FIXTURES",
                   "MINT_LOG", "STUB_FAIL", "STUB_ZS_MAJOR", "ZS_STOP_LANDS",
-                  "GH_PR_STATE", "GH_PR_HEAD"):
+                  "GH_PR_STATE", "GH_PR_HEAD", "GIT_LOG", "ZS_STATUS"):
             self._env[k] = os.environ.get(k)
 
         self.tmp = tempfile.TemporaryDirectory()
@@ -47,7 +47,10 @@ class CoordinatorHarness(unittest.TestCase):
         stub_bins.mkdir()
         write_exe(stub_bins / "zeroshot", FAKE_ZEROSHOT)
         write_exe(stub_bins / "gh", FAKE_GH_DONE)
+        write_exe(stub_bins / "git", FAKE_GIT)
         impl = Path(__file__).parent.parent / "libexec" / "factory_job.py"
+        turn_impl = Path(__file__).parent.parent / "libexec" / "factory_turn.py"
+        factory_home = Path(__file__).parent.parent
         self.ssh_log = root / "ssh.log"
         self.gh_log = root / "gh.log"
         self.mint_log = root / "mint.log"
@@ -63,6 +66,8 @@ class CoordinatorHarness(unittest.TestCase):
             ssh_bin=write_exe(
                 bins / "ssh",
                 FAKE_SSH.replace("@FACTORY_JOB@", str(impl))
+                        .replace("@FACTORY_TURN@", str(turn_impl))
+                        .replace("@FACTORY_HOME@", str(factory_home))
                         .replace("@STUB_BIN@", str(stub_bins))),
             mint_bin=write_exe(bins / "mint", FAKE_MINT),
             app_id="1", installation_id="2", app_key="/k",
@@ -124,8 +129,22 @@ class CoordinatorHarness(unittest.TestCase):
         (self.fixtures / f"pr-{num}.json").write_text(json.dumps(
             {"state": "OPEN", "files": [{"path": p} for p in paths]}))
 
-    def set_issue_list(self, issues=()) -> None:
-        (self.fixtures / "issue_list.json").write_text(json.dumps(list(issues)))
+    # Stage labels as the fake gh names its per-label list fixtures:
+    # non-alphanumerics stripped (`factory:ready` -> `factoryready`).
+    STAGE_FILES = {"ready": "factoryready", "scope": "factoryscope",
+                   "plan": "factoryplan"}
+
+    def set_issue_list(self, issues=(), label: str = "ready") -> None:
+        """Populate one stage label's list. The ready list is what the
+        pre-planning tests mean by 'the labeled issues'; scope/plan lists
+        default to empty unless a test fills them."""
+        safe = self.STAGE_FILES[label]
+        (self.fixtures / f"issue_list_{safe}.json").write_text(
+            json.dumps(list(issues)))
+
+    def clear_issue_lists(self) -> None:
+        for safe in self.STAGE_FILES.values():
+            (self.fixtures / f"issue_list_{safe}.json").write_text("[]")
 
     def set_feedback(self, reviews=(), pull_comments=(),
                      issue_comments=()) -> None:
@@ -170,6 +189,18 @@ class CoordinatorHarness(unittest.TestCase):
         os.environ["STUB_ZS_MAJOR"] = "16"
         return self.drive_to_review(pr_num, head="factory/issue-5-a1")
 
+    def force_tick(self) -> None:
+        """tick() with the intake poll forced — tests never wait out
+        poll_seconds between steps."""
+        self.coord._last_poll = 0
+        self.coord.tick()
+
+    def turn_dispatch_count(self) -> int:
+        """How many `factory turn` dispatches crossed the wire — the stdin
+        capture files are numbered per dispatch."""
+        count = self.remote / "turn-stdin.count"
+        return int(count.read_text()) if count.exists() else 0
+
     def ssh_calls(self, needle: str = "") -> list[str]:
         if not self.ssh_log.exists():
             return []
@@ -191,6 +222,44 @@ class CoordinatorHarness(unittest.TestCase):
         reference is stale after any tick."""
         return self.coord.db.get(job.id)
 
-    def issue(self, number, title="t", body="b"):
+    def issue(self, number, title="t", body="b", labels=("factory:ready",)):
         return {"number": number, "id": f"I_{number}", "title": title,
-                "body": body, "url": f"https://github.com/o/r/issues/{number}"}
+                "body": body, "url": f"https://github.com/o/r/issues/{number}",
+                "labels": [{"name": l} for l in labels]}
+
+    def set_issue_view(self, number: int, title="t", body="b",
+                       labels=("factory:ready",), state="OPEN") -> None:
+        """Per-number `issue view` fixture — the vanish probe and the turn
+        dispatch freeze read these."""
+        (self.fixtures / f"issue-{number}.json").write_text(json.dumps(
+            {"number": number, "id": f"I_{number}", "title": title,
+             "body": body, "state": state,
+             "url": f"https://github.com/o/r/issues/{number}",
+             "labels": [{"name": l} for l in labels]}))
+
+    def set_issue_comments(self, number: int, comments=()) -> None:
+        (self.fixtures / f"issue_comments_{number}.json").write_text(
+            json.dumps(list(comments)))
+
+    def ic(self, id: int, login="benregn", assoc="OWNER", body="note",
+           bot=False, created="2024-01-02T00:00:00Z") -> dict:
+        """An issue-thread comment in REST shape."""
+        return {"id": id, "body": body,
+                "user": {"login": login, "type": "Bot" if bot else "User"},
+                "author_association": assoc, "created_at": created}
+
+    def remote_turn(self, job, seq: int) -> Path:
+        key = f"{job.submission_key}-t{seq}"
+        return self.remote / "home/.local/state/factory/turns" / key
+
+    def turn_terminal(self, job, seq: int, body="", comment="",
+                      status="succeeded") -> None:
+        """Bind the fake executor verdict for a turn: terminal success with
+        the typed output, or another terminal status."""
+        term: dict = {"status": status}
+        if status == "succeeded":
+            term["output"] = {"body": body, "comment": comment}
+        d = self.remote_turn(job, seq)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".status").write_text(json.dumps(
+            {"status": {"phase": "finished", "terminalResult": term}}))
