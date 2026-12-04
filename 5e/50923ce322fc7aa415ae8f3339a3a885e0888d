@@ -1,0 +1,38 @@
+coordinator/coordinator.py
+  s_617b1620074341::t_102b8aaa288558 67
+  s_617b1620074341::t_6154d887205901 113
+  s_617b1620074341::t_31cc721a8bd2d5 61-63,65-66,68,73,76-83,85,88-91,93-112,114-124,127
+runtime/factory-turn.graph.json
+  s_617b1620074341::t_09359ae8a1638e 70
+coordinator/test_coordinator_turns.py
+  s_617b1620074341::t_9ed9f529fc0d87 286-289,298-301,1369-1417
+  s_617b1620074341::t_f8a6416bf705a0 1120-1149
+libexec/factory_turn.py
+  s_617b1620074341::t_fe7ec21e92485e 729-749,792-802,846-847
+  s_617b1620074341::t_c5869a161689d1 825-827
+  s_617b1620074341::t_47f51f8742615e 493
+  s_617b1620074341::t_fb9dec35090f09 514-517,520-591,593-594,597-598,600
+  s_617b1620074341::t_10fd37c52c09b9 823-824,828-830,832-845,848-866,868-870,873-874,876
+  s_617b1620074341::t_f1681b8e022be6 465-477
+  s_617b1620074341::t_7babce43991d93 642-643,650-666
+docs/coordinator.md
+  s_617b1620074341::t_c9cef22d3510e6 348-350,457-460
+libexec/factory_files.py
+  s_617b1620074341::t_74a0d624131934 5,52-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5e50923ce322fc7aa415ae8f3339a3a885e0888d",
+  "prompts": {},
+  "sessions": {
+    "s_617b1620074341": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24109-6dd9-7444-8aef-2ac924c0fc2a",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
