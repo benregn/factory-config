@@ -1,0 +1,29 @@
+docs/go-rewrite-evaluation.md
+  s_202d3e85f1f7c8::t_8a707912fc0f7a 1-130
+docs/agentsview-reuse-investigation.md
+  s_656fdc44df013d::t_7d984cdffbf183 1-138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a1aaacc1d36de0568d1ab0eeed6b6fd4d479ea7f",
+  "prompts": {},
+  "sessions": {
+    "s_202d3e85f1f7c8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1fd76-361e-77a0-8455-038ab194b289",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    },
+    "s_656fdc44df013d": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a20a83-7203-7741-a1e4-dda5142b1267",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
