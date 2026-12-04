@@ -1,0 +1,25 @@
+coordinator/test_turn_guard.py
+  s_617b1620074341::t_d6d332c5303ff8 1-37
+resources/extensions/turn-guard.ts
+  s_617b1620074341::t_8dea21ccc68fa4 37-38,93,95
+  s_617b1620074341::t_9868f0a8fd1e50 15-23,28-36,39-63,65-71,73,75-76,78,82-92,94,96-134,136,139-144,147-153,164-188
+resources/extensions/turn-guard.test.ts
+  s_617b1620074341::t_3126996745ef12 25-26,78,81,86
+  s_617b1620074341::t_519d2133db9c40 1-24,27-77,79-80,82-85,87-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0ef2b49adaa736286c348f2d27519ba40bd70492",
+  "prompts": {},
+  "sessions": {
+    "s_617b1620074341": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24109-6dd9-7444-8aef-2ac924c0fc2a",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
