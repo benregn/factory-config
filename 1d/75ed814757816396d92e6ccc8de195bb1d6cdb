@@ -1,0 +1,126 @@
+.agents/skills/code-migration/SKILL.md
+  h_9889e896d9694b 1-69
+AGENTS.md
+  h_9889e896d9694b 1-87
+migration-kit/.gitignore
+  h_9889e896d9694b 1-5
+migration-kit/LICENSE
+  h_9889e896d9694b 1-201
+migration-kit/README.md
+  h_9889e896d9694b 1-228
+migration-kit/RUN-NOTES.md
+  h_9889e896d9694b 1-179
+migration-kit/examples/run1-toml/README.md
+  h_9889e896d9694b 1-5
+migration-kit/examples/run1-toml/RULEBOOK.md
+  h_9889e896d9694b 1-79
+migration-kit/examples/run1-toml/audit-notes.md
+  h_9889e896d9694b 1-7
+migration-kit/examples/run1-toml/diff-report.md
+  h_9889e896d9694b 1-56
+migration-kit/examples/run1-toml/inventory.tsv
+  h_9889e896d9694b 1-21
+migration-kit/examples/run1-toml/node_side.mjs
+  h_9889e896d9694b 1-23
+migration-kit/examples/run1-toml/py_side.py
+  h_9889e896d9694b 1-19
+migration-kit/examples/run1-toml/selection.md
+  h_9889e896d9694b 1-11
+migration-kit/fixtures/c/bar.h
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/c/expected_cycles.txt
+  h_9889e896d9694b 1-2
+migration-kit/fixtures/c/expected_edges.tsv
+  h_9889e896d9694b 1-4
+migration-kit/fixtures/c/expected_order.txt
+  h_9889e896d9694b 1-3
+migration-kit/fixtures/c/foo.h
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/c/main.c
+  h_9889e896d9694b 1-7
+migration-kit/fixtures/c/vendor/vendored.h
+  h_9889e896d9694b 1
+migration-kit/fixtures/python/expected_cycles.txt
+  h_9889e896d9694b 1-2
+migration-kit/fixtures/python/expected_edges.tsv
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/python/expected_manifest.tsv
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/python/expected_order.txt
+  h_9889e896d9694b 1-3
+migration-kit/fixtures/python/generated/gen.py
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/python/pkg/__init__.py
+  h_9889e896d9694b 1-6
+migration-kit/fixtures/python/pkg/a.py
+  h_9889e896d9694b 1-8
+migration-kit/fixtures/python/pkg/b.py
+  h_9889e896d9694b 1-9
+migration-kit/fixtures/python/pkg/c.py
+  h_9889e896d9694b 1-7
+migration-kit/fixtures/ts/dist/gen.js
+  h_9889e896d9694b 1-4
+migration-kit/fixtures/ts/expected_cycles.txt
+  h_9889e896d9694b 1-2
+migration-kit/fixtures/ts/expected_edges.tsv
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/ts/expected_order.txt
+  h_9889e896d9694b 1-3
+migration-kit/fixtures/ts/src/a.ts
+  h_9889e896d9694b 1-7
+migration-kit/fixtures/ts/src/b.ts
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/ts/src/c.ts
+  h_9889e896d9694b 1-5
+migration-kit/fixtures/ts/src/util/index.ts
+  h_9889e896d9694b 1-3
+migration-kit/prompts/00-feasibility.md
+  h_9889e896d9694b 1-80
+migration-kit/prompts/00b-judge-setup.md
+  h_9889e896d9694b 1-70
+migration-kit/prompts/01-dependency-map.md
+  h_9889e896d9694b 1-75
+migration-kit/prompts/02-gap-inventory.md
+  h_9889e896d9694b 1-77
+migration-kit/prompts/03-stress-test.md
+  h_9889e896d9694b 1-94
+migration-kit/prompts/04-translation-kickoff.md
+  h_9889e896d9694b 1-63
+migration-kit/prompts/05-survey-build.md
+  h_9889e896d9694b 1-52
+migration-kit/prompts/06-post-parity.md
+  h_9889e896d9694b 1-34
+migration-kit/scripts/build_daemon.sh
+  h_9889e896d9694b 1-124
+migration-kit/scripts/depmap_c.py
+  h_9889e896d9694b 1-149
+migration-kit/scripts/depmap_python.py
+  h_9889e896d9694b 1-211
+migration-kit/scripts/depmap_ts.mjs
+  h_9889e896d9694b 1-134
+migration-kit/scripts/make_manifest.py
+  h_9889e896d9694b 1-76
+migration-kit/scripts/queue_runner.mjs
+  h_9889e896d9694b 1-100
+migration-kit/skill/SKILL.md
+  h_9889e896d9694b 1-69
+migration-kit/templates/RULEBOOK.md
+  h_9889e896d9694b 1-134
+migration-kit/templates/inventory.tsv
+  h_9889e896d9694b 1-5
+migration-kit/templates/settings.README.md
+  h_9889e896d9694b 1-57
+migration-kit/templates/settings.json
+  h_9889e896d9694b 1-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1d75ed814757816396d92e6ccc8de195bb1d6cdb",
+  "prompts": {},
+  "humans": {
+    "h_9889e896d9694b": {
+      "author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
