@@ -1,0 +1,25 @@
+docs/coordinator.md
+  s_617b1620074341::t_f94b33595f8377 399-404
+coordinator/coordinator.py
+  s_617b1620074341::t_27ecea52b8a88b 59-65
+  s_617b1620074341::t_f2645e0675b395 1069-1074,1080-1085
+coordinator/test_coordinator_turns.py
+  s_617b1620074341::t_e4a85d3eea9647 1060-1108,1110-1112
+  s_617b1620074341::t_b1b0453c35a6b2 1109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4b7411c8b77bb18a9192ed63dfd18a6b35705bcf",
+  "prompts": {},
+  "sessions": {
+    "s_617b1620074341": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24109-6dd9-7444-8aef-2ac924c0fc2a",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
