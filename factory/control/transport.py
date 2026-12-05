@@ -60,6 +60,7 @@ class Runner:
             capture_output=True,
             text=True,
             timeout=timeout or self.cfg.ssh_timeout,
+            check=False,
         )
 
     def ssh(
@@ -155,6 +156,7 @@ class Runner:
                 capture_output=True,
                 text=True,
                 timeout=self.cfg.api_timeout,
+                check=False,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
             raise TransientError(f"mint: {e}") from e
@@ -183,6 +185,7 @@ class Runner:
                 input=stdin,
                 timeout=timeout or self.cfg.api_timeout,
                 env={**os.environ, **env_overrides},
+                check=False,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
             raise TransientError(f"gh: {e}") from e

@@ -290,7 +290,7 @@ class Server:
         os.environ.update(env)
         self.dash = dashboard.Dash(Config.from_env())
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
-        self.srv.dash = self.dash
+        self.srv.dash = self.dash  # ty: ignore[missing-attribute]
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
@@ -314,7 +314,7 @@ class Server:
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
-    def wait_action(self, seq: int, timeout: float = 10) -> dashboard.Action:
+    def wait_action(self, seq: int, timeout: float = 10) -> dashboard.Action | None:
         a = self.dash.actions.get(seq)
         deadline = time.time() + timeout
         while a and a.status in ("queued", "running") and time.time() < deadline:
@@ -356,6 +356,8 @@ class DashboardHarness(unittest.TestCase):
         )
 
     def confirm_token(self, body: str) -> str:
-        return re.search(r'name="confirm_id" value="([^"]+)"', body).group(1)
+        m = re.search(r'name="confirm_id" value="([^"]+)"', body)
+        assert m is not None
+        return m.group(1)
 
     # ------------------------------------------------------------- reads --

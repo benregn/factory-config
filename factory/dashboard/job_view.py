@@ -28,10 +28,11 @@ def job_detail(j, job_id, detail, nonce):
         else:
             receipt = snap.get("receipt") or {}
             meta = snap.get("meta") or {}
-            rows = []
-            for k in ("state", "runId", "submissionKey", "note", "updatedAt"):
-                if receipt.get(k):
-                    rows.append((f"receipt.{k}", esc(receipt[k])))
+            rows = [
+                (f"receipt.{k}", esc(receipt[k]))
+                for k in ("state", "runId", "submissionKey", "note", "updatedAt")
+                if receipt.get(k)
+            ]
             for k in (
                 "featureBranch",
                 "deliveryHead",
@@ -40,7 +41,7 @@ def job_detail(j, job_id, detail, nonce):
                 "createdAt",
             ):
                 if meta.get(k):
-                    rows.append((k, esc(meta[k])))
+                    rows.extend([(k, esc(meta[k]))])
             if not rows:
                 rows.append(("files", "no receipt/meta yet"))
             snap_html = (

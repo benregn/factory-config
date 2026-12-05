@@ -89,7 +89,7 @@ class ActionQueue:
             except (FactoryError, TransientError, ValueError) as e:
                 a.output = str(e)
                 a.status = "failed"
-            except Exception as e:  # a verb bug must not kill the thread
+            except Exception as e:  # noqa: BLE001 — a verb bug must not kill the thread
                 a.output = f"unexpected: {e!r}"
                 a.status = "failed"
             a.ended = utcnow()

@@ -1,3 +1,10 @@
+import json
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
 from factory_job_test_support import *
 
 
@@ -105,6 +112,7 @@ fi
             capture_output=True,
             text=True,
             env=self.env,
+            check=False,
         )
 
     def test_bump_refuses_unrelated_staged_changes(self):
@@ -143,6 +151,7 @@ fi
                 "main:unrelated.txt",
             ],
             capture_output=True,
+            check=False,
         )
         self.assertNotEqual(p2.returncode, 0)
 
@@ -280,6 +289,7 @@ esac
             capture_output=True,
             text=True,
             env=env,
+            check=False,
         )
 
     def _logged_systemctl(self) -> str:

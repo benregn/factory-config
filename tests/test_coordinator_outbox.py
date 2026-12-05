@@ -18,11 +18,13 @@ class CoordinatorOutboxTest(CoordinatorHarness):
         )
         self.coord.tick()
         posts = [
-            l
-            for l in self.gh_log.read_text().splitlines()
-            if "POST" in l and "comments" in l
+            line
+            for line in self.gh_log.read_text().splitlines()
+            if "POST" in line and "comments" in line
         ]
-        patches = [l for l in self.gh_log.read_text().splitlines() if "PATCH" in l]
+        patches = [
+            line for line in self.gh_log.read_text().splitlines() if "PATCH" in line
+        ]
         self.assertEqual(len(posts), 1)  # one comment created
         self.assertGreaterEqual(len(patches), 1)  # later updates PATCH it
         job = self.coord.db.jobs_in(State.AWAITING_REVIEW)[0]

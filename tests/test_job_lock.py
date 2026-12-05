@@ -1,5 +1,11 @@
 import fcntl
 import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
 
 from factory_job_test_support import *
 
@@ -32,6 +38,7 @@ class JobLockTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env=self.env,
+            check=False,
         )
 
     def _job_lock(self, *args: str) -> subprocess.CompletedProcess:

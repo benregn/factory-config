@@ -109,7 +109,7 @@ def overview(
             )
 
     # The coordinator's own log mirror — what it saw and decided. Newest
-    # first; runs of the identical line (idle polls) collapse to ×N.
+    # first; runs of the identical line (idle polls) collapse to ×N.  # noqa: RUF003
     groups: list[list] = []
     for e in events():
         if groups and groups[-1][0] == e["line"]:
@@ -122,7 +122,7 @@ def overview(
             "<h2>activity</h2><table>"
             + "".join(
                 f"<tr><td class='mut'>{ago(at)}</td><td>{esc(line)}"
-                + (f" <span class='mut'>×{n}</span>" if n > 1 else "")
+                + (f" <span class='mut'>×{n}</span>" if n > 1 else "")  # noqa: RUF001 — deliberate UI glyph
                 + "</td></tr>"
                 for line, n, at in groups[:30]
             )

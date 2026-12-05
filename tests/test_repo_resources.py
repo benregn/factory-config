@@ -1,3 +1,10 @@
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
 from factory_job_test_support import *
 
 
@@ -17,6 +24,7 @@ class RepoResourcesTest(unittest.TestCase):
             [sys.executable, "-m", IMPL, "repo-resources", str(self.ws)],
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def _skill(self, rel: str, frontmatter: str = "") -> Path:
@@ -220,7 +228,7 @@ class RepoResourcesTest(unittest.TestCase):
             {"extensions": {}},
             [1, 2],
         ):
-            self._manifest(bad)
+            self._manifest(bad)  # ty: ignore[invalid-argument-type] — deliberate bad input
             p = self._resolve()
             self.assertEqual(p.returncode, 1, bad)
             self.assertIn("factory.json", p.stderr, bad)
@@ -275,6 +283,7 @@ class RepoResourcesTest(unittest.TestCase):
             [sys.executable, "-m", IMPL, "repo-resources", str(self.ws / "gone")],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(p.returncode, 1)
         self.assertIn("not a directory", p.stderr)

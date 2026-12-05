@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from test_support import *
+from worker_test_stubs import FAKE_ZEROSHOT
 
 from factory.control.coordinator import (
     delivery_head_branch,
@@ -95,6 +96,7 @@ class FactoryRunEnvTest(unittest.TestCase):
             text=True,
             env=self.env,
             cwd=str(self.checkout),
+            check=False,
         )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         admitted_env = dict(
@@ -142,24 +144,24 @@ class FactoryRunEnvTest(unittest.TestCase):
         checkout = self.root / name
         checkout.mkdir()
         git = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(checkout)]
-        subprocess.run(git + ["init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run([*git, "init", "-b", "main"], check=True, capture_output=True)
         subprocess.run(
-            git + ["commit", "--allow-empty", "-m", "x"],
+            [*git, "commit", "--allow-empty", "-m", "x"],
             check=True,
             capture_output=True,
         )
         subprocess.run(
-            git + ["remote", "add", "origin", "https://github.com/o/r"],
+            [*git, "remote", "add", "origin", "https://github.com/o/r"],
             check=True,
             capture_output=True,
         )
         subprocess.run(
-            git + ["update-ref", "refs/remotes/origin/main", "HEAD"],
+            [*git, "update-ref", "refs/remotes/origin/main", "HEAD"],
             check=True,
             capture_output=True,
         )
         subprocess.run(
-            git + ["switch", "-c", "factory/test", "--track", "origin/main"],
+            [*git, "switch", "-c", "factory/test", "--track", "origin/main"],
             check=True,
             capture_output=True,
         )
@@ -181,6 +183,7 @@ class FactoryRunEnvTest(unittest.TestCase):
             text=True,
             env=env,
             cwd=str(cwd or self.checkout),
+            check=False,
         )
 
     def test_bad_run_config_does_not_create_job(self):
@@ -209,6 +212,7 @@ class FactoryRunEnvTest(unittest.TestCase):
             text=True,
             env=self.env,
             cwd=self.checkout,
+            check=False,
         )
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("invalid issue URL", p.stderr)
@@ -249,6 +253,7 @@ class FactoryRunEnvTest(unittest.TestCase):
             text=True,
             env=env,
             cwd=self.root,
+            check=False,
         )
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("locked by run", p.stderr)
@@ -411,7 +416,7 @@ class FactoryRunEnvTest(unittest.TestCase):
         # flags (additive append, never a replacement).
         for node_args in args.values():
             self.assertEqual(node_args[0], "--no-skills", node_args)
-        pairs = list(zip(args["worker"], args["worker"][1:]))
+        pairs = list(zip(args["worker"], args["worker"][1:], strict=False))
         self.assertIn(("--skill", bar), pairs)
         self.assertIn(("--extension", ext), pairs)
         self.assertIn("3 resource(s)", p.stdout + p.stderr)

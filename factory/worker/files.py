@@ -15,7 +15,10 @@ def utcnow() -> str:
 def _json_file(p: Path) -> Any:
     try:
         return json.loads(p.read_text())
-    except OSError, json.JSONDecodeError:
+    except (
+        OSError,
+        json.JSONDecodeError,
+    ):
         return None
 
 

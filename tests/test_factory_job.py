@@ -1,4 +1,11 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+
 from factory_job_test_support import *
+from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT
 
 
 class FactoryJobContractTest(unittest.TestCase):
@@ -12,7 +19,11 @@ class FactoryJobContractTest(unittest.TestCase):
             "print(build_observation(p, Ctx(p))['contract'])"
         )
         result = subprocess.run(
-            [sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True
+            [sys.executable, "-c", code],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "factory.job/v1")
@@ -96,6 +107,7 @@ class FactoryJobContractTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env={**self.env, **extra_env},
+            check=False,
         )
 
     def _observe(self, job: Path, **env) -> dict:
@@ -115,7 +127,10 @@ class FactoryJobContractTest(unittest.TestCase):
         # Human-render lines must never reach stdout — PASS/note went to
         # stderr so the contract is the only stdout payload.
         self.assertTrue(obs["observedAt"].endswith("Z"))
-        self.assertNotIn("PASS", ((FIXTURES and obs) and obs.get("note")) or "")
+        self.assertNotIn(
+            "PASS",
+            ((FIXTURES and obs) and obs.get("note")) or "",  # ty: ignore[invalid-argument-type]
+        )
 
     def test_observe_active_run_contract_fields(self):
         job = self._job()

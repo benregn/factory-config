@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from test_support import *
+from worker_test_stubs import FAKE_ZEROSHOT
 
 
 class FactoryReworkEnvTest(unittest.TestCase):
@@ -117,6 +118,7 @@ class FactoryReworkEnvTest(unittest.TestCase):
             text=True,
             env=env,
             cwd=str(self.checkout),
+            check=False,
         )
 
     def _rework(self, env: dict) -> subprocess.CompletedProcess:
@@ -131,6 +133,7 @@ class FactoryReworkEnvTest(unittest.TestCase):
             text=True,
             env=env,
             cwd=str(self.checkout),
+            check=False,
         )
 
     def _job_after_run(self, env: dict) -> Path:

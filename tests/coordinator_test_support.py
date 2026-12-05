@@ -12,8 +12,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from test_support import *
+from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT
 
 from factory.control.coordinator import (
     Config,
@@ -159,7 +161,7 @@ class CoordinatorHarness(unittest.TestCase):
 
     # Stage labels as the fake gh names its per-label list fixtures:
     # non-alphanumerics stripped (`factory:ready` -> `factoryready`).
-    STAGE_FILES = {
+    STAGE_FILES: ClassVar[dict[str, str]] = {
         "ready": "factoryready",
         "scope": "factoryscope",
         "plan": "factoryplan",
@@ -246,7 +248,7 @@ class CoordinatorHarness(unittest.TestCase):
         if not self.ssh_log.exists():
             return []
         lines = self.ssh_log.read_text().splitlines()
-        return [l for l in lines if needle in l]
+        return [line for line in lines if needle in line]
 
     def remote_job(self, job) -> Path:
         name = job.submission_key
@@ -270,7 +272,7 @@ class CoordinatorHarness(unittest.TestCase):
             "title": title,
             "body": body,
             "url": f"https://github.com/o/r/issues/{number}",
-            "labels": [{"name": l} for l in labels],
+            "labels": [{"name": line} for line in labels],
         }
 
     def set_issue_view(
@@ -287,7 +289,7 @@ class CoordinatorHarness(unittest.TestCase):
                     "body": body,
                     "state": state,
                     "url": f"https://github.com/o/r/issues/{number}",
-                    "labels": [{"name": l} for l in labels],
+                    "labels": [{"name": line} for line in labels],
                 }
             )
         )

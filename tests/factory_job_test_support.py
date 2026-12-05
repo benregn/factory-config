@@ -13,6 +13,11 @@ import os
 import stat
 from pathlib import Path
 
+# Re-exported: `from factory_job_test_support import *` must surface the stub
+# binaries too (test_fixture_import asserts this, control-plane-free).
+from worker_test_stubs import FAKE_GH_DONE as FAKE_GH_DONE
+from worker_test_stubs import FAKE_ZEROSHOT as FAKE_ZEROSHOT
+
 REPO = Path(__file__).parent.parent
 IMPL = "factory.worker.job"
 FIXTURES = Path(__file__).parent / "fixtures" / "status"
@@ -20,7 +25,6 @@ FIXTURES = Path(__file__).parent / "fixtures" / "status"
 # `-m` invocation in the test subprocesses must import the package no matter
 # what cwd a test hands the child.
 os.environ["PYTHONPATH"] = str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", "")
-
 
 
 def write_exe(path: Path, body: str) -> str:

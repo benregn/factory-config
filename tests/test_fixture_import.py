@@ -31,5 +31,6 @@ class FixtureImportTest(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)

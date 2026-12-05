@@ -1,5 +1,7 @@
+import json
 import sqlite3
 import subprocess
+import sys
 
 from dashboard_test_support import *
 
@@ -28,6 +30,7 @@ class DashboardReadViewsTest(DashboardHarness):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -51,6 +54,7 @@ class DashboardReadViewsTest(DashboardHarness):
                     env=env,
                     capture_output=True,
                     timeout=2,
+                    check=False,
                 )
             self.assertIn(
                 b"factory dashboard on http://127.0.0.1:0",
@@ -145,7 +149,7 @@ class DashboardReadViewsTest(DashboardHarness):
             code, body = self.srv.get("/")
             self.assertEqual(code, 200)
             self.assertIn("nothing admitted", body)
-            self.assertIn("×250", body)
+            self.assertIn("×250", body)  # noqa: RUF001 — asserts the intentional UI glyph
         finally:
             conn.execute("DELETE FROM events")
             conn.executemany("INSERT INTO events (at, line) VALUES (?,?)", saved)
@@ -154,14 +158,14 @@ class DashboardReadViewsTest(DashboardHarness):
 
     def test_overview_shows_coordinator_activity(self):
         """The events table mirrors the coordinator's log: newest first,
-        consecutive identical lines collapsed with a ×N count."""
+        consecutive identical lines collapsed with a ×N count."""  # noqa: RUF002
         code, body = self.srv.get("/")
         self.assertEqual(code, 200)
         self.assertIn("activity", body)
         self.assertIn("admitted 1 of 2 queued", body)
         self.assertIn("intake: 2 labeled", body)
         self.assertIn("intake: no labeled issues", body)
-        self.assertIn("×2", body)
+        self.assertIn("×2", body)  # noqa: RUF001 — asserts the intentional UI glyph
 
     def test_job_detail_snapshot_and_run(self):
         code, body = self.srv.get("/job/1")
@@ -184,9 +188,13 @@ class DashboardReadViewsTest(DashboardHarness):
         code, _ = self.srv.get("/job/1?refresh=1")  # fresh: read the snapshot
         self.assertEqual(code, 200)
         lines = self.ssh_log()[len(before) :].splitlines()
-        snap = next(i for i, l in enumerate(lines) if "receipt.json" in l)
-        status = next(i for i, l in enumerate(lines) if "zeroshot status run-42" in l)
-        cps = next(i for i, l in enumerate(lines) if "zeroshot checkpoints run-42" in l)
+        snap = next(i for i, line in enumerate(lines) if "receipt.json" in line)
+        status = next(
+            i for i, line in enumerate(lines) if "zeroshot status run-42" in line
+        )
+        cps = next(
+            i for i, line in enumerate(lines) if "zeroshot checkpoints run-42" in line
+        )
         self.assertLess(snap, status)
         self.assertLess(status, cps)
 
@@ -207,7 +215,7 @@ class DashboardReadViewsTest(DashboardHarness):
         form needs them, and the page says the status read failed."""
         calls = []
 
-        def ztool(*args, **kwargs):
+        def ztool(*args, **_kwargs):
             calls.append(args[0])
             if args[0] == "status":
                 raise dashboard.FactoryError("boom")
@@ -301,7 +309,7 @@ class DashboardReadViewsTest(DashboardHarness):
         splitlines() would chop the record there into leak rows."""
         code, body = self.srv.get("/job/1/log?run=run-42")
         self.assertEqual(code, 200)
-        self.assertIn("part one part two", body)
+        self.assertIn("part one\u2028part two", body)
         # every served line is one complete JSON record or noise text
         for line in body.split("\n"):
             if line.startswith("{"):

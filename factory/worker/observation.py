@@ -62,10 +62,13 @@ def build_observation(job: Path, ctx: Any, zs_major) -> dict[str, Any]:
             deadline = (created + timedelta(minutes=float(minutes))).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             )
-    except TypeError, ValueError:
+    except (
+        TypeError,
+        ValueError,
+    ):
         deadline = None
 
-    run = None
+    run: dict[str, Any] | None = None
     if ctx.run_status is not None:
         tr = terminal_result(ctx.run_status)
         run = {
@@ -130,9 +133,11 @@ def build_observation(job: Path, ctx: Any, zs_major) -> dict[str, Any]:
     elif run:
         pr_url = next((u for u in run["urls"] if _PR_URL_RE.search(u)), None)
         if pr_url:
+            m = _PR_URL_RE.search(pr_url)
+            assert m is not None  # pr_url passed the same pattern above
             pr = {
                 "url": pr_url,
-                "number": int(_PR_URL_RE.search(pr_url).group(1)),
+                "number": int(m.group(1)),
                 "state": None,
                 "headRefName": None,
                 "verified": False,

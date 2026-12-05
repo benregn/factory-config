@@ -166,6 +166,7 @@ def _run(
             text=True,
             cwd=cwd,
             env=e,
+            check=False,
         )
     except FileNotFoundError:
         return subprocess.CompletedProcess(
@@ -865,7 +866,7 @@ def _resolve_job(arg: str | None, out: Out, verb: str, list_jobs: bool) -> Path 
             return None
         else:
             out.fail(f"{verb}: no JOB_DIR and {len(live)} live jobs — name the job dir")
-    return Path(os.path.expanduser(arg.rstrip("/")))
+    return Path(arg.rstrip("/")).expanduser()
 
 
 def cmd_status(args: list[str], out: Out) -> int:
@@ -1071,7 +1072,7 @@ def cmd_done(args: list[str], out: Out) -> int:
             )
             _list_known_jobs(lambda m: print(m, file=sys.stderr))
             return 1
-    job = Path(os.path.expanduser(arg.rstrip("/")))
+    job = Path(arg.rstrip("/")).expanduser()
     if not (job / "receipt.json").exists():
         out.fail(f"done: {job} is not a factory job directory")
     if not str(job).startswith(str(JOBS_ROOT) + os.sep):

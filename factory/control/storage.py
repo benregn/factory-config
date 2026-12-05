@@ -6,10 +6,10 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .models import Job, State, iso, utcnow
+
 EVENT_KEEP = 2000  # events rows retained; also the dashboard's read bound,
 # so its collapse sees the whole retained history
-
-from .models import Job, State, iso, utcnow
 
 SCHEMA = """\
 PRAGMA journal_mode = WAL;
@@ -137,9 +137,7 @@ class Database:
         )
         self.conn.commit()
         for k, v in fields.items():
-            if k == "state":
-                v = State(v)
-            setattr(job, k, v)
+            setattr(job, k, State(v) if k == "state" else v)
 
     def transition(self, job: Job, state: State, **fields: Any) -> None:
         self.update(job, state=state, **fields)

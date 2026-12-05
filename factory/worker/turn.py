@@ -102,6 +102,7 @@ def _run(
             cwd=cwd,
             env=e,
             timeout=timeout,
+            check=False,
         )
     except FileNotFoundError:
         return subprocess.CompletedProcess(
@@ -406,7 +407,7 @@ def refresh_planning_checkout(repo: str, notes: list[str]) -> Path:
             fail(f"planning clone failed: {p.stdout.strip()[:300]}")
         notes.append(f"planning checkout cloned ({repo})")
     else:
-        meta = _json_file(planning / ".git" / "factory-turn-origin.json") or {}
+        _meta = _json_file(planning / ".git" / "factory-turn-origin.json") or {}
         p = _run(
             [
                 "git",
@@ -501,7 +502,7 @@ def cmd_turn(args: list[str]) -> int:
     # byte-identical redrive then mismatches against, wedging the turn.
     tmp_in = turn / "input.json.tmp"
     tmp_in.write_text(raw)
-    os.replace(tmp_in, turn / "input.json")
+    tmp_in.replace(turn / "input.json")
 
     repo = _repo_slug(data["issue"]["url"])
 
@@ -733,7 +734,7 @@ def _observe_replay(
 def cmd_observe(args: list[str]) -> int:
     if len(args) != 1:
         fail("turn-observe: TURN_DIR required")
-    turn = Path(os.path.expanduser(args[0].rstrip("/")))
+    turn = Path(args[0].rstrip("/")).expanduser()
     uncertainty: list[dict[str, str]] = []
     base: dict[str, Any] = {"contract": TURN_CONTRACT, "turnDir": str(turn)}
     receipt = _json_file(turn / "receipt.json")
@@ -861,7 +862,7 @@ def cmd_observe(args: list[str]) -> int:
 def cmd_stop(args: list[str]) -> int:
     if len(args) != 1:
         fail("turn-stop: TURN_DIR required")
-    turn = Path(os.path.expanduser(args[0].rstrip("/")))
+    turn = Path(args[0].rstrip("/")).expanduser()
     receipt = _json_file(turn / "receipt.json")
     if not isinstance(receipt, dict):
         fail(f"turn-stop: {turn} is not a turn directory")

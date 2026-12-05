@@ -1,4 +1,9 @@
+import shutil
+import subprocess
+
 from coordinator_test_support import *
+
+from factory.worker.files import parse_iso
 
 
 class CoordinatorAdmissionTest(CoordinatorHarness):
@@ -57,8 +62,9 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         # one tick while a fourth stays QUEUED on the cap.
         jobs = [self.enqueue()]
         self.set_issue()
-        for n in (6, 7, 8):
-            jobs.append(self.enqueue(url=f"https://github.com/o/r/issues/{n}"))
+        jobs.extend(
+            self.enqueue(url=f"https://github.com/o/r/issues/{n}") for n in (6, 7, 8)
+        )
         self.assertEqual(self.coord.cfg.max_running, 3)
         self.coord.tick()
         for j in jobs[:3]:
@@ -90,7 +96,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         # Two same-repo PRs touching the same file: the second discovery's
         # comment names the overlap — advisory, never blocking.
         os.environ["STUB_ZS_MAJOR"] = "16"
-        j1 = self.drive_to_review(pr_num=9, head="factory/issue-5-a1")
+        _j1 = self.drive_to_review(pr_num=9, head="factory/issue-5-a1")
         j2 = self.enqueue(url="https://github.com/o/r/issues/6")
         self.coord.tick()
         self.assertEqual(self.refresh(j2).state, State.RUNNING)
@@ -234,6 +240,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 99)
         created = parse_iso(meta["createdAt"])
         deadline = parse_iso(job.deadline_at)
+        assert created is not None and deadline is not None
         self.assertAlmostEqual((deadline - created).total_seconds(), 99 * 60, delta=5)
         self.assertTrue(self.ssh_calls("FACTORY_DEADLINE_MINUTES=99"))
 
@@ -270,7 +277,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(len(self.ssh_calls("github-token")), 2)
 
     def test_token_no_refresh_when_fresh(self):
-        job = self.enqueue()
+        _job = self.enqueue()
         self.coord.tick()  # push #1 stamps token_pushed_at = now
         self.coord.tick()  # RUNNING but token is fresh: no re-mint, no re-push
         self.assertEqual(len(self.mint_log.read_text().splitlines()), 1)
@@ -333,6 +340,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
                 capture_output=True,
                 text=True,
                 env=env,
+                check=False,
             )
             self.assertEqual(out.returncode, 0, f"{role}: {out.stderr}")
             body = json.loads(curl_log.read_text().strip())
@@ -371,7 +379,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         logs: list[str] = []
         job = self.enqueue()
         self.coord.tick()
-        self.coord.log = logs.append
+        self.coord.log = logs.append  # ty: ignore[invalid-assignment] — deliberate capture
         fixture = (
             Path(__file__).parent.parent
             / "tests"
@@ -384,7 +392,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.refresh(job)
         self.assertEqual(job.state, State.RUNNING)
         self.assertTrue(
-            any("observation-failed" in l for l in logs),
+            any("observation-failed" in line for line in logs),
             f"expected observation-failed in logs: {logs}",
         )
 

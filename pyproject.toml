@@ -34,9 +34,16 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # Test files star-import shared helpers (*_test_support); every use trips F405.
 "tests/**" = ["F403", "F405"]
+# Fixture file embeds a literal U+2028 on purpose; a noqa can't sit inside
+# the raw string it's part of.
+"tests/dashboard_test_support.py" = ["F403", "F405", "RUF001"]
 
 [tool.ty.src]
 exclude = ["scratch", "result"]
+
+[tool.ty.environment]
+# tests/ holds first-party helper modules star-imported by basename.
+extra-paths = ["tests"]
 
 [tool.importlinter]
 root_package = "factory"

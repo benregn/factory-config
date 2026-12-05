@@ -55,6 +55,7 @@ Environment: the same FACTORY_CONTROL_* keys the coordinator reads
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -92,6 +93,10 @@ from .render import (
     esc,
     page,
 )
+
+# Re-exported for tests and console users of the dashboard module.
+from .render import link as link
+from .render import utcnow as utcnow
 from .views import overview
 
 # Directory containing the factory package — put on the control-verb
@@ -275,7 +280,11 @@ class Dash:
         try:
             data = json.loads(self.ztool("list"))
             table = data if isinstance(data, dict) else None
-        except FactoryError, TransientError, json.JSONDecodeError:
+        except (
+            FactoryError,
+            TransientError,
+            json.JSONDecodeError,
+        ):
             table = None
         self.cache.put("zs:list", table)
         return table
@@ -301,9 +310,13 @@ class Dash:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                check=False,
             )
             return p.stdout.strip() or f"rc={p.returncode}"
-        except OSError, subprocess.TimeoutExpired:
+        except (
+            OSError,
+            subprocess.TimeoutExpired,
+        ):
             return "n/a"
 
     # -- control-side verbs: the real coordinator.py, same as the CLI.
@@ -324,6 +337,7 @@ class Dash:
             text=True,
             timeout=timeout,
             env=env,
+            check=False,
         )
         out = (p.stdout + p.stderr).strip()
         if p.returncode != 0:
@@ -341,13 +355,13 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "factory-dashboard/1"
     dash: Dash  # set on the server instance before serve
 
-    def log_message(self, fmt, *args):  # keep stderr tidy like coordinator
-        sys.stderr.write(f"dash {self.address_string()} {fmt % args}\n")
+    def log_message(self, format, *args):  # keep stderr tidy like coordinator
+        sys.stderr.write(f"dash {self.address_string()} {format % args}\n")
 
     # ----------------------------------------------------------- helpers --
     @property
     def d(self) -> Dash:
-        return self.server.dash  # type: ignore[attr-defined]
+        return self.server.dash  # ty: ignore[missing-attribute]
 
     def _send(
         self, body: bytes, status: int = 200, ctype: str = "text/html; charset=utf-8"
@@ -384,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._action_status(int(m.group(1)))
             else:
                 self._html("404", "<p>not found</p>", status=404)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — handler boundary: report, don't die
             self._html("error", f'<div class="err">{esc(e)!r}</div>', status=500)
 
     def _overview(self) -> None:
@@ -548,16 +562,14 @@ def main() -> int:
     port = int(env.get("FACTORY_DASHBOARD_PORT", "7878"))
 
     srv = ThreadingHTTPServer((host, port), Handler)
-    srv.dash = Dash(cfg)  # type: ignore[attr-defined]
+    srv.dash = Dash(cfg)  # ty: ignore[missing-attribute]
     print(
         f"factory dashboard on http://{host}:{port}  "
         f"(db {cfg.db_path}, worker {cfg.worker})",
         flush=True,
     )
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
     return 0
 
 

@@ -1,6 +1,9 @@
 import hashlib
+from datetime import timedelta
 
 from coordinator_test_support import *
+
+from factory.control.models import iso, utcnow
 
 
 class CoordinatorIntakeTest(CoordinatorHarness):
@@ -43,9 +46,9 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.coord.poll_intake(force=True)
         self.coord.flush_outbox()
         posts = [
-            l
-            for l in self.gh_log.read_text().splitlines()
-            if "POST" in l and "comments" in l
+            line
+            for line in self.gh_log.read_text().splitlines()
+            if "POST" in line and "comments" in line
         ]
         self.assertEqual(len(posts), 1)
 
@@ -81,7 +84,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.assertTrue(all(r["at"] for r in rows))
 
     def test_poll_skips_tracked_issue(self):
-        job = self.enqueue()  # manual job for issue 5
+        _job = self.enqueue()  # manual job for issue 5
         self.set_issue_list([self.issue(5)])
         self.coord.poll_intake(force=True)
         rows = self.coord.db.conn.execute(
@@ -210,7 +213,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
             "SELECT COUNT(*) c FROM jobs WHERE issue_number = 5"
         ).fetchone()
         self.assertEqual(rows["c"], 1)
-        self.assertTrue(any("1 tracked" in l for l in self.logs))
+        self.assertTrue(any("1 tracked" in line for line in self.logs))
 
     def test_poll_needs_decision_stays_held_while_blocked(self):
         self.set_issue_list([self.issue(8, body="")])
@@ -257,7 +260,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
             self.coord.poll_intake(force=True)
             self.assertFalse(self.coord.db.jobs_in(State.QUEUED), fixture)
             self.assertTrue(
-                any("intake poll deferred" in l for l in self.logs), fixture
+                any("intake poll deferred" in line for line in self.logs), fixture
             )
             self.logs.clear()
 
@@ -279,11 +282,19 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.set_issue_list([self.issue(9)])
         self.coord.tick()
         first = len(
-            [l for l in self.gh_log.read_text().splitlines() if "issue list" in l]
+            [
+                line
+                for line in self.gh_log.read_text().splitlines()
+                if "issue list" in line
+            ]
         )
         self.coord.tick()  # inside poll_seconds -> no second list call
         second = len(
-            [l for l in self.gh_log.read_text().splitlines() if "issue list" in l]
+            [
+                line
+                for line in self.gh_log.read_text().splitlines()
+                if "issue list" in line
+            ]
         )
         # One list call per stage label per poll — scope, plan, ready.
         self.assertEqual(first, 3)

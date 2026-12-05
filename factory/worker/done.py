@@ -189,7 +189,9 @@ def _sweep(
             )
             pr_url = next((u for u in collect_urls(st) if _PR_URL_RE.search(u)), "")
             if pr_url:
-                pr_num = _PR_URL_RE.search(pr_url).group(1)
+                m = _PR_URL_RE.search(pr_url)
+                assert m is not None  # pr_url came from the same pattern
+                pr_num = m.group(1)
             if not repo and pr_url:
                 m = re.search(r"https?://[^/]+/([^/]+/[^/]+)/pull/\d+$", pr_url)
                 if m:

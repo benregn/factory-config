@@ -92,7 +92,8 @@ WantedBy=default.target
         try:
             active = (
                 subprocess.run(
-                    ["systemctl", "--user", "is-active", "--quiet", UNIT.name]
+                    ["systemctl", "--user", "is-active", "--quiet", UNIT.name],
+                    check=False,
                 ).returncode
                 == 0
             )
@@ -103,7 +104,10 @@ WantedBy=default.target
             ):
                 print("Pilot installed and rejects unauthenticated requests.")
                 return
-        except OSError, ValueError:
+        except (
+            OSError,
+            ValueError,
+        ):
             pass
         time.sleep(0.2)
     raise SystemExit(
@@ -184,7 +188,7 @@ def smoke(model):
             if attempt == 49:
                 raise SystemExit(
                     "Proxy did not become reachable; inspect its user service."
-                )
+                ) from None
             time.sleep(0.2)
     for candidate in (None, "invalid-pilot-key"):
         if candidate is not None:

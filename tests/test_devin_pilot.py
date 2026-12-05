@@ -30,6 +30,7 @@ class DevinPilotSafetyTests(unittest.TestCase):
             env={**os.environ, "HOME": str(self.home)},
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_bootstrap_requires_matching_active_token(self):
@@ -77,10 +78,11 @@ class DevinPilotReadinessTests(unittest.TestCase):
         from unittest.mock import patch
 
         spec = importlib.util.spec_from_file_location("pilot_readiness", SCRIPT)
+        assert spec is not None and spec.loader is not None
         pilot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pilot)
         with tempfile.TemporaryDirectory() as home:
-            pilot.ROOT = Path(home)
+            pilot.ROOT = Path(home)  # ty: ignore[missing-attribute]
             (pilot.ROOT / "api-key").write_text("test-key")
             with (
                 patch.object(
@@ -107,6 +109,7 @@ class DevinPilotHTTPTests(unittest.TestCase):
         from unittest.mock import patch
 
         spec = importlib.util.spec_from_file_location("pilot", SCRIPT)
+        assert spec is not None and spec.loader is not None
         pilot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pilot)
         seen = []
@@ -114,7 +117,7 @@ class DevinPilotHTTPTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append(
-                    (self.server.server_port, self.headers.get("Authorization"))
+                    (self.server.server_port, self.headers.get("Authorization"))  # ty: ignore[missing-attribute]
                 )
                 self.send_response(302)
                 self.send_header(
@@ -123,7 +126,7 @@ class DevinPilotHTTPTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b"{}")
 
-            def log_message(self, *args):
+            def log_message(self, format, *args):
                 pass
 
         servers = [ThreadingHTTPServer(("127.0.0.1", 0), Handler) for _ in range(2)]
@@ -134,7 +137,7 @@ class DevinPilotHTTPTests(unittest.TestCase):
             self.addCleanup(thread.join, 2)
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
-        pilot.URL = f"http://127.0.0.1:{target.server_port}"
+        pilot.URL = f"http://127.0.0.1:{target.server_port}"  # ty: ignore[missing-attribute]
         with patch.dict(
             os.environ,
             {"http_proxy": f"http://127.0.0.1:{sink.server_port}", "no_proxy": ""},

@@ -80,11 +80,11 @@ class DashboardActionsTest(DashboardHarness):
         decides what runs, so a tampered job_id/checkpoint changes
         nothing."""
         nonce = self.srv.dash.nonce
-        code, body = self.srv.post(
+        _code, body = self.srv.post(
             {"action": "resume", "job_id": "1", "nonce": nonce, "checkpoint": "cp-2"}
         )
         token = self.confirm_token(body)
-        code, _ = self.srv.post(
+        _code, _ = self.srv.post(
             {
                 "nonce": nonce,
                 "confirmed": "1",
@@ -142,7 +142,7 @@ class DashboardActionsTest(DashboardHarness):
         # resume has no in-verb expect flag, so the shell guard carries
         # the expected-run check in the same ssh call.
         self.assertIn("receipt.json runId", log)
-        code, body = self.srv.get(f"/action/{a.seq}")
+        _code, body = self.srv.get(f"/action/{a.seq}")
         self.assertIn("run-43", body)  # successor id surfaced
         self.assertIn("rebind", body)
 
@@ -157,7 +157,7 @@ class DashboardActionsTest(DashboardHarness):
             conn.execute("UPDATE jobs SET run_id='run-zz' WHERE id=1")
             conn.commit()
             with self.assertRaises(ValueError) as ctx:
-                fn()
+                fn()  # ty: ignore[not-callable] — thunk type is opaque to ty
             self.assertIn("drift", str(ctx.exception))
         finally:
             conn.execute("UPDATE jobs SET run_id='run-42' WHERE id=1")

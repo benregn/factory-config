@@ -35,8 +35,8 @@ def _node_set(value: Any, where: str) -> tuple[str, ...]:
         else [v.strip() for v in str(value).split(",")]
     )
     out: list[str] = []
-    for name in names:
-        name = name.strip().strip("'\"")
+    for raw_name in names:
+        name = raw_name.strip().strip("'\"")
         if not name:
             continue
         for node in NODE_ALIASES.get(name, (name,)):
@@ -86,7 +86,7 @@ def _skill_frontmatter_nodes(skill_md: Path) -> tuple[str, ...] | None:
     try:
         lines = skill_md.read_text(errors="replace").splitlines()
     except OSError as e:
-        raise RepoResourceError(f"{skill_md}: {e}")
+        raise RepoResourceError(f"{skill_md}: {e}") from e
     if not lines or not _FM_DELIM.match(lines[0].lstrip("\ufeff")):
         return None
     end = next(
@@ -222,7 +222,7 @@ def repo_resources(workspace: Path) -> dict[str, list[str]]:
         try:
             data = json.loads(manifest.read_text())
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
-            raise RepoResourceError(f"{manifest}: {e}")
+            raise RepoResourceError(f"{manifest}: {e}") from e
         if not isinstance(data, dict):
             raise RepoResourceError(f"{manifest}: expected a JSON object")
         for key in ("skills", "extensions"):
@@ -286,7 +286,7 @@ def cmd_repo_resources(args: list[str]) -> int:
     except RepoResourceError as e:
         print(f"repo-resources: {e}", file=sys.stderr)
         return 1
-    except Exception as e:  # OSError/TypeError — still fail closed, not a traceback
+    except Exception as e:  # noqa: BLE001 — OSError/TypeError — still fail closed, not a traceback
         print(f"repo-resources: {e!r}", file=sys.stderr)
         return 1
     return 0

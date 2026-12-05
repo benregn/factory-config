@@ -1,4 +1,9 @@
+import tarfile
+from datetime import timedelta
+
 from coordinator_test_support import *
+
+from factory.control.models import iso, utcnow
 
 
 class CoordinatorReviewTest(CoordinatorHarness):
@@ -208,7 +213,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         # One authorized comment triggers the round; unrelated unauthorized
         # comments fetched alongside it must NOT ride into the worker's
         # task — control hands over only the authorized batch ids.
-        job = self.drive_to_review16()
+        _job = self.drive_to_review16()
         self.coord.tick()
         self.set_feedback(
             issue_comments=[
@@ -387,7 +392,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.assertIn("no new run bound", job.fail_reason)
 
     def test_rework_dispatch_pushes_fresh_token(self):
-        job = self.drive_to_review16()
+        _job = self.drive_to_review16()
         self.coord.tick()
         mints = len(self.mint_log.read_text().splitlines())
         self.set_feedback(issue_comments=[self.fb(7)])
@@ -425,10 +430,8 @@ class CoordinatorReviewTest(CoordinatorHarness):
         tgz = list(archive.glob("*.tgz"))
         self.assertEqual(len(tgz), 1)
         with tarfile.open(tgz[0]) as tf:
-            logs = (
-                tf.extractfile(f"{job.submission_key}/done/zeroshot-logs.txt")
-                .read()
-                .decode()
-            )
+            member = tf.extractfile(f"{job.submission_key}/done/zeroshot-logs.txt")
+            assert member is not None
+            logs = member.read().decode()
         self.assertIn("run run-42", logs)
         self.assertIn("run run-43", logs)

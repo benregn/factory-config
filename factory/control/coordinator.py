@@ -205,6 +205,7 @@ class Coordinator:
             ),
         )
         self.db.conn.commit()
+        assert cur.lastrowid is not None  # sqlite always sets it after INSERT
         return self.db.get(cur.lastrowid)
 
     def _job_for_issue(self, repo: str, number: int) -> Job | None:
@@ -255,9 +256,9 @@ class Coordinator:
                 for iss in issues:
                     entry = seen.setdefault(iss["number"], {"iss": iss, "sls": set()})
                     names = self._label_names(iss)
-                    entry["sls"] |= {l for l in names if l in self._stage_labels()} or {
-                        label
-                    }
+                    entry["sls"] |= {
+                        line for line in names if line in self._stage_labels()
+                    } or {label}
             # Tracked pre-implementation rows whose issue vanished from every
             # list: unlabeled (park) or closed (cancel) — one direct fetch
             # decides, and the fetched labels re-evaluate like a seen entry.
@@ -335,11 +336,11 @@ class Coordinator:
         """Label names on a list/view record. gh renders label objects;
         tolerates plain-string entries (test fixtures)."""
         out = set()
-        for l in iss.get("labels") or []:
-            if isinstance(l, dict) and isinstance(l.get("name"), str):
-                out.add(l["name"])
-            elif isinstance(l, str):
-                out.add(l)
+        for line in iss.get("labels") or []:
+            if isinstance(line, dict) and isinstance(line.get("name"), str):
+                out.add(line["name"])
+            elif isinstance(line, str):
+                out.add(line)
         return out
 
     def _pre_implementation_rows(self) -> list[Job]:
@@ -392,7 +393,7 @@ class Coordinator:
             self.db.transition(job, State.CANCELLED, fail_reason="issue closed")
             self.log(f"intake: #{job.issue_number} closed — {job.state} job cancelled")
             return None
-        sls = {l for l in self._label_names(v) if l in self._stage_labels()}
+        sls = {line for line in self._label_names(v) if line in self._stage_labels()}
         return {"iss": v, "sls": sls}
 
     def _intake_entry(
@@ -796,15 +797,13 @@ class Coordinator:
             if now - last_tick >= self.cfg.tick_seconds:
                 try:
                     self.tick()
-                except (
-                    Exception
-                ) as e:  # top-level guard: a tick bug must not kill the service
+                except Exception as e:  # noqa: BLE001 — a tick bug must not kill the service
                     self.log(f"tick error: {e}")
                 last_tick = time.time()
             else:
                 try:
                     self.advance_turns(fast=True)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — a fast-pass bug must not kill the service
                     self.log(f"turn fast pass error: {e}")
             time.sleep(slice_s)
 
@@ -896,7 +895,7 @@ class Coordinator:
             return None
         comments = self._issue_comments(job.repo, job.issue_number)
         self._note_comment_activity(job, comments)
-        new = [c for c in comments if (c.get("id") or 0) > job.plan_cursor]
+        new = [c for c in comments if (c.get("id") or 0) > (job.plan_cursor or 0)]
         if any(self._authorized(c) for c in new):
             return f"{sum(1 for c in new if self._authorized(c))} authorized comment(s)"
         return None
@@ -1050,11 +1049,8 @@ class Coordinator:
             self.log(f"job {job.submission_key}: post-dispatch probe deferred ({e})")
             return False
         phase = obs.get("phase") or ""
-        if phase == "absent":
-            return True
-        if phase == "failed" and not obs.get("runId"):
-            return True  # validation-level failure — nothing ever admitted
-        return False
+        # "failed" with no runId is a validation-level failure — nothing admitted.
+        return phase == "absent" or (phase == "failed" and not obs.get("runId"))
 
     def _observe_turn(self, job: Job) -> None:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
@@ -1217,13 +1213,17 @@ class Coordinator:
                         f"{frozen['issue'].get('title', '')}\n"
                         f"{frozen['issue'].get('body', '')}".encode()
                     ).hexdigest()
-                except json.JSONDecodeError, KeyError, TypeError:
+                except (
+                    json.JSONDecodeError,
+                    KeyError,
+                    TypeError,
+                ):
                     pass
-            nd_fields: dict[str, Any] = dict(
-                turn_failures=n,
-                content_digest=digest,
-                fail_reason=f"{n} consecutive turn failures — last: {reason}",
-            )
+            nd_fields: dict[str, Any] = {
+                "turn_failures": n,
+                "content_digest": digest,
+                "fail_reason": f"{n} consecutive turn failures — last: {reason}",
+            }
             if not retire:
                 # A retiring turn keeps its key/input until the run is
                 # confirmed terminal — the observe loop's retirement path,
@@ -1335,7 +1335,10 @@ class Coordinator:
                 frozen.get("stage") or "",
                 (frozen.get("issue") or {}).get("body") or "",
             )
-        except json.JSONDecodeError, AttributeError:
+        except (
+            json.JSONDecodeError,
+            AttributeError,
+        ):
             return "", ""
 
     def _turn_frozen_context(self, job: Job) -> tuple[str, str]:
@@ -1353,7 +1356,10 @@ class Coordinator:
                 frozen.get("stage") or "",
                 (frozen.get("issue") or {}).get("body") or "",
             )
-        except json.JSONDecodeError, TypeError:
+        except (
+            json.JSONDecodeError,
+            TypeError,
+        ):
             return "", ""
 
     def _queue_turn_comment(self, job: Job, body: str) -> None:
@@ -1475,7 +1481,10 @@ class Coordinator:
                     timeout=self.cfg.ssh_timeout,
                     env={"FACTORY_DEADLINE_MINUTES": str(self.cfg.deadline_minutes)},
                 )
-            except TransientError, FactoryError:
+            except (
+                TransientError,
+                FactoryError,
+            ):
                 if not self._receipt_exists(job):
                     raise  # genuinely never started; PREPARING retries submit
         obs = self._observe(job)
@@ -1509,6 +1518,8 @@ class Coordinator:
     def _receipt_exists(self, job: Job) -> bool:
         """Remote probe: True if the job's receipt.json exists on the worker.
         Transport trouble raises TransientError — callers then change nothing."""
+        if not job.job_dir:
+            return False  # no job dir means no receipt
         p = self.runner._ssh_remote(
             f"test -f {Runner._rp(job.job_dir + '/receipt.json')}"
         )
@@ -1583,7 +1594,11 @@ class Coordinator:
         jobs = self.db.jobs_in(*IN_FLIGHT_STATES)
         if not jobs:
             return
-        stamps = [parse_iso(j.token_pushed_at) for j in jobs if j.token_pushed_at]
+        stamps = [
+            d
+            for j in jobs
+            if j.token_pushed_at and (d := parse_iso(j.token_pushed_at)) is not None
+        ]
         if stamps and utcnow() - max(stamps) < timedelta(
             seconds=self.cfg.token_refresh_seconds
         ):
@@ -1792,7 +1807,7 @@ class Coordinator:
             )
             self.queue_comment(
                 job.id,
-                f"factory: deadline {job.deadline_at[:16]}Z exceeded — stop "
+                f"factory: deadline {(job.deadline_at or '')[:16]}Z exceeded — stop "
                 "requested; awaiting terminal confirmation. The job's slot "
                 "stays held; manual inspection needed before any new attempt.",
             )
@@ -1867,7 +1882,7 @@ class Coordinator:
                 "   AND state IN (?, ?)",
                 (job.repo, job.id, str(State.PUBLISHING), str(State.AWAITING_REVIEW)),
             ).fetchall()
-            if not siblings:
+            if not siblings or job.pr_number is None:
                 return ""
             mine = self._pr_paths(job.repo, job.pr_number)
             hits = []
@@ -1882,7 +1897,12 @@ class Coordinator:
                 for n, paths in hits
             )
             return f" — overlaps {parts}; merge order matters"
-        except TransientError, json.JSONDecodeError, KeyError, TypeError:
+        except (
+            TransientError,
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+        ):
             return ""
 
     # -------------------------------------------------------------- rework --

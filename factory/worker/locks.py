@@ -6,7 +6,7 @@ import fcntl
 import os
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -39,7 +39,7 @@ def lock_held(lock: Path) -> bool:
 
 
 @contextmanager
-def _lock_guard() -> Iterator[None]:
+def _lock_guard() -> Generator[None]:
     locks_dir = (
         Path(
             os.environ.get(

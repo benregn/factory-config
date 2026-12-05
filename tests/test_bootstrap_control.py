@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bootstrap-control.sh"
-BASH = shutil.which("bash")
-GIT = shutil.which("git")
+BASH: str = shutil.which("bash") or ""
+GIT: str = shutil.which("git") or ""  # tests shell out to real git
 
 
 @unittest.skipIf(os.geteuid() == 0, "bootstrap must run as a non-root user")
@@ -57,8 +57,9 @@ class ControlBootstrapTest(unittest.TestCase):
         self.stub("uname", "echo Linux")
         if not shutil.which("flock"):
             self.stub("flock", "exit 0")
-        if shutil.which("gmv"):
-            (self.bin / "mv").symlink_to(shutil.which("gmv"))
+        gmv = shutil.which("gmv")
+        if gmv:
+            (self.bin / "mv").symlink_to(gmv)
         self.stub(
             "ssh-keygen",
             """
@@ -178,6 +179,7 @@ case "$1" in show-user) echo no;; esac
             text=True,
             capture_output=True,
             timeout=20,
+            check=False,
         )
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result.stdout + result.stderr

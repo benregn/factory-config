@@ -256,6 +256,7 @@ class TurnLifecycleTest(CoordinatorHarness):
     def test_first_turn_dispatches_on_entry(self):
         job = self._scoping_job()
         self.assertIsNotNone(job.turn_key)
+        assert job.turn_key is not None
         self.assertTrue(job.turn_key.endswith("-t1"))
         turn = self.remote_turn(job, 1)
         self.assertTrue((turn / "receipt.json").is_file())
@@ -362,6 +363,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.turn_key)
+        assert job.turn_key is not None
         self.assertTrue(job.turn_key.endswith("-t2"))
         # The batch freeze marks exactly the new comment.
         frozen = json.loads((self.remote_turn(job, 2) / "input.json").read_text())
@@ -429,6 +431,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         # The strike clears the pending record and the batch redetects at
         # once — the replacement turn is already in flight in the same pass.
         self.assertIsNotNone(job.turn_key)
+        assert job.turn_key is not None
         self.assertTrue(job.turn_key.endswith("-t2"))
         # Recovery clears the count.
         self.turn_terminal(job, 2, body="", comment="")
@@ -450,6 +453,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.assertEqual(first, second)  # the freeze never drifts
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.turn_key)
+        assert job.turn_key is not None
         self.assertTrue(job.turn_key.endswith("-t1"))  # same turn, same key
 
     def test_deadline_stop_counts_a_failure(self):
@@ -929,17 +933,17 @@ class TurnReviewFixesTest(CoordinatorHarness):
         )
         posts_before = len(
             [
-                l
-                for l in self.gh_log.read_text().splitlines()
-                if "POST" in l and "comments" in l
+                line
+                for line in self.gh_log.read_text().splitlines()
+                if "POST" in line and "comments" in line
             ]
         )
         self.coord.flush_outbox()
         posts_after = len(
             [
-                l
-                for l in self.gh_log.read_text().splitlines()
-                if "POST" in l and "comments" in l
+                line
+                for line in self.gh_log.read_text().splitlines()
+                if "POST" in line and "comments" in line
             ]
         )
         self.assertEqual(posts_before, posts_after)  # no repost
@@ -1087,7 +1091,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
     def test_set_head_probe_carries_credentials(self):
         self._scoping_job()
         log = (self.remote / "git.log").read_text()
-        set_head = [l for l in log.splitlines() if "set-head" in l]
+        set_head = [line for line in log.splitlines() if "set-head" in line]
         self.assertTrue(set_head, "no set-head probe ran")
         for line in set_head:
             self.assertIn("credential", line)

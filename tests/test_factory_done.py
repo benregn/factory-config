@@ -1,5 +1,12 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+
 from factory_job_test_support import *
 from factory_job_test_support import _run_entry
+from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT
 
 
 class FactoryJobDoneTest(unittest.TestCase):
@@ -83,6 +90,7 @@ class FactoryJobDoneTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env={**self.env, **extra_env},
+            check=False,
         )
 
     def _done_args(self, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
@@ -92,6 +100,7 @@ class FactoryJobDoneTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env={**self.env, **extra_env},
+            check=False,
         )
 
     def _list_file(self, *runs: dict) -> str:
@@ -121,14 +130,12 @@ class FactoryJobDoneTest(unittest.TestCase):
         self.assertEqual(len(archives), 1)
         import tarfile
 
-        names = tarfile.open(archives[0]).getnames()
-        self.assertIn("o-r-issue-5-a1/done/lineage.json", names)
-        logs = (
-            tarfile.open(archives[0])
-            .extractfile("o-r-issue-5-a1/done/zeroshot-logs.txt")
-            .read()
-            .decode()
-        )
+        with tarfile.open(archives[0]) as tf:
+            names = tf.getnames()
+            self.assertIn("o-r-issue-5-a1/done/lineage.json", names)
+            member = tf.extractfile("o-r-issue-5-a1/done/zeroshot-logs.txt")
+            assert member is not None
+            logs = member.read().decode()
         self.assertIn("===== run orig-run-1 =====", logs)
         self.assertIn("===== run run-7 =====", logs)
 
@@ -434,6 +441,7 @@ class FactoryJobDoneTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env={**self.env, **extra_env},
+            check=False,
         )
 
     def test_lineage_check_refuses_live_successor(self):

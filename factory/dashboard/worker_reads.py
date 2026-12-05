@@ -80,7 +80,11 @@ def job_detail(runner, cache, ttl, ztool, job: dict, fresh: bool = False) -> Job
         detail.status_error = str(e)
     try:
         data = json.loads(ztool("checkpoints", detail.run_id))
-    except FactoryError, TransientError, json.JSONDecodeError:
+    except (
+        FactoryError,
+        TransientError,
+        json.JSONDecodeError,
+    ):
         data = None
     items = data.get("checkpoints") if isinstance(data, dict) else data
     if isinstance(items, list):

@@ -151,6 +151,7 @@ esac
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
         output = run.stdout + run.stderr
         if error is None:

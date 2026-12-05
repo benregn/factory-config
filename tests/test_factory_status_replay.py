@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 from test_support import *
+from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT
 
 
 class FactoryStatusReplayTest(unittest.TestCase):
@@ -72,6 +73,7 @@ class FactoryStatusReplayTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env=self.env,
+            check=False,
         )
 
     def test_replay_starts_run_when_submit_never_landed(self):
@@ -164,7 +166,7 @@ class FactoryStatusReplayTest(unittest.TestCase):
     def test_replay_budget_env_override(self):
         job = self._job("o-r-issue-5-a8", "submitting")
         for expected in ("submitting", "failed"):
-            p = self._verb(
+            _p = self._verb(
                 "status", job, ZS_RUN_MODE="failuuid", FACTORY_REPLAY_BUDGET="2"
             )
             receipt = json.loads((job / "receipt.json").read_text())
@@ -223,6 +225,7 @@ class FactoryStatusReplayTest(unittest.TestCase):
             capture_output=True,
             text=True,
             env=env,
+            check=False,
         )
 
     def test_terminal_persists_without_lock(self):

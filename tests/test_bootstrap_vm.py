@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bootstrap-vm.sh"
-GIT = shutil.which("git")
+GIT: str = shutil.which("git") or ""  # tests shell out to real git
 
 
 class BootstrapVMTests(unittest.TestCase):
@@ -22,17 +22,17 @@ class BootstrapVMTests(unittest.TestCase):
         self.config = self.home / ".config/factory/config"
         self.driver = self.home / "factory-work/_driver"
         self.log = self.home / "git.log"
-        self.env = dict(
-            HOME=str(self.home),
-            PATH=f"{self.commands}:{os.environ['PATH']}",
-            GIT_CONFIG_NOSYSTEM="1",
-            GIT_CONFIG_GLOBAL=str(self.home / ".gitconfig"),
-            REAL_GIT=GIT,
-            GIT_LOG=str(self.log),
-            NIX_VERSION="2.35.4",
-            REFLECTION=json.dumps({"integrations": []}),
-            MODELS='{"data":[]}',
-        )
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.commands}:{os.environ['PATH']}",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig"),
+            "REAL_GIT": GIT,
+            "GIT_LOG": str(self.log),
+            "NIX_VERSION": "2.35.4",
+            "REFLECTION": json.dumps({"integrations": []}),
+            "MODELS": '{"data":[]}',
+        }
         self.stub("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac')
         self.stub("id", 'case "$1" in -u) echo 1000;; -un) echo worker;; esac')
         self.stub(
@@ -108,6 +108,7 @@ fi
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
         output = result.stdout + result.stderr
         if error is None:
