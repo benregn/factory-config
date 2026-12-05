@@ -6,7 +6,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from factory.control.coordinator import ISSUE_URL_RE
 from factory.control.transport import FactoryError, TransientError
@@ -18,24 +18,25 @@ ACTION_LIMIT = 50
 class ConfirmationStore:
     """Single-use, time-limited server-side action confirmations."""
 
-    def __init__(self, ttl: int) -> None:
+    def __init__(self, ttl: int, clock: Callable[[], float] = time.time) -> None:
         self.ttl = ttl
+        self.clock = clock
         self.items: dict[str, tuple[float, dict]] = {}
         self.lock = threading.Lock()
 
     def issue(self, pending: dict) -> str:
         token = secrets.token_hex(8)
         with self.lock:
-            self.items[token] = (time.time(), pending)
+            self.items[token] = (self.clock(), pending)
             for k, (ts, _) in list(self.items.items()):
-                if time.time() - ts > self.ttl:
+                if self.clock() - ts > self.ttl:
                     del self.items[k]
         return token
 
     def take(self, token: str) -> dict | None:
         with self.lock:
             hit = self.items.pop(token, None)
-        if not hit or time.time() - hit[0] > self.ttl:
+        if not hit or self.clock() - hit[0] > self.ttl:
             return None
         return hit[1]
 
