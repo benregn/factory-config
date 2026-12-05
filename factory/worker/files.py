@@ -1,10 +1,12 @@
 """Worker receipt and timestamp filesystem primitives."""
+
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
 
 def utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -13,7 +15,7 @@ def utcnow() -> str:
 def _json_file(p: Path) -> Any:
     try:
         return json.loads(p.read_text())
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return None
 
 
@@ -40,8 +42,7 @@ def _ledger_run_id(job: Path) -> str:
     run_id = ""
     for line in lines:
         rec = _json_maybe(line)
-        rid = ((rec.get("receipt") or {}).get("runId")
-               if isinstance(rec, dict) else None)
+        rid = (rec.get("receipt") or {}).get("runId") if isinstance(rec, dict) else None
         if rid:
             run_id = rid
     return run_id

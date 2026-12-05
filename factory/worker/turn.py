@@ -25,27 +25,28 @@ byte-identical frozen input it keeps control-side.
 
 stdlib only, same discipline as coordinator/coordinator.py.
 """
+
 from __future__ import annotations
 
-from .files import _atomic_json, _json_file, _json_maybe, parse_iso, utcnow
-from .locks import lock_acquire, lock_release
-from .status import run_terminal, terminal_result, term_text
 import json
 import os
 import re
 import subprocess
 import sys
 import time
-import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
+from .files import _atomic_json, _json_file, _json_maybe, utcnow
+from .locks import lock_acquire, lock_release
+from .status import run_terminal, term_text, terminal_result
+
 MODULE_VERSION = "factory-turn 1 (factory.turn/v1)"
 
-STATE_DIR = Path(os.environ.get(
-    "FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory")))
-WORK_ROOT = Path(os.environ.get(
-    "FACTORY_WORK_ROOT", str(Path.home() / "factory-work")))
+STATE_DIR = Path(
+    os.environ.get("FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory"))
+)
+WORK_ROOT = Path(os.environ.get("FACTORY_WORK_ROOT", str(Path.home() / "factory-work")))
 TOKEN_FILE = STATE_DIR / "secrets" / "github-token"
 TURNS_ROOT = STATE_DIR / "turns"
 LOCKS_DIR = STATE_DIR / "locks"
@@ -78,21 +79,34 @@ def fail(msg: str) -> NoReturn:
     raise SystemExit(1)
 
 
-def _run(argv: list[str], *, env: dict[str, str] | None = None,
-         full_env: dict[str, str] | None = None, merged: bool = False,
-         stdin: str | None = None, timeout: int | None = None,
-         cwd: str | None = None) -> subprocess.CompletedProcess:
+def _run(
+    argv: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    full_env: dict[str, str] | None = None,
+    merged: bool = False,
+    stdin: str | None = None,
+    timeout: int | None = None,
+    cwd: str | None = None,
+) -> subprocess.CompletedProcess:
     e = dict(full_env) if full_env is not None else dict(os.environ)
     if env:
         e.update(env)
     try:
         return subprocess.run(
-            argv, input=stdin, stdout=subprocess.PIPE,
+            argv,
+            input=stdin,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if merged else subprocess.PIPE,
-            text=True, cwd=cwd, env=e, timeout=timeout)
+            text=True,
+            cwd=cwd,
+            env=e,
+            timeout=timeout,
+        )
     except FileNotFoundError:
         return subprocess.CompletedProcess(
-            argv, 127, "", f"{argv[0]}: command not found")
+            argv, 127, "", f"{argv[0]}: command not found"
+        )
     except subprocess.TimeoutExpired as te:
         tout = te.stdout or ""
         if isinstance(tout, bytes):
@@ -105,6 +119,7 @@ def cred_host() -> str:
 
 
 # ------------------------------------------------------------ input --------
+
 
 def validate_input(data: Any) -> dict[str, Any]:
     """The control->worker freeze, factory.turn-input/v1. Fail-closed: a
@@ -141,13 +156,13 @@ def validate_input(data: Any) -> dict[str, Any]:
             if not isinstance(c.get(field), str):
                 fail(f"turn input comment {c.get('id')} lacks string {field}")
     new_ids = data.get("newCommentIds")
-    if not isinstance(new_ids, list) or not all(
-            isinstance(i, int) for i in new_ids):
+    if not isinstance(new_ids, list) or not all(isinstance(i, int) for i in new_ids):
         fail("turn input newCommentIds must be an array of integers")
     return data
 
 
 # ------------------------------------------------------------ brief --------
+
 
 def render_brief(data: dict[str, Any]) -> str:
     """The task string the agent reads. Everything the turn knows, frozen:
@@ -183,7 +198,8 @@ def render_brief(data: dict[str, Any]) -> str:
     for c in comments:
         mark = " · NEW" if c["id"] in new_ids else ""
         lines.append(
-            f"### comment · @{c['author']} · {c['createdAt']} · id {c['id']}{mark}")
+            f"### comment · @{c['author']} · {c['createdAt']} · id {c['id']}{mark}"
+        )
         # The whole comment, untruncated: the cursor commits the batch as
         # digested, so anything cut here would be silently lost feedback.
         lines.append(c["body"])
@@ -195,11 +211,13 @@ def render_brief(data: dict[str, Any]) -> str:
     if data.get("firstTurn"):
         lines.append(
             "This is the first turn of the stage — digest the whole thread. "
-            "Comments marked · NEW are the batch this turn digests.")
+            "Comments marked · NEW are the batch this turn digests."
+        )
     else:
         lines.append(
             "Comments marked · NEW are the batch this turn digests; the rest "
-            "of the thread is earlier context. You are stateless — read all of it.")
+            "of the thread is earlier context. You are stateless — read all of it."
+        )
     return "\n".join(lines)
 
 
@@ -219,8 +237,8 @@ def cmd_render_input(args: list[str]) -> int:
 
 # ------------------------------------------------------------ receipt ------
 
-def receipt_state(turn: Path, state: str, note: str = "",
-                  run_id: str = "") -> None:
+
+def receipt_state(turn: Path, state: str, note: str = "", run_id: str = "") -> None:
     r = turn / "receipt.json"
     data = _json_file(r) or {}
     data["state"] = state
@@ -238,25 +256,28 @@ def extract_run_id(out: str) -> str:
         rid = v.get("runId") or v.get("id")
         if isinstance(rid, str) and rid:
             return rid
-    m = re.search(
-        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
+    m = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
     return m.group(0) if m else ""
 
 
 # ------------------------------------------------------- lane connections --
+
 
 def _conn_registered(key: str) -> bool:
     p = _run(["zeroshot", "connection", "list"])
     data = _json_maybe(p.stdout)
     if not isinstance(data, dict):
         return False
-    return any(isinstance(c, dict) and c.get("key") == key
-               for c in data.get("connections") or [])
+    return any(
+        isinstance(c, dict) and c.get("key") == key
+        for c in data.get("connections") or []
+    )
 
 
 def _conn_set(key: str, obj: dict[str, str]) -> bool:
-    p = _run(["zeroshot", "connection", "set", key, "--json-stdin"],
-             stdin=json.dumps(obj))
+    p = _run(
+        ["zeroshot", "connection", "set", key, "--json-stdin"], stdin=json.dumps(obj)
+    )
     return p.returncode == 0
 
 
@@ -274,20 +295,44 @@ _PROVIDER_FIELDS = {
     "opencode": ["OPENCODE_API_KEY"],
     "opencode-go": ["OPENCODE_API_KEY"],
     "github": ["COPILOT_GITHUB_TOKEN"],
-    "bedrock": ["AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"],
+    "bedrock": [
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_REGION",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+    ],
 }
 
 
 def _gw_resolve() -> tuple[str, str, str]:
     """base, key, api — mirroring bin/factory's gw_resolve: env first, then
     the exe.dev llm-integration autodetect, then the ambient placeholder."""
-    base = os.environ.get("FACTORY_GATEWAY_BASE_URL") or os.environ.get("GATEWAY_BASE_URL") or ""
-    key = os.environ.get("FACTORY_GATEWAY_API_KEY") or os.environ.get("GATEWAY_API_KEY") or ""
-    api = os.environ.get("FACTORY_GATEWAY_API") or os.environ.get("GATEWAY_API") or "openai-responses"
+    base = (
+        os.environ.get("FACTORY_GATEWAY_BASE_URL")
+        or os.environ.get("GATEWAY_BASE_URL")
+        or ""
+    )
+    key = (
+        os.environ.get("FACTORY_GATEWAY_API_KEY")
+        or os.environ.get("GATEWAY_API_KEY")
+        or ""
+    )
+    api = (
+        os.environ.get("FACTORY_GATEWAY_API")
+        or os.environ.get("GATEWAY_API")
+        or "openai-responses"
+    )
     if not base:
-        p = _run(["curl", "-fsS", "--max-time", "3",
-                  "https://reflection.int.exe.xyz/integrations"])
+        p = _run(
+            [
+                "curl",
+                "-fsS",
+                "--max-time",
+                "3",
+                "https://reflection.int.exe.xyz/integrations",
+            ]
+        )
         if '"type"' in p.stdout and "llm" in p.stdout:
             base = "https://llm.int.exe.xyz/v1"
     return base, key or "exe-ambient", api
@@ -301,19 +346,26 @@ def sync_lane_connection(provider: str) -> str:
         base, key, api = _gw_resolve()
         if not base:
             return "WARN provider 'gateway' needs FACTORY_GATEWAY_BASE_URL (or an exe.dev llm integration)"
-        if _conn_set("gateway", {"GATEWAY_BASE_URL": base,
-                                 "GATEWAY_API_KEY": key, "GATEWAY_API": api}):
+        if _conn_set(
+            "gateway",
+            {"GATEWAY_BASE_URL": base, "GATEWAY_API_KEY": key, "GATEWAY_API": api},
+        ):
             return f"zeroshot connection 'gateway' synced ({base}, api={api})"
         return "WARN could not register gateway connection"
     conn = _provider_conn_key(provider)
     if _conn_registered(conn):
         return f"zeroshot connection '{conn}' registered"
-    obj = {f: os.environ[f] for f in _PROVIDER_FIELDS.get(provider, [])
-           if os.environ.get(f)}
+    obj = {
+        f: os.environ[f]
+        for f in _PROVIDER_FIELDS.get(provider, [])
+        if os.environ.get(f)
+    }
     if obj and _conn_set(conn, obj):
         return f"zeroshot connection '{conn}' synced from environment"
-    return (f"WARN no credential for provider '{provider}' — the run may fail "
-            f"for lack of a '{conn}' connection")
+    return (
+        f"WARN no credential for provider '{provider}' — the run may fail "
+        f"for lack of a '{conn}' connection"
+    )
 
 
 # ---------------------------------------------------------- checkout --------
@@ -323,10 +375,15 @@ def sync_lane_connection(provider: str) -> str:
 # (-c), so the turn's disposable copy of the workspace — .git included —
 # contains no credential path at all.
 
+
 def _git_cred_args() -> list[str]:
     host = cred_host()
-    return ["-c", "credential.helper=",
-            "-c", f"credential.https://{host}.helper=!factory-git-credential"]
+    return [
+        "-c",
+        "credential.helper=",
+        "-c",
+        f"credential.https://{host}.helper=!factory-git-credential",
+    ]
 
 
 def refresh_planning_checkout(repo: str, notes: list[str]) -> Path:
@@ -338,33 +395,58 @@ def refresh_planning_checkout(repo: str, notes: list[str]) -> Path:
     url = f"https://{host}/{repo}.git"
     if not (planning / ".git").is_dir():
         if planning.exists() and any(planning.iterdir()):
-            fail(f"planning checkout {planning} exists but is not a git clone — inspect it")
+            fail(
+                f"planning checkout {planning} exists but is not a git clone — inspect it"
+            )
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
-        p = _run(["git", *_git_cred_args(), "clone", "--", url, str(planning)],
-                 merged=True)
+        p = _run(
+            ["git", *_git_cred_args(), "clone", "--", url, str(planning)], merged=True
+        )
         if p.returncode != 0:
             fail(f"planning clone failed: {p.stdout.strip()[:300]}")
         notes.append(f"planning checkout cloned ({repo})")
     else:
         meta = _json_file(planning / ".git" / "factory-turn-origin.json") or {}
-        p = _run(["git", "-C", str(planning), *_git_cred_args(),
-                  "fetch", "--quiet", "origin"], merged=True)
+        p = _run(
+            [
+                "git",
+                "-C",
+                str(planning),
+                *_git_cred_args(),
+                "fetch",
+                "--quiet",
+                "origin",
+            ],
+            merged=True,
+        )
         if p.returncode != 0:
             fail(f"planning fetch failed: {p.stdout.strip()[:300]}")
     # Default branch: the remote's HEAD, re-asserted every turn — the remote
     # can rename its default and the checkout must follow. This probe contacts
     # the remote, so it needs the same inline credentials as clone/fetch — on
     # an App-mode worker there are no ambient ones.
-    p = _run(["git", "-C", str(planning), *_git_cred_args(),
-              "remote", "set-head", "origin", "--auto"], merged=True)
+    p = _run(
+        [
+            "git",
+            "-C",
+            str(planning),
+            *_git_cred_args(),
+            "remote",
+            "set-head",
+            "origin",
+            "--auto",
+        ],
+        merged=True,
+    )
     if p.returncode != 0:
         fail(f"planning default-branch probe failed: {p.stdout.strip()[:200]}")
-    p = _run(["git", "-C", str(planning), "rev-parse", "--verify", "origin/HEAD"],
-             merged=True)
+    p = _run(
+        ["git", "-C", str(planning), "rev-parse", "--verify", "origin/HEAD"],
+        merged=True,
+    )
     if p.returncode != 0 or not p.stdout.strip():
         fail("planning checkout has no origin/HEAD")
-    for argv in (["reset", "--quiet", "--hard", "origin/HEAD"],
-                 ["clean", "-fdqx"]):
+    for argv in (["reset", "--quiet", "--hard", "origin/HEAD"], ["clean", "-fdqx"]):
         p = _run(["git", "-C", str(planning), *argv], merged=True)
         if p.returncode != 0:
             fail(f"planning reset failed: {p.stdout.strip()[:200]}")
@@ -372,6 +454,7 @@ def refresh_planning_checkout(repo: str, notes: list[str]) -> Path:
 
 
 # ------------------------------------------------------------- dispatch -----
+
 
 def cmd_turn(args: list[str]) -> int:
     """The dispatch verb. Reads factory.turn-input/v1 on stdin, freezes it,
@@ -393,17 +476,24 @@ def cmd_turn(args: list[str]) -> int:
         # fails loudly even when a receipt already exists.
         prior = (turn / "input.json").read_text()
         if prior != raw and prior.strip():
-            fail(f"turn dir {turn} already holds a DIFFERENT freeze — "
-                 "a submission key must never be reused across inputs")
+            fail(
+                f"turn dir {turn} already holds a DIFFERENT freeze — "
+                "a submission key must never be reused across inputs"
+            )
     existing = _json_file(turn / "receipt.json")
     if isinstance(existing, dict) and existing.get("submissionKey") == key:
         # Redrive after a lost ssh ack: the freeze is byte-identical by
         # contract (the coordinator persists it), so there is nothing to do
         # but report. Never resubmit — zeroshot dedups by key, and the
         # observe path owns reconciliation.
-        out = {"contract": TURN_CONTRACT, "submissionKey": key,
-               "turnDir": str(turn), "state": existing.get("state"),
-               "runId": existing.get("runId"), "redriven": True}
+        out = {
+            "contract": TURN_CONTRACT,
+            "submissionKey": key,
+            "turnDir": str(turn),
+            "state": existing.get("state"),
+            "runId": existing.get("runId"),
+            "redriven": True,
+        }
         print(json.dumps(out))
         return 0
     turn.mkdir(parents=True, exist_ok=True)
@@ -434,9 +524,14 @@ def cmd_turn(args: list[str]) -> int:
     effort = os.environ.get("PI_EFFORT", "high")
     skill = f"factory-{stage}"
     rendered = template_p.read_text()
-    for ph, val in (("__FACTORY_HOME__", home), ("__PI_PROVIDER__", provider),
-                    ("__PI_MODEL__", model), ("__PI_EFFORT__", effort),
-                    ("__TURN_SKILL__", skill), ("__SIZE__", "medium")):
+    for ph, val in (
+        ("__FACTORY_HOME__", home),
+        ("__PI_PROVIDER__", provider),
+        ("__PI_MODEL__", model),
+        ("__PI_EFFORT__", effort),
+        ("__TURN_SKILL__", skill),
+        ("__SIZE__", "medium"),
+    ):
         rendered = rendered.replace(ph, val)
     runtime = _json_maybe(rendered)
     if not isinstance(runtime, dict):
@@ -446,19 +541,34 @@ def cmd_turn(args: list[str]) -> int:
     runtime["workspaceCheckpoints"] = False
     _atomic_json(turn / "runtime.json", runtime)
 
-    _atomic_json(turn / "meta.json", {
-        "submissionKey": key, "stage": stage,
-        "issue": {"number": data["issue"]["number"], "url": data["issue"]["url"],
-                  "title": data["issue"]["title"]},
-        "repository": repo, "planningCheckout": str(WORK_ROOT / "_planning"),
-        "createdAt": utcnow(),
-        "runtime": {"provider": provider, "model": model, "effort": effort},
-    })
+    _atomic_json(
+        turn / "meta.json",
+        {
+            "submissionKey": key,
+            "stage": stage,
+            "issue": {
+                "number": data["issue"]["number"],
+                "url": data["issue"]["url"],
+                "title": data["issue"]["title"],
+            },
+            "repository": repo,
+            "planningCheckout": str(WORK_ROOT / "_planning"),
+            "createdAt": utcnow(),
+            "runtime": {"provider": provider, "model": model, "effort": effort},
+        },
+    )
 
     # The submit window mutates machine-shared connection config — serialize
     # with implementation submissions on the same mutex.
-    lock_acquire(LOCKS_DIR / "submit", verb="turn", pid=os.getpid(),
-                 wait=120, out=_FAIL_OUT, label="turn", target=key)
+    lock_acquire(
+        LOCKS_DIR / "submit",
+        verb="turn",
+        pid=os.getpid(),
+        wait=120,
+        out=_FAIL_OUT,
+        label="turn",
+        target=key,
+    )
     try:
         # The planning checkout is machine-shared mutable state exactly like
         # the connection config: an orphaned concurrent verb must never
@@ -467,45 +577,61 @@ def cmd_turn(args: list[str]) -> int:
         notes.append(sync_lane_connection(provider))
 
         zs_args = [
-            "run", "--title", f"{stage.capitalize()} turn {repo} issue {data['issue']['number']}",
-            "--graph", str(graph_p),
-            "--input", str(turn / "graph-input.json"),
-            "--runtime-config", str(turn / "runtime.json"),
-            "--workspace", "--copy-workspace",
-            "--cwd", str(planning),
-            "--submission-key", key,
+            "run",
+            "--title",
+            f"{stage.capitalize()} turn {repo} issue {data['issue']['number']}",
+            "--graph",
+            str(graph_p),
+            "--input",
+            str(turn / "graph-input.json"),
+            "--runtime-config",
+            str(turn / "runtime.json"),
+            "--workspace",
+            "--copy-workspace",
+            "--cwd",
+            str(planning),
+            "--submission-key",
+            key,
         ]
         # Validate first (no spend), then freeze the replay exactly like
         # `factory run` does: the argv without --detach.
         env = _submit_env()
-        p = _run(["zeroshot", *zs_args, "--validate-only"], merged=True,
-                 full_env=env)
+        p = _run(["zeroshot", *zs_args, "--validate-only"], merged=True, full_env=env)
         (turn / "validate.out").write_text(p.stdout)
         if p.returncode != 0:
             fail(f"turn validation failed: {p.stdout.strip()[:300]}")
-        (turn / "zeroshot.argv0").write_bytes(
-            "\0".join(zs_args).encode() + b"\0")
+        (turn / "zeroshot.argv0").write_bytes("\0".join(zs_args).encode() + b"\0")
         receipt_init(turn, key, stage, data["issue"]["number"])
         receipt_state(turn, "validated")
         # Submitting intent lands BEFORE the executor effect: a crash here
         # leaves a 'submitting' receipt the observe replay reconciles by key.
         receipt_state(turn, "submitting", "submission issued; awaiting run id")
-        p = _run(["zeroshot", *zs_args, "--detach"], merged=True,
-                 full_env=env)
+        p = _run(["zeroshot", *zs_args, "--detach"], merged=True, full_env=env)
         (turn / "submit.out").write_text(p.stdout)
         if p.returncode != 0:
-            receipt_state(turn, "submitting",
-                          f"submit command exited {p.returncode}; reconcile before retrying")
+            receipt_state(
+                turn,
+                "submitting",
+                f"submit command exited {p.returncode}; reconcile before retrying",
+            )
             fail(f"turn submit returned an error; receipt kept as 'submitting': {turn}")
         rid = extract_run_id(p.stdout)
         if rid:
             receipt_state(turn, "active", "", rid)
         else:
-            receipt_state(turn, "submitting",
-                          "no run id in submit output; reconcile via submission key")
-        out = {"contract": TURN_CONTRACT, "submissionKey": key,
-               "turnDir": str(turn), "state": "active" if rid else "submitting",
-               "runId": rid or None, "notes": notes}
+            receipt_state(
+                turn,
+                "submitting",
+                "no run id in submit output; reconcile via submission key",
+            )
+        out = {
+            "contract": TURN_CONTRACT,
+            "submissionKey": key,
+            "turnDir": str(turn),
+            "state": "active" if rid else "submitting",
+            "runId": rid or None,
+            "notes": notes,
+        }
         print(json.dumps(out))
         return 0
     finally:
@@ -518,55 +644,89 @@ def _submit_env() -> dict[str, str]:
     binding would be a credential the turn never needs. Model credentials
     arrive only through the executor's connection resolution."""
     env = dict(os.environ)
-    for var in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
-                    "ZEROSHOT_GITHUB_TOKEN_FILE"):
+    for var in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "ZEROSHOT_GITHUB_TOKEN_FILE",
+    ):
         env.pop(var, None)
     return env
 
 
 def receipt_init(turn: Path, key: str, stage: str, number: int) -> None:
-    _atomic_json(turn / "receipt.json", {
-        "state": "prepared", "submissionKey": key, "stage": stage,
-        "issueNumber": number, "createdAt": utcnow(), "updatedAt": utcnow(),
-    })
+    _atomic_json(
+        turn / "receipt.json",
+        {
+            "state": "prepared",
+            "submissionKey": key,
+            "stage": stage,
+            "issueNumber": number,
+            "createdAt": utcnow(),
+            "updatedAt": utcnow(),
+        },
+    )
 
 
 # ------------------------------------------------------------- observe ------
 
-def _observe_replay(turn: Path, receipt: dict[str, Any],
-                    uncertainty: list[dict[str, str]]) -> str:
+
+def _observe_replay(
+    turn: Path, receipt: dict[str, Any], uncertainty: list[dict[str, str]]
+) -> str:
     """Bind a run id for a 'submitting'/'validated' receipt by replaying the
     frozen argv0 — the executor dedups by submission key. Returns the bound
     run id or ''. Bounded by REPLAY_BUDGET against deterministic rejection."""
     argv0 = turn / "zeroshot.argv0"
     if not argv0.exists():
-        uncertainty.append({"kind": "submit-outcome-unknown",
-                            "message": "no frozen submission to replay"})
+        uncertainty.append(
+            {
+                "kind": "submit-outcome-unknown",
+                "message": "no frozen submission to replay",
+            }
+        )
         return ""
     zs_args = [a.decode() for a in argv0.read_bytes().split(b"\0") if a]
-    p = _run(["zeroshot", *zs_args, "--detach"], merged=True,
-             full_env=_submit_env())
+    p = _run(["zeroshot", *zs_args, "--detach"], merged=True, full_env=_submit_env())
     (turn / "replay.out").write_text(p.stdout)
     rid = extract_run_id(p.stdout) if p.returncode == 0 else ""
     if rid:
-        receipt_state(turn, "active", "run reconciled by replaying frozen submission", rid)
+        receipt_state(
+            turn, "active", "run reconciled by replaying frozen submission", rid
+        )
         return rid
     attempts = int(receipt.get("replayAttempts") or 0) + 1
     data = _json_file(turn / "receipt.json") or {}
     data["replayAttempts"] = attempts
     _atomic_json(turn / "receipt.json", data)
     if attempts >= REPLAY_BUDGET:
-        first = next((ln.strip() for ln in (turn / "replay.out")
-                      .read_text(errors="replace").splitlines() if ln.strip()), "")
-        receipt_state(turn, "failed",
-                      f"submit replay failed {attempts}x, giving up"
-                      + (f": {first[:160]}" if first else ""))
+        first = next(
+            (
+                ln.strip()
+                for ln in (turn / "replay.out").read_text(errors="replace").splitlines()
+                if ln.strip()
+            ),
+            "",
+        )
+        receipt_state(
+            turn,
+            "failed",
+            f"submit replay failed {attempts}x, giving up"
+            + (f": {first[:160]}" if first else ""),
+        )
         return ""
-    receipt_state(turn, "submitting",
-                  f"submit replay left no run id (rc={p.returncode}) "
-                  f"(attempt {attempts}/{REPLAY_BUDGET})")
-    uncertainty.append({"kind": "submit-outcome-unknown",
-                        "message": f"submit replay left no run id (rc={p.returncode})"})
+    receipt_state(
+        turn,
+        "submitting",
+        f"submit replay left no run id (rc={p.returncode}) "
+        f"(attempt {attempts}/{REPLAY_BUDGET})",
+    )
+    uncertainty.append(
+        {
+            "kind": "submit-outcome-unknown",
+            "message": f"submit replay left no run id (rc={p.returncode})",
+        }
+    )
     return ""
 
 
@@ -583,8 +743,13 @@ def cmd_observe(args: list[str]) -> int:
     key = receipt.get("submissionKey")
     state = receipt.get("state")
     run_id = receipt.get("runId") or ""
-    base.update({"submissionKey": key, "stage": receipt.get("stage"),
-                 "note": receipt.get("note") or ""})
+    base.update(
+        {
+            "submissionKey": key,
+            "stage": receipt.get("stage"),
+            "note": receipt.get("note") or "",
+        }
+    )
     if state in ("submitting", "validated", "prepared") and not run_id:
         # 'prepared' is replayable too: the argv0 froze before the receipt
         # initialized, so the frozen submission always exists — and the
@@ -595,26 +760,60 @@ def cmd_observe(args: list[str]) -> int:
     if not run_id:
         # pre-submit truth: 'submitting' still awaiting a bind, or a
         # replay-exhausted validation-level failure.
-        phase = {"submitting": "submitting", "validated": "submitting",
-                 "prepared": "submitting",
-                 "failed": "failed"}.get(state, state or "unknown")
-        print(json.dumps({**base, "phase": phase, "runId": None,
-                          "output": None, "terminal": None,
-                          "uncertainty": uncertainty}))
+        phase = {
+            "submitting": "submitting",
+            "validated": "submitting",
+            "prepared": "submitting",
+            "failed": "failed",
+        }.get(state, state or "unknown")
+        print(
+            json.dumps(
+                {
+                    **base,
+                    "phase": phase,
+                    "runId": None,
+                    "output": None,
+                    "terminal": None,
+                    "uncertainty": uncertainty,
+                }
+            )
+        )
         return 0
     p = _run(["zeroshot", "status", run_id], merged=True)
     st = _json_maybe(p.stdout)
     if p.returncode != 0 or st is None:
-        uncertainty.append({"kind": "observation-failed",
-                            "message": f"zeroshot status unreadable: {p.stdout.strip()[:200]}"})
-        print(json.dumps({**base, "phase": "unknown", "runId": run_id,
-                          "output": None, "terminal": None,
-                          "uncertainty": uncertainty}))
+        uncertainty.append(
+            {
+                "kind": "observation-failed",
+                "message": f"zeroshot status unreadable: {p.stdout.strip()[:200]}",
+            }
+        )
+        print(
+            json.dumps(
+                {
+                    **base,
+                    "phase": "unknown",
+                    "runId": run_id,
+                    "output": None,
+                    "terminal": None,
+                    "uncertainty": uncertainty,
+                }
+            )
+        )
         return 0
     if not run_terminal(st):
-        print(json.dumps({**base, "phase": "active", "runId": run_id,
-                          "output": None, "terminal": None,
-                          "uncertainty": uncertainty}))
+        print(
+            json.dumps(
+                {
+                    **base,
+                    "phase": "active",
+                    "runId": run_id,
+                    "output": None,
+                    "terminal": None,
+                    "uncertainty": uncertainty,
+                }
+            )
+        )
         return 0
     tr = terminal_result(st)
     status = term_text(tr)
@@ -622,27 +821,42 @@ def cmd_observe(args: list[str]) -> int:
     output = None
     if ok:
         out = tr.get("output")
-        if (isinstance(out, dict) and isinstance(out.get("body"), str)
-                and isinstance(out.get("comment"), str)):
+        if (
+            isinstance(out, dict)
+            and isinstance(out.get("body"), str)
+            and isinstance(out.get("comment"), str)
+        ):
             output = {"body": out["body"], "comment": out["comment"]}
         else:
             ok = False
-            uncertainty.append({
-                "kind": "output-unusable",
-                "message": "terminal success without the typed "
-                           "{body, comment} output"})
+            uncertainty.append(
+                {
+                    "kind": "output-unusable",
+                    "message": "terminal success without the typed "
+                    "{body, comment} output",
+                }
+            )
     if ok:
         receipt_state(turn, "terminal", f"terminal: {status}", run_id)
     else:
         receipt_state(turn, "failed", f"terminal: {status}", run_id)
-    print(json.dumps({**base, "phase": "terminal" if ok else "failed",
-                      "runId": run_id, "output": output,
-                      "terminal": {"status": status, "ok": ok},
-                      "uncertainty": uncertainty}))
+    print(
+        json.dumps(
+            {
+                **base,
+                "phase": "terminal" if ok else "failed",
+                "runId": run_id,
+                "output": output,
+                "terminal": {"status": status, "ok": ok},
+                "uncertainty": uncertainty,
+            }
+        )
+    )
     return 0
 
 
 # ---------------------------------------------------------------- stop ------
+
 
 def cmd_stop(args: list[str]) -> int:
     if len(args) != 1:
@@ -669,10 +883,17 @@ def cmd_stop(args: list[str]) -> int:
         # Confirmed pre-admission (or replay-exhausted): force the receipt
         # closed so nothing binds later behind the coordinator's back.
         receipt_state(turn, "failed", "stopped before a run id bound")
-        print(json.dumps({"contract": TURN_CONTRACT, "stopped": False,
-                          "confirmed": True,
-                          "note": "no run id bound; receipt closed",
-                          "uncertainty": uncertainty}))
+        print(
+            json.dumps(
+                {
+                    "contract": TURN_CONTRACT,
+                    "stopped": False,
+                    "confirmed": True,
+                    "note": "no run id bound; receipt closed",
+                    "uncertainty": uncertainty,
+                }
+            )
+        )
         return 0
     # Already terminal? force-stop is then a harmless no-op — issuing it
     # unconditionally keeps the verb simple and idempotent for the
@@ -690,14 +911,20 @@ def cmd_stop(args: list[str]) -> int:
             confirmed = True
             break
         time.sleep(nap)
-    out = {"contract": TURN_CONTRACT, "stopped": p.returncode == 0,
-           "runId": run_id, "confirmed": confirmed, "note": note,
-           "uncertainty": uncertainty}
+    out = {
+        "contract": TURN_CONTRACT,
+        "stopped": p.returncode == 0,
+        "runId": run_id,
+        "confirmed": confirmed,
+        "note": note,
+        "uncertainty": uncertainty,
+    }
     print(json.dumps(out))
     return 0 if p.returncode == 0 else 1
 
 
 # ------------------------------------------------------------------ main ----
+
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)

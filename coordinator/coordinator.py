@@ -4,6 +4,7 @@ factory-package refactor execute `python3 coordinator/coordinator.py ...`;
 this re-execs the real module entry point so those units keep working across
 the deploy. shortcut: delete once bootstrap-control.sh has re-rendered the
 control VM's units (`-m factory.control.coordinator` is canonical)."""
+
 import os
 import sys
 from pathlib import Path

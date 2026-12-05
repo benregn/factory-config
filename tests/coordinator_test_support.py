@@ -6,30 +6,40 @@ receipt/meta files at the same paths bin/factory uses, and `factory` verbs that
 write the same receipt states. $STUB_FAIL injects failures; $SSH_LOG/$GH_LOG
 record every invocation argv for assertions.
 """
+
 import json
 import os
-import shutil
-import stat
-import subprocess
-import sys
-import tarfile
 import tempfile
 import unittest
-from datetime import timedelta
 from pathlib import Path
 
-from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
-                         delivery_head_branch, parse_iso)
+from test_support import *
 
-from test_support import *  # noqa: F403
+from factory.control.coordinator import (
+    Config,
+    Coordinator,
+    State,
+)
+
 
 class CoordinatorHarness(unittest.TestCase):
     def setUp(self) -> None:
         self._env = {}
-        for k in ("REMOTE_ROOT", "SSH_LOG", "GH_LOG", "GH_FIXTURES",
-                  "MINT_LOG", "STUB_FAIL", "STUB_ZS_MAJOR", "ZS_STOP_LANDS",
-                  "GH_PR_STATE", "GH_PR_HEAD", "GIT_LOG", "ZS_STATUS",
-                  "ZS_RUN_MODE"):
+        for k in (
+            "REMOTE_ROOT",
+            "SSH_LOG",
+            "GH_LOG",
+            "GH_FIXTURES",
+            "MINT_LOG",
+            "STUB_FAIL",
+            "STUB_ZS_MAJOR",
+            "ZS_STOP_LANDS",
+            "GH_PR_STATE",
+            "GH_PR_HEAD",
+            "GIT_LOG",
+            "ZS_STATUS",
+            "ZS_RUN_MODE",
+        ):
             self._env[k] = os.environ.get(k)
 
         self.tmp = tempfile.TemporaryDirectory()
@@ -63,11 +73,15 @@ class CoordinatorHarness(unittest.TestCase):
             gh_bin=write_exe(bins / "gh", FAKE_GH),
             ssh_bin=write_exe(
                 bins / "ssh",
-                FAKE_SSH.replace("@FACTORY_HOME@", str(factory_home))
-                        .replace("@STUB_BIN@", str(stub_bins))),
+                FAKE_SSH.replace("@FACTORY_HOME@", str(factory_home)).replace(
+                    "@STUB_BIN@", str(stub_bins)
+                ),
+            ),
             mint_bin=write_exe(bins / "mint", FAKE_MINT),
-            app_id="1", installation_id="2", app_key="/k",
-            gh_token="tok",       # preseeded: control's gh never mints in tests
+            app_id="1",
+            installation_id="2",
+            app_key="/k",
+            gh_token="tok",  # preseeded: control's gh never mints in tests
             deadline_minutes=45,
         )
         self.logs: list[str] = []
@@ -94,69 +108,94 @@ class CoordinatorHarness(unittest.TestCase):
 
     def set_issue(self, title="Fix thing", body="do it") -> None:
         (self.fixtures / "issue.json").write_text(
-            json.dumps({"id": "I_5", "title": title, "body": body}))
+            json.dumps({"id": "I_5", "title": title, "body": body})
+        )
 
     def set_graphql(self, prs=()) -> None:
-        (self.fixtures / "graphql.json").write_text(json.dumps(
-            {"data": {"repository": {"issue": {
-                "closedByPullRequestsReferences": {"nodes": list(prs)}}}}}))
+        (self.fixtures / "graphql.json").write_text(
+            json.dumps(
+                {
+                    "data": {
+                        "repository": {
+                            "issue": {
+                                "closedByPullRequestsReferences": {"nodes": list(prs)}
+                            }
+                        }
+                    }
+                }
+            )
+        )
 
     def set_blockers(self, nodes=()) -> None:
         """`nodes(ids:)` dependency response — one entry per listed issue."""
-        (self.fixtures / "blockers.json").write_text(json.dumps(
-            {"data": {"nodes": list(nodes)}}))
+        (self.fixtures / "blockers.json").write_text(
+            json.dumps({"data": {"nodes": list(nodes)}})
+        )
 
     @staticmethod
     def issue_node(number: int, *deps, has_next: bool = False) -> dict:
         """GraphQL issue node: deps as (blocker_number, state) pairs —
         e.g. issue_node(7, (3, "OPEN"), (4, "CLOSED")). `has_next` models
         a relationship larger than one fetched page."""
-        return {"number": number, "blockedBy": {
-            "nodes": [{"number": n, "state": s} for n, s in deps],
-            "pageInfo": {"hasNextPage": has_next}}}
+        return {
+            "number": number,
+            "blockedBy": {
+                "nodes": [{"number": n, "state": s} for n, s in deps],
+                "pageInfo": {"hasNextPage": has_next},
+            },
+        }
 
     def set_pr(self, state: str, files=()) -> None:
-        (self.fixtures / "pr.json").write_text(json.dumps(
-            {"state": state, "files": [{"path": p} for p in files]}))
+        (self.fixtures / "pr.json").write_text(
+            json.dumps({"state": state, "files": [{"path": p} for p in files]})
+        )
 
     def set_pr_files(self, num: int, paths=()) -> None:
         """Per-PR fixture for `pr view <num>` — overlap detection diffs
         each open factory PR's touched paths."""
-        (self.fixtures / f"pr-{num}.json").write_text(json.dumps(
-            {"state": "OPEN", "files": [{"path": p} for p in paths]}))
+        (self.fixtures / f"pr-{num}.json").write_text(
+            json.dumps({"state": "OPEN", "files": [{"path": p} for p in paths]})
+        )
 
     # Stage labels as the fake gh names its per-label list fixtures:
     # non-alphanumerics stripped (`factory:ready` -> `factoryready`).
-    STAGE_FILES = {"ready": "factoryready", "scope": "factoryscope",
-                   "plan": "factoryplan"}
+    STAGE_FILES = {
+        "ready": "factoryready",
+        "scope": "factoryscope",
+        "plan": "factoryplan",
+    }
 
     def set_issue_list(self, issues=(), label: str = "ready") -> None:
         """Populate one stage label's list. The ready list is what the
         pre-planning tests mean by 'the labeled issues'; scope/plan lists
         default to empty unless a test fills them."""
         safe = self.STAGE_FILES[label]
-        (self.fixtures / f"issue_list_{safe}.json").write_text(
-            json.dumps(list(issues)))
+        (self.fixtures / f"issue_list_{safe}.json").write_text(json.dumps(list(issues)))
 
     def clear_issue_lists(self) -> None:
         for safe in self.STAGE_FILES.values():
             (self.fixtures / f"issue_list_{safe}.json").write_text("[]")
 
-    def set_feedback(self, reviews=(), pull_comments=(),
-                     issue_comments=()) -> None:
+    def set_feedback(self, reviews=(), pull_comments=(), issue_comments=()) -> None:
         (self.fixtures / "reviews.json").write_text(json.dumps(list(reviews)))
         (self.fixtures / "pull_comments.json").write_text(
-            json.dumps(list(pull_comments)))
+            json.dumps(list(pull_comments))
+        )
         (self.fixtures / "issue_comments.json").write_text(
-            json.dumps(list(issue_comments)))
+            json.dumps(list(issue_comments))
+        )
 
     @staticmethod
-    def fb(id: int, login="benregn", assoc="OWNER", body="please fix",
-           bot=False) -> dict:
-        return {"id": id, "body": body,
-                "user": {"login": login, "type": "Bot" if bot else "User"},
-                "author_association": assoc,
-                "created_at": "2024-01-02T00:00:00Z"}
+    def fb(
+        id: int, login="benregn", assoc="OWNER", body="please fix", bot=False
+    ) -> dict:
+        return {
+            "id": id,
+            "body": body,
+            "user": {"login": login, "type": "Bot" if bot else "User"},
+            "author_association": assoc,
+            "created_at": "2024-01-02T00:00:00Z",
+        }
 
     def review(self, id: int, state="CHANGES_REQUESTED", **kw) -> dict:
         d = self.fb(id, **kw)
@@ -164,15 +203,21 @@ class CoordinatorHarness(unittest.TestCase):
         d["submitted_at"] = d.pop("created_at")
         return d
 
-    def drive_to_review(self, pr_num: int = 9,
-                        head: str = HEAD_42):
+    def drive_to_review(self, pr_num: int = 9, head: str = HEAD_42):
         """Enqueue + run + terminal + linked open PR -> AWAITING_REVIEW."""
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": pr_num,
-                               "url": f"https://github.com/o/r/pull/{pr_num}",
-                               "state": "OPEN", "headRefName": head}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": pr_num,
+                    "url": f"https://github.com/o/r/pull/{pr_num}",
+                    "state": "OPEN",
+                    "headRefName": head,
+                }
+            ]
+        )
         self.coord.tick()
         job = self.refresh(job)
         assert job.state == State.AWAITING_REVIEW, job.state
@@ -219,37 +264,64 @@ class CoordinatorHarness(unittest.TestCase):
         return self.coord.db.get(job.id)
 
     def issue(self, number, title="t", body="b", labels=("factory:ready",)):
-        return {"number": number, "id": f"I_{number}", "title": title,
-                "body": body, "url": f"https://github.com/o/r/issues/{number}",
-                "labels": [{"name": l} for l in labels]}
+        return {
+            "number": number,
+            "id": f"I_{number}",
+            "title": title,
+            "body": body,
+            "url": f"https://github.com/o/r/issues/{number}",
+            "labels": [{"name": l} for l in labels],
+        }
 
-    def set_issue_view(self, number: int, title="t", body="b",
-                       labels=("factory:ready",), state="OPEN") -> None:
+    def set_issue_view(
+        self, number: int, title="t", body="b", labels=("factory:ready",), state="OPEN"
+    ) -> None:
         """Per-number `issue view` fixture — the vanish probe and the turn
         dispatch freeze read these."""
-        (self.fixtures / f"issue-{number}.json").write_text(json.dumps(
-            {"number": number, "id": f"I_{number}", "title": title,
-             "body": body, "state": state,
-             "url": f"https://github.com/o/r/issues/{number}",
-             "labels": [{"name": l} for l in labels]}))
+        (self.fixtures / f"issue-{number}.json").write_text(
+            json.dumps(
+                {
+                    "number": number,
+                    "id": f"I_{number}",
+                    "title": title,
+                    "body": body,
+                    "state": state,
+                    "url": f"https://github.com/o/r/issues/{number}",
+                    "labels": [{"name": l} for l in labels],
+                }
+            )
+        )
 
     def set_issue_comments(self, number: int, comments=()) -> None:
         (self.fixtures / f"issue_comments_{number}.json").write_text(
-            json.dumps(list(comments)))
+            json.dumps(list(comments))
+        )
 
-    def ic(self, id: int, login="benregn", assoc="OWNER", body="note",
-           bot=False, created="2024-01-02T00:00:00Z") -> dict:
+    def ic(
+        self,
+        id: int,
+        login="benregn",
+        assoc="OWNER",
+        body="note",
+        bot=False,
+        created="2024-01-02T00:00:00Z",
+    ) -> dict:
         """An issue-thread comment in REST shape."""
-        return {"id": id, "body": body,
-                "user": {"login": login, "type": "Bot" if bot else "User"},
-                "author_association": assoc, "created_at": created}
+        return {
+            "id": id,
+            "body": body,
+            "user": {"login": login, "type": "Bot" if bot else "User"},
+            "author_association": assoc,
+            "created_at": created,
+        }
 
     def remote_turn(self, job, seq: int) -> Path:
         key = f"{job.submission_key}-t{seq}"
         return self.remote / "home/.local/state/factory/turns" / key
 
-    def turn_terminal(self, job, seq: int, body="", comment="",
-                      status="succeeded") -> None:
+    def turn_terminal(
+        self, job, seq: int, body="", comment="", status="succeeded"
+    ) -> None:
         """Bind the fake executor verdict for a turn: terminal success with
         the typed output, or another terminal status."""
         term: dict = {"status": status}
@@ -257,5 +329,6 @@ class CoordinatorHarness(unittest.TestCase):
             term["output"] = {"body": body, "comment": comment}
         d = self.remote_turn(job, seq)
         d.mkdir(parents=True, exist_ok=True)
-        (d / ".status").write_text(json.dumps(
-            {"status": {"phase": "finished", "terminalResult": term}}))
+        (d / ".status").write_text(
+            json.dumps({"status": {"phase": "finished", "terminalResult": term}})
+        )

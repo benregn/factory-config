@@ -1,10 +1,11 @@
 """Shared fixture loading must not claim the coordinator module name."""
+
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 
 class FixtureImportTest(unittest.TestCase):
@@ -24,6 +25,11 @@ class FixtureImportTest(unittest.TestCase):
         env = os.environ.copy()
         env["PYTHONPATH"] = str(tests_dir)
         with tempfile.TemporaryDirectory() as tmp:
-            result = subprocess.run([sys.executable, "-c", code], cwd=tmp,
-                                    env=env, capture_output=True, text=True)
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
         self.assertEqual(result.returncode, 0, result.stderr)

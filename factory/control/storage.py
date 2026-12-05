@@ -1,4 +1,5 @@
 """SQLite persistence for coordinator jobs."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -6,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 EVENT_KEEP = 2000  # events rows retained; also the dashboard's read bound,
-                   # so its collapse sees the whole retained history
+# so its collapse sees the whole retained history
 
 from .models import Job, State, iso, utcnow
+
 SCHEMA = """\
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -73,27 +75,28 @@ class Database:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        for col, typ in (("token_pushed_at", "TEXT"),
-                         ("stop_requested_at", "TEXT"),
-                         ("delivery_head", "TEXT"),
-                         ("feedback_cursor", "TEXT"),
-                         ("rework_pending_cursor", "TEXT"),
-                         ("rework_started_at", "TEXT"),
-                         ("rework_count", "INTEGER NOT NULL DEFAULT 0"),
-                         ("plan_cursor", "INTEGER"),
-                         ("turn_key", "TEXT"),
-                         ("turn_pending_cursor", "INTEGER"),
-                         ("turn_input", "TEXT"),
-                         ("turn_seq", "INTEGER NOT NULL DEFAULT 0"),
-                         ("turn_failures", "INTEGER NOT NULL DEFAULT 0"),
-                         ("turn_dispatched_at", "TEXT"),
-                         ("stage_conflict", "TEXT"),
-                         ("stage_conflict_at", "TEXT"),
-                         ("stage_conflict_posted", "INTEGER NOT NULL DEFAULT 0"),
-                         ("turn_stages_done", "TEXT NOT NULL DEFAULT ''"),
-                         ("turn_stopping", "INTEGER NOT NULL DEFAULT 0")):
-            cols = {r["name"] for r in
-                    self.conn.execute("PRAGMA table_info(jobs)")}
+        for col, typ in (
+            ("token_pushed_at", "TEXT"),
+            ("stop_requested_at", "TEXT"),
+            ("delivery_head", "TEXT"),
+            ("feedback_cursor", "TEXT"),
+            ("rework_pending_cursor", "TEXT"),
+            ("rework_started_at", "TEXT"),
+            ("rework_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_cursor", "INTEGER"),
+            ("turn_key", "TEXT"),
+            ("turn_pending_cursor", "INTEGER"),
+            ("turn_input", "TEXT"),
+            ("turn_seq", "INTEGER NOT NULL DEFAULT 0"),
+            ("turn_failures", "INTEGER NOT NULL DEFAULT 0"),
+            ("turn_dispatched_at", "TEXT"),
+            ("stage_conflict", "TEXT"),
+            ("stage_conflict_at", "TEXT"),
+            ("stage_conflict_posted", "INTEGER NOT NULL DEFAULT 0"),
+            ("turn_stages_done", "TEXT NOT NULL DEFAULT ''"),
+            ("turn_stopping", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
                 self.conn.commit()
@@ -101,17 +104,19 @@ class Database:
         # status comment they never collapse: each is a distinct conversation
         # entry posted once, deduped by the turn key for crash-safe
         # re-application.
-        ocols = {r["name"] for r in
-                 self.conn.execute("PRAGMA table_info(outbox)")}
-        for col, typ in (("kind", "TEXT NOT NULL DEFAULT 'status'"),
-                         ("turn_key", "TEXT")):
+        ocols = {r["name"] for r in self.conn.execute("PRAGMA table_info(outbox)")}
+        for col, typ in (
+            ("kind", "TEXT NOT NULL DEFAULT 'status'"),
+            ("turn_key", "TEXT"),
+        ):
             if col not in ocols:
                 self.conn.execute(f"ALTER TABLE outbox ADD COLUMN {col} {typ}")
                 self.conn.commit()
 
     def get(self, job_id: int) -> Job:
-        return Job.from_row(self.conn.execute(
-            "SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+        return Job.from_row(
+            self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        )
 
     def jobs_in(self, *states: State) -> list[Job]:
         marks = ",".join("?" * len(states))

@@ -1,10 +1,12 @@
 """Job-detail page rendering from already-read worker data."""
+
 from __future__ import annotations
 
 import json
 from urllib.parse import quote
 
 from factory.worker import status as worker_status
+
 from .assets import LOG_JS
 from .render import badge, button, esc, hidden, link
 
@@ -22,9 +24,7 @@ def job_detail(j, job_id, detail, nonce):
     if j["job_dir"]:
         snap = detail.snapshot
         if "_error" in snap:
-            snap_html = (
-                f'<div class="err">worker snapshot: {esc(snap["_error"])}</div>'
-            )
+            snap_html = f'<div class="err">worker snapshot: {esc(snap["_error"])}</div>'
         else:
             receipt = snap.get("receipt") or {}
             meta = snap.get("meta") or {}
@@ -78,8 +78,7 @@ def job_detail(j, job_id, detail, nonce):
     if run_id:
         if detail.status_error:
             run_html += (
-                f'<div class="err">zeroshot status: '
-                f"{esc(detail.status_error)}</div>"
+                f'<div class="err">zeroshot status: {esc(detail.status_error)}</div>'
             )
         else:
             st = detail.status
@@ -116,8 +115,7 @@ def job_detail(j, job_id, detail, nonce):
             "href='#'>raw</a></h2>"
             "<div id='logfilters' class='mut small'>"
             + "".join(
-                f"<label><input type='checkbox' data-lv='{lv}' "
-                f"checked>{lv}</label> "
+                f"<label><input type='checkbox' data-lv='{lv}' checked>{lv}</label> "
                 for lv in ("error", "warn", "info", "debug", "trace")
             )
             + "</div>"
@@ -131,8 +129,7 @@ def job_detail(j, job_id, detail, nonce):
         run_html += "<h2>actions</h2>"
         if detail.drift:
             run_html += (
-                '<p class="mut small">resume disabled — '
-                "run id drift (see above)</p>"
+                '<p class="mut small">resume disabled — run id drift (see above)</p>'
             )
         else:
             if cps:
@@ -140,8 +137,7 @@ def job_detail(j, job_id, detail, nonce):
                 cp_field = f"<select name='checkpoint'>{opts}</select> "
             else:
                 cp_field = (
-                    "<input type='text' name='checkpoint' "
-                    "placeholder='checkpoint id'> "
+                    "<input type='text' name='checkpoint' placeholder='checkpoint id'> "
                 )
             run_html += (
                 f"<form class='inline' method='post' action='/action'>"
@@ -183,8 +179,10 @@ def _expandable(text: str, limit: int = 420) -> str:
     one <details> click away."""
     if len(text) <= limit:
         return esc(text)
-    return (f"{esc(text[:limit])}… <details><summary>full text</summary>"
-            f"<pre>{esc(text)}</pre></details>")
+    return (
+        f"{esc(text[:limit])}… <details><summary>full text</summary>"
+        f"<pre>{esc(text)}</pre></details>"
+    )
 
 
 def _tokens(n) -> str:
@@ -213,23 +211,30 @@ def _run_outcome(st) -> str:
             f"<tr><td>{esc(v['node'] or '?')}</td>"
             f"<td>{badge(v['verdict']) if v['verdict'] else '?'}</td>"
             f"<td>{_expandable(v['text'])}</td></tr>"
-            for v in verdicts)
-        out += ("<table><tr><th>verifier</th><th>verdict</th>"
-                f"<th>diagnostic</th></tr>{rows}</table>")
+            for v in verdicts
+        )
+        out += (
+            "<table><tr><th>verifier</th><th>verdict</th>"
+            f"<th>diagnostic</th></tr>{rows}</table>"
+        )
     if failures:
         rows = "".join(
             f"<tr><td>{esc(fl['node'] or '?')}</td>"
             f"<td>{esc(fl['hint'])}</td>"
             f"<td>{_expandable(fl['text'])}</td></tr>"
-            for fl in failures)
-        out += ("<table><tr><th>node</th><th>failure</th>"
-                f"<th>recorded</th></tr>{rows}</table>")
+            for fl in failures
+        )
+        out += (
+            "<table><tr><th>node</th><th>failure</th>"
+            f"<th>recorded</th></tr>{rows}</table>"
+        )
     meta = []
     if usage:
         meta.append(
             f"tokens {_tokens(usage.get('inputTokens'))} in / "
             f"{_tokens(usage.get('outputTokens'))} out / "
-            f"{_tokens(usage.get('cacheReadInputTokens'))} cache-read")
+            f"{_tokens(usage.get('cacheReadInputTokens'))} cache-read"
+        )
     rev = worker_status.source_revision(st)
     if rev:
         meta.append(f"base <code>{esc(rev[:12])}</code>")
@@ -238,7 +243,9 @@ def _run_outcome(st) -> str:
     if meta:
         out += f"<p class='mut small'>{' · '.join(meta)}</p>"
     if recov:
-        out += ('<p class="mut small">resume restarts the original graph '
-                "with the task input frozen at submit — issue edits do "
-                "not reach a resumed run.</p>")
+        out += (
+            '<p class="mut small">resume restarts the original graph '
+            "with the task input frozen at submit — issue edits do "
+            "not reach a resumed run.</p>"
+        )
     return out

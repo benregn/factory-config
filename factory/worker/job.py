@@ -65,35 +65,47 @@ in-band. It exits nonzero only when no job can be observed at all (bad dir,
 missing receipt), keeping transport/usage failures distinct from a job
 whose truth is merely unclear. `status --json` is an alias.
 """
+
 from __future__ import annotations
 
-from .done import complete_job
-from .observation import CONTRACT, build_observation as _build_observation
-from .status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
-                             run_terminal, terminal_result, term_text)
-from .resources import cmd_repo_resources
-from .files import (_atomic_json, _json_file, _json_maybe,
-                            _ledger_run_id, parse_iso, utcnow)
-from .locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any, NoReturn
 
+from .done import complete_job
+from .files import (
+    _atomic_json,
+    _json_file,
+    _json_maybe,
+    utcnow,
+)
+from .locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
+from .observation import build_observation as _build_observation
+from .resources import cmd_repo_resources
+from .status import (
+    collect_urls,
+    delivery_head_branch,
+    extract_phase,
+    get_lineage,
+    run_terminal,
+    term_text,
+    terminal_result,
+)
+
 MODULE_VERSION = "factory-job 1 (factory.job/v1)"
 
-STATE_DIR = Path(os.environ.get(
-    "FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory")))
-WORK_ROOT = Path(os.environ.get(
-    "FACTORY_WORK_ROOT", str(Path.home() / "factory-work")))
+STATE_DIR = Path(
+    os.environ.get("FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory"))
+)
+WORK_ROOT = Path(os.environ.get("FACTORY_WORK_ROOT", str(Path.home() / "factory-work")))
 TOKEN_FILE = STATE_DIR / "secrets" / "github-token"
-LEGACY_MARKER = STATE_DIR / "active"   # pre-lock-era machine-wide marker
+LEGACY_MARKER = STATE_DIR / "active"  # pre-lock-era machine-wide marker
 LOCKS_DIR = STATE_DIR / "locks"
 JOBS_ROOT = STATE_DIR / "jobs"
 GH_HOST = os.environ.get("GH_HOST", "")
@@ -101,7 +113,8 @@ GH_HOST = os.environ.get("GH_HOST", "")
 # Receipt states that can hold (or be about to hold) a live run — the
 # liveness half of job enumeration; a held run.lock is the other half.
 LIVE_RECEIPT_STATES = frozenset({"active", "submitting", "validated", "prepared"})
-JOB_LOCK_NAME = "run.lock"                          # per-job lock dir inside the job dir
+JOB_LOCK_NAME = "run.lock"  # per-job lock dir inside the job dir
+
 
 class Out:
     """PASS/note go to stdout for operators, stderr in machine mode so the
@@ -127,10 +140,15 @@ class Out:
         raise SystemExit(1)
 
 
-def _run(argv: list[str], *, env: dict[str, str] | None = None,
-         full_env: dict[str, str] | None = None, merged: bool = False,
-         stdin: str | None = None,
-         cwd: str | None = None) -> subprocess.CompletedProcess:
+def _run(
+    argv: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    full_env: dict[str, str] | None = None,
+    merged: bool = False,
+    stdin: str | None = None,
+    cwd: str | None = None,
+) -> subprocess.CompletedProcess:
     """Bash $(cmd 2>&1) semantics when merged; missing binary -> rc 127.
     `env` is an overlay on os.environ (credential injection); `full_env`
     replaces the environment wholesale — the sanitized replay environment,
@@ -141,12 +159,18 @@ def _run(argv: list[str], *, env: dict[str, str] | None = None,
         e.update(env)
     try:
         return subprocess.run(
-            argv, input=stdin, stdout=subprocess.PIPE,
+            argv,
+            input=stdin,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if merged else subprocess.PIPE,
-            text=True, cwd=cwd, env=e)
+            text=True,
+            cwd=cwd,
+            env=e,
+        )
     except FileNotFoundError:
         return subprocess.CompletedProcess(
-            argv, 127, "", f"{argv[0]}: command not found")
+            argv, 127, "", f"{argv[0]}: command not found"
+        )
     except subprocess.TimeoutExpired as te:
         tout = te.stdout or ""
         if isinstance(tout, bytes):
@@ -165,9 +189,9 @@ def gh_authed(*args: str) -> subprocess.CompletedProcess:
         return _run(["gh", *args])
     if not os.access(TOKEN_FILE, os.R_OK):
         return subprocess.CompletedProcess(
-            ["gh", *args], 1, "", f"token file {TOKEN_FILE} unreadable")
-    return _run(["gh", *args],
-                env={"GH_TOKEN": TOKEN_FILE.read_text().strip()})
+            ["gh", *args], 1, "", f"token file {TOKEN_FILE} unreadable"
+        )
+    return _run(["gh", *args], env={"GH_TOKEN": TOKEN_FILE.read_text().strip()})
 
 
 def factory_token() -> str:
@@ -202,8 +226,7 @@ def submission_env() -> dict[str, str]:
 def zs_major() -> int | None:
     """Executor major version; None when the binary cannot report one —
     callers must treat that as "unknown, stay conservative"."""
-    m = re.search(r"(\d+)\.\d+\.\d+",
-                  _run(["zeroshot", "--version"]).stdout)
+    m = re.search(r"(\d+)\.\d+\.\d+", _run(["zeroshot", "--version"]).stdout)
     return int(m.group(1)) if m else None
 
 
@@ -230,8 +253,7 @@ def record_delivery_head(job: Path, run_id: str = "") -> None:
     _atomic_json(meta_p, meta)
 
 
-def receipt_state(job: Path, state: str, note: str = "",
-                  run_id: str = "") -> None:
+def receipt_state(job: Path, state: str, note: str = "", run_id: str = "") -> None:
     r = job / "receipt.json"
     data = _json_file(r) or {}
     data["state"] = state
@@ -252,8 +274,7 @@ def extract_run_id(out: str) -> str:
         rid = v.get("runId") or v.get("id")
         if isinstance(rid, str) and rid:
             return rid
-    m = re.search(
-        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
+    m = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
     if m:
         return m.group(0)
     m = re.search(r"run[_-][A-Za-z0-9]+", out)
@@ -274,8 +295,11 @@ def _zeroshot_runs() -> dict[str, Any] | None:
     runs = data.get("runs") if isinstance(data, dict) else None
     if not isinstance(runs, list):
         return None
-    return {r["runId"]: r for r in runs
-            if isinstance(r, dict) and isinstance(r.get("runId"), str)}
+    return {
+        r["runId"]: r
+        for r in runs
+        if isinstance(r, dict) and isinstance(r.get("runId"), str)
+    }
 
 
 def _resume_chain(run_id: str, runs: dict[str, Any]) -> list[str]:
@@ -290,8 +314,7 @@ def _resume_chain(run_id: str, runs: dict[str, Any]) -> list[str]:
         grew = False
         for rid, rec in runs.items():
             lin = get_lineage(rec)
-            refs = {r for r in (lin.get("resumedFrom"),
-                                lin.get("successorRunId")) if r}
+            refs = {r for r in (lin.get("resumedFrom"), lin.get("successorRunId")) if r}
             if rid in members:
                 if refs - members:
                     members |= refs
@@ -303,9 +326,9 @@ def _resume_chain(run_id: str, runs: dict[str, Any]) -> list[str]:
     return ordered + sorted(members - set(ordered))
 
 
-def lineage_obstruction(out: Out, verb: str, run_id: str,
-                        st: dict[str, Any], force: bool = False
-                        ) -> tuple[list[str], dict[str, Any] | None]:
+def lineage_obstruction(
+    out: Out, verb: str, run_id: str, st: dict[str, Any], force: bool = False
+) -> tuple[list[str], dict[str, Any] | None]:
     """The resume-lineage liveness gate shared by `done` (before the sweep)
     and `lineage-check` (before a rework round takes the checkout).
 
@@ -319,16 +342,17 @@ def lineage_obstruction(out: Out, verb: str, run_id: str,
         return [], None
     runs = _zeroshot_runs()
     if runs is None:
-        msg = (f"{verb}: run {run_id} has resume lineage "
-               f"(resumedFrom={lin.get('resumedFrom')}, "
-               f"successorRunId={lin.get('successorRunId')}) but "
-               "`zeroshot list` is unreadable — the chain cannot be "
-               "proven terminal; refusing")
+        msg = (
+            f"{verb}: run {run_id} has resume lineage "
+            f"(resumedFrom={lin.get('resumedFrom')}, "
+            f"successorRunId={lin.get('successorRunId')}) but "
+            "`zeroshot list` is unreadable — the chain cannot be "
+            "proven terminal; refusing"
+        )
         if force:
             out.warn(msg + " — --force proceeding anyway")
             return [], None
-        out.fail(msg + (" (retry, or --force)" if verb == "done"
-                        else " (retry)"))
+        out.fail(msg + (" (retry, or --force)" if verb == "done" else " (retry)"))
     # The bound run's own links come from its (fresher) status observation
     # — inject it so a run absent from `zeroshot list` still expands the
     # chain.
@@ -347,23 +371,32 @@ def lineage_obstruction(out: Out, verb: str, run_id: str,
         if live:
             bits.append("non-terminal runs: " + ", ".join(live))
         if dangling:
-            bits.append("lineage runs missing from `zeroshot list`: "
-                        + ", ".join(dangling))
-        msg = (f"{verb}: run {run_id} has resume lineage; "
-               + "; ".join(bits)
-               + " — another run may still own this checkout; refusing")
+            bits.append(
+                "lineage runs missing from `zeroshot list`: " + ", ".join(dangling)
+            )
+        msg = (
+            f"{verb}: run {run_id} has resume lineage; "
+            + "; ".join(bits)
+            + " — another run may still own this checkout; refusing"
+        )
         if force:
             out.warn(msg + " — --force proceeding anyway")
         else:
-            out.fail(msg + (" (settle the chain, or --force)"
-                            if verb == "done" else " (settle the chain)"))
+            out.fail(
+                msg
+                + (
+                    " (settle the chain, or --force)"
+                    if verb == "done"
+                    else " (settle the chain)"
+                )
+            )
     elif len(chain) > 1:
-        out.note(f"resume lineage terminal "
-                 f"({len(chain)} runs): {', '.join(chain)}")
+        out.note(f"resume lineage terminal ({len(chain)} runs): {', '.join(chain)}")
     return chain, runs
 
 
 # ------------------------------------------------------------- reconcile --
+
 
 class Ctx:
     """Everything one status/observe pass learned — the human render and the
@@ -396,6 +429,7 @@ class Ctx:
 # receipt, which is why `ws-check` (not the ws lock) guards a live run's
 # checkout against a second job.
 
+
 def _iter_jobs() -> list[Path]:
     """The job directories on this machine, in name order."""
     if not JOBS_ROOT.is_dir():
@@ -415,8 +449,7 @@ def _job_live_basis(job: Path) -> str:
 def live_jobs() -> list[tuple[Path, str]]:
     """Jobs that can hold a live run — the index the machine-wide marker
     used to be, now computed by scanning receipts + lock holders."""
-    return [(j, basis) for j in _iter_jobs()
-            if (basis := _job_live_basis(j))]
+    return [(j, basis) for j in _iter_jobs() if (basis := _job_live_basis(j))]
 
 
 def ws_conflicts(workspace: Path, exclude: Path | None) -> list[Path]:
@@ -439,8 +472,9 @@ def ws_conflicts(workspace: Path, exclude: Path | None) -> list[Path]:
     return out
 
 
-def _cmd_lock(lock: Path, args: list[str], out: Out, label: str,
-              target: str = "") -> int:
+def _cmd_lock(
+    lock: Path, args: list[str], out: Out, label: str, target: str = ""
+) -> int:
     op = args[0] if args else ""
     verb, pid, wait = "run", os.getpid(), 0.0
     for a in args[1:]:
@@ -459,16 +493,19 @@ def _cmd_lock(lock: Path, args: list[str], out: Out, label: str,
         else:
             out.fail(f"{label}: unknown flag {a}")
     if op == "acquire":
-        lock_acquire(lock, verb=verb, pid=pid, wait=wait,
-                     out=out, label=label, target=target)
+        lock_acquire(
+            lock, verb=verb, pid=pid, wait=wait, out=out, label=label, target=target
+        )
         return 0
     if op == "release":
         return 0 if lock_release(lock, pid) else 1
     if op == "held":
         holder = _lock_holder(lock)
         if _pid_alive(holder.get("pid")):
-            print(f"held by {holder.get('verb', '?')} pid "
-                  f"{holder['pid']} since {holder.get('startedAt', '?')}")
+            print(
+                f"held by {holder.get('verb', '?')} pid "
+                f"{holder['pid']} since {holder.get('startedAt', '?')}"
+            )
             return 0
         print("free")
         return 1
@@ -477,21 +514,25 @@ def _cmd_lock(lock: Path, args: list[str], out: Out, label: str,
 
 def cmd_job_lock(args: list[str], out: Out) -> int:
     if not args:
-        out.fail("job-lock: JOB_DIR acquire|release|held "
-                 "[--verb=V] [--pid=N] [--wait=S]")
+        out.fail(
+            "job-lock: JOB_DIR acquire|release|held [--verb=V] [--pid=N] [--wait=S]"
+        )
     job = Path(args[0])
-    return _cmd_lock(job / JOB_LOCK_NAME, args[1:], out,
-                     f"job {job.name}", target=str(job))
+    return _cmd_lock(
+        job / JOB_LOCK_NAME, args[1:], out, f"job {job.name}", target=str(job)
+    )
 
 
 def cmd_ws_lock(args: list[str], out: Out) -> int:
     if not args:
-        out.fail("ws-lock: WORKSPACE acquire|release|held "
-                 "[--verb=V] [--pid=N] [--wait=S]")
+        out.fail(
+            "ws-lock: WORKSPACE acquire|release|held [--verb=V] [--pid=N] [--wait=S]"
+        )
     ws = str(Path(args[0]).resolve())
     digest = hashlib.sha256(ws.encode()).hexdigest()[:16]
-    return _cmd_lock(LOCKS_DIR / f"ws-{digest}", args[1:], out,
-                     f"workspace {ws}", target=ws)
+    return _cmd_lock(
+        LOCKS_DIR / f"ws-{digest}", args[1:], out, f"workspace {ws}", target=ws
+    )
 
 
 def cmd_submit_lock(args: list[str], out: Out) -> int:
@@ -513,10 +554,11 @@ def cmd_ws_check(args: list[str], out: Out) -> int:
         out.fail("ws-check: WORKSPACE [--self=JOB_DIR]")
     conflicts = ws_conflicts(Path(ws_arg), exclude)
     if conflicts:
-        out.fail("workspace is shared with live job(s): "
-                 + ", ".join(f"{j} ({_job_live_basis(j)})"
-                             for j in conflicts)
-                 + " — never two runs over one checkout")
+        out.fail(
+            "workspace is shared with live job(s): "
+            + ", ".join(f"{j} ({_job_live_basis(j)})" for j in conflicts)
+            + " — never two runs over one checkout"
+        )
     return 0
 
 
@@ -532,18 +574,23 @@ def cmd_live_jobs(args: list[str], out: Out) -> int:
     for j in _iter_jobs():
         lock = j / JOB_LOCK_NAME
         if lock.exists() and not lock_held(lock):
-            out.warn(f"stale run lock on {j.name} — "
-                     "broken automatically on next acquire")
+            out.warn(
+                f"stale run lock on {j.name} — broken automatically on next acquire"
+            )
     if LOCKS_DIR.is_dir():
         for lock in sorted(LOCKS_DIR.iterdir()):
             if lock.name == ".guard":
                 continue
             if lock.exists() and not lock_held(lock):
-                out.warn(f"stale lock {lock.name} under {LOCKS_DIR} — "
-                         "broken automatically on next acquire")
+                out.warn(
+                    f"stale lock {lock.name} under {LOCKS_DIR} — "
+                    "broken automatically on next acquire"
+                )
     if LEGACY_MARKER.exists():
-        out.warn(f"legacy machine-wide marker at {LEGACY_MARKER} — "
-                 "superseded by per-job locks; safe to remove")
+        out.warn(
+            f"legacy machine-wide marker at {LEGACY_MARKER} — "
+            "superseded by per-job locks; safe to remove"
+        )
     return 0
 
 
@@ -582,18 +629,28 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
             # reconcile.
             argv0 = job / "zeroshot.argv0"
             if not argv0.exists():
-                out.warn(f"no frozen submission at {argv0} — cannot "
-                         "reconcile; inspect before retrying")
+                out.warn(
+                    f"no frozen submission at {argv0} — cannot "
+                    "reconcile; inspect before retrying"
+                )
                 ctx.rc = 2
-                ctx.uncertainty.append({
-                    "kind": "submit-outcome-unknown",
-                    "message": "no frozen submission (zeroshot.argv0) to replay"})
+                ctx.uncertainty.append(
+                    {
+                        "kind": "submit-outcome-unknown",
+                        "message": "no frozen submission (zeroshot.argv0) to replay",
+                    }
+                )
                 return ctx
-            out.note(f"receipt '{state}' with no run id — replaying frozen "
-                     "submission (idempotent by key)...")
+            out.note(
+                f"receipt '{state}' with no run id — replaying frozen "
+                "submission (idempotent by key)..."
+            )
             zs_args = [a.decode() for a in argv0.read_bytes().split(b"\0") if a]
-            p = _run(["zeroshot", *zs_args, "--detach"],
-                     full_env=submission_env(), merged=True)
+            p = _run(
+                ["zeroshot", *zs_args, "--detach"],
+                full_env=submission_env(),
+                merged=True,
+            )
             (job / "replay.out").write_text(p.stdout)
             ctx.replay_rc = p.returncode
             # Authority comes only from a CLEAN replay: a nonzero exit may
@@ -603,9 +660,9 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
             rid = extract_run_id(p.stdout) if p.returncode == 0 else ""
             if rid:
                 record_delivery_head(job, rid)
-                receipt_state(job, "active",
-                              "run reconciled by replaying frozen submission",
-                              rid)
+                receipt_state(
+                    job, "active", "run reconciled by replaying frozen submission", rid
+                )
                 out.pass_(f"reconciled run id: {rid}")
                 state, run_id = "active", rid
             else:
@@ -626,31 +683,46 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
                 budget = int(os.environ.get("FACTORY_REPLAY_BUDGET", "5"))
                 if attempts >= budget:
                     first = next(
-                        (ln.strip() for ln in
-                         (job / "replay.out").read_text(
-                             errors="replace").splitlines() if ln.strip()),
-                        "")
+                        (
+                            ln.strip()
+                            for ln in (job / "replay.out")
+                            .read_text(errors="replace")
+                            .splitlines()
+                            if ln.strip()
+                        ),
+                        "",
+                    )
                     detail = f": {first[:160]}" if first else ""
                     receipt_state(
-                        job, "failed",
-                        f"submit replay failed {attempts}x, giving up"
-                        f"{detail}")
-                    out.warn(f"submit replay failed {attempts}x — receipt "
-                             f"is terminally failed; the submission never "
-                             f"admitted a run. Fix the cause and re-enqueue.")
+                        job,
+                        "failed",
+                        f"submit replay failed {attempts}x, giving up{detail}",
+                    )
+                    out.warn(
+                        f"submit replay failed {attempts}x — receipt "
+                        f"is terminally failed; the submission never "
+                        f"admitted a run. Fix the cause and re-enqueue."
+                    )
                     return ctx
                 receipt_state(
-                    job, "submitting",
+                    job,
+                    "submitting",
                     f"submit replay left no run id (rc={p.returncode}); "
-                    "inspect replay.out")
-                out.warn(f"submit replay yielded no run id "
-                         f"(rc={p.returncode}) — see {job}/replay.out; "
-                         "job stays 'submitting' "
-                         f"(attempt {attempts}/{budget})")
+                    "inspect replay.out",
+                )
+                out.warn(
+                    f"submit replay yielded no run id "
+                    f"(rc={p.returncode}) — see {job}/replay.out; "
+                    "job stays 'submitting' "
+                    f"(attempt {attempts}/{budget})"
+                )
                 ctx.rc = 2
-                ctx.uncertainty.append({
-                    "kind": "submit-outcome-unknown",
-                    "message": f"submit replay left no run id (rc={p.returncode})"})
+                ctx.uncertainty.append(
+                    {
+                        "kind": "submit-outcome-unknown",
+                        "message": f"submit replay left no run id (rc={p.returncode})",
+                    }
+                )
                 return ctx
         elif state == "prepared":
             # Provably pre-submit (validate or earlier): nothing was admitted
@@ -658,8 +730,8 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
             # abort.
             lock_release(job / JOB_LOCK_NAME, pid=None)
             receipt_state(
-                job, "aborted",
-                "no submission was made; cleared by operator inspection")
+                job, "aborted", "no submission was made; cleared by operator inspection"
+            )
             out.pass_("job aborted safely")
             return ctx
         elif state == "failed":
@@ -672,9 +744,12 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
         else:
             out.warn(f"no run id on a '{state}' receipt — inspect before retrying")
             ctx.rc = 2
-            ctx.uncertainty.append({
-                "kind": "receipt-inconsistent",
-                "message": f"'{state}' receipt has no run id"})
+            ctx.uncertainty.append(
+                {
+                    "kind": "receipt-inconsistent",
+                    "message": f"'{state}' receipt has no run id",
+                }
+            )
             return ctx
 
     # Delivery authority is a submit-time binding: proxy mode resolved gh's
@@ -685,14 +760,19 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
     # step at this boundary.
     p = _run(["zeroshot", "status", run_id], merged=True)
     if p.returncode != 0:
-        out.warn(f"zeroshot status failed for {run_id} — observation "
-                 "inconclusive; receipt untouched (retry later)")
+        out.warn(
+            f"zeroshot status failed for {run_id} — observation "
+            "inconclusive; receipt untouched (retry later)"
+        )
         ctx.rc = 2
         ctx.status_failed = p.stdout.strip()[:400]
-        ctx.uncertainty.append({
-            "kind": "observation-failed",
-            "message": f"zeroshot status exited {p.returncode}: "
-                       f"{p.stdout.strip()[:200]}"})
+        ctx.uncertainty.append(
+            {
+                "kind": "observation-failed",
+                "message": f"zeroshot status exited {p.returncode}: "
+                f"{p.stdout.strip()[:200]}",
+            }
+        )
         return ctx
     ctx.run_status_raw = p.stdout
     ctx.run_status = _json_maybe(p.stdout)
@@ -702,14 +782,19 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
         # observation — the run may be terminal — never a confident "live".
         for line in p.stdout.splitlines()[:40]:
             out.note(line)
-        out.warn(f"zeroshot status for {run_id} was not parseable — "
-                 "observation inconclusive; receipt untouched (retry later)")
+        out.warn(
+            f"zeroshot status for {run_id} was not parseable — "
+            "observation inconclusive; receipt untouched (retry later)"
+        )
         ctx.rc = 2
         ctx.status_failed = p.stdout.strip()[:400]
-        ctx.uncertainty.append({
-            "kind": "observation-failed",
-            "message": "zeroshot status output was not parseable: "
-                       f"{p.stdout.strip()[:200]}"})
+        ctx.uncertainty.append(
+            {
+                "kind": "observation-failed",
+                "message": "zeroshot status output was not parseable: "
+                f"{p.stdout.strip()[:200]}",
+            }
+        )
         return ctx
     for line in json.dumps(ctx.run_status, indent=2).splitlines()[:60]:
         out.note(line)
@@ -730,21 +815,28 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
         had_lock = (job / JOB_LOCK_NAME).exists()
         receipt_state(job, "terminal", f"terminal: {term or phase}", run_id)
         if had_lock and lock_release(job / JOB_LOCK_NAME, pid=None):
-            out.pass_(f"terminal state confirmed ({term or phase}); "
-                      "stale run lock cleared")
+            out.pass_(
+                f"terminal state confirmed ({term or phase}); stale run lock cleared"
+            )
         else:
             out.pass_(f"terminal state confirmed ({term or phase})")
-        out.note("keep the checkout, job receipt and logs until the PR is "
-                 "reviewed and merged")
-        out.note("then sweep it with: devenv --profile factory shell "
-                 f"factory done {job}")
+        out.note(
+            "keep the checkout, job receipt and logs until the PR is "
+            "reviewed and merged"
+        )
+        out.note(
+            f"then sweep it with: devenv --profile factory shell factory done {job}"
+        )
     else:
-        out.note(f"run is live ({phase or 'unknown'}); disconnecting the "
-                 "observer does not stop it")
+        out.note(
+            f"run is live ({phase or 'unknown'}); disconnecting the "
+            "observer does not stop it"
+        )
     return ctx
 
 
 # ------------------------------------------------------------ contract ----
+
 
 def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
     """Project reconciled state using the worker's lazy version probe."""
@@ -753,6 +845,7 @@ def build_observation(job: Path, ctx: Ctx) -> dict[str, Any]:
 
 # ----------------------------------------------------------------- verbs --
 
+
 def _list_known_jobs(print_fn=print) -> None:
     for j in _iter_jobs():
         st = (_json_file(j / "receipt.json") or {}).get("state", "?")
@@ -760,8 +853,7 @@ def _list_known_jobs(print_fn=print) -> None:
         print_fn(f"  {j}  {st}{suffix}")
 
 
-def _resolve_job(arg: str | None, out: Out, verb: str,
-                 list_jobs: bool) -> Path | None:
+def _resolve_job(arg: str | None, out: Out, verb: str, list_jobs: bool) -> Path | None:
     if not arg:
         live = live_jobs()
         if len(live) == 1:
@@ -772,15 +864,14 @@ def _resolve_job(arg: str | None, out: Out, verb: str,
             _list_known_jobs()
             return None
         else:
-            out.fail(f"{verb}: no JOB_DIR and {len(live)} live jobs — "
-                     "name the job dir")
+            out.fail(f"{verb}: no JOB_DIR and {len(live)} live jobs — name the job dir")
     return Path(os.path.expanduser(arg.rstrip("/")))
 
 
 def cmd_status(args: list[str], out: Out) -> int:
     json_mode = "--json" in args
     if json_mode:
-        out.machine = True   # alias of `observe`: contract owns stdout
+        out.machine = True  # alias of `observe`: contract owns stdout
     arg = None
     for a in args:
         if a == "--json":
@@ -829,8 +920,7 @@ def cmd_stop(args: list[str], out: Out) -> int:
             # replay a frozen submission. There is no confirmed run to
             # guard, so refuse outright.
             if not expect:
-                out.fail("stop: --expect-run requires a non-empty "
-                         "run id")
+                out.fail("stop: --expect-run requires a non-empty run id")
         elif a.startswith("-"):
             out.fail(f"stop: unknown flag {a}")
         elif arg is None:
@@ -848,8 +938,10 @@ def cmd_stop(args: list[str], out: Out) -> int:
     # --expect-run=N: the caller previewed run N; if the receipt was
     # re-bound since, refuse rather than stop a run nobody confirmed.
     if expect is not None and run_id != expect:
-        out.fail(f"stop: receipt binds run {run_id or 'none'}, expected "
-                 f"{expect or 'none'} — refusing")
+        out.fail(
+            f"stop: receipt binds run {run_id or 'none'}, expected "
+            f"{expect or 'none'} — refusing"
+        )
     if not run_id:
         out.note("no run id recorded; nothing to force-stop — reconciling instead")
         return reconcile(job, out).rc
@@ -865,15 +957,16 @@ def cmd_stop(args: list[str], out: Out) -> int:
             for line in p.stdout.splitlines()[:20]:
                 out.note(line)
     else:
-        out.warn(f"force-stop returned an error (run may already be "
-                 f"terminal): {p.stdout.strip()}")
+        out.warn(
+            f"force-stop returned an error (run may already be "
+            f"terminal): {p.stdout.strip()}"
+        )
     # force-stop is asynchronous — poll until the controller reports terminal.
     tries = int(os.environ.get("FACTORY_STOP_POLL_TRIES", "7"))
     nap = float(os.environ.get("FACTORY_STOP_POLL_SECONDS", "3"))
     for _ in range(tries):
         time.sleep(nap)
-        if run_terminal(_json_maybe(
-                _run(["zeroshot", "status", run_id]).stdout)):
+        if run_terminal(_json_maybe(_run(["zeroshot", "status", run_id]).stdout)):
             break
     if expect is not None:
         # Guarded callers (the dashboard) bound run_id on the same receipt
@@ -882,26 +975,32 @@ def cmd_stop(args: list[str], out: Out) -> int:
         # binding we no longer own) and don't take the verdict from the
         # receipt: judge by the run's own status and leave reconciliation
         # to the coordinator's status passes.
-        if run_terminal(_json_maybe(
-                _run(["zeroshot", "status", run_id]).stdout)):
-            out.note(f"run {run_id} confirmed terminal — receipt "
-                     "reconciliation is left to the coordinator")
+        if run_terminal(_json_maybe(_run(["zeroshot", "status", run_id]).stdout)):
+            out.note(
+                f"run {run_id} confirmed terminal — receipt "
+                "reconciliation is left to the coordinator"
+            )
             return 0
-        out.warn(f"stop unconfirmed: run {run_id} is not known-terminal — "
-                 "ownership stays with the caller; the coordinator's "
-                 "status pass reconciles")
+        out.warn(
+            f"stop unconfirmed: run {run_id} is not known-terminal — "
+            "ownership stays with the caller; the coordinator's "
+            "status pass reconciles"
+        )
         return 2
     # A stop request is not a stop confirmation: refresh the receipt, then
     # only exit 0 when the run is positively terminal. Callers that treat a 0
     # as "stopped" would otherwise release ownership of a still-spending run.
     reconcile(job, out)
     rstate = (_json_file(job / "receipt.json") or {}).get("state")
-    if rstate == "terminal" or run_terminal(_json_maybe(
-            _run(["zeroshot", "status", run_id]).stdout)):
+    if rstate == "terminal" or run_terminal(
+        _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
+    ):
         return 0
-    out.warn(f"stop unconfirmed: run {run_id} is not known-terminal — "
-             "ownership stays with the caller; reconcile via "
-             f"'factory status {job}'")
+    out.warn(
+        f"stop unconfirmed: run {run_id} is not known-terminal — "
+        "ownership stays with the caller; reconcile via "
+        f"'factory status {job}'"
+    )
     return 2
 
 
@@ -919,7 +1018,7 @@ def cmd_lineage_check(args: list[str], out: Out) -> int:
     receipt = _json_file(job / "receipt.json") or {}
     run_id = receipt.get("runId") or ""
     if not run_id:
-        return 0   # never submitted — no run can hold the checkout
+        return 0  # never submitted — no run can hold the checkout
     st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
     if st is not None:
         lineage_obstruction(out, "lineage-check", run_id, st)
@@ -947,12 +1046,13 @@ def cmd_done(args: list[str], out: Out) -> int:
         elif a.startswith("--expect-run="):
             expect = a.split("=", 1)[1]
             if not expect:
-                out.fail("done: --expect-run requires a non-empty "
-                         "run id")
+                out.fail("done: --expect-run requires a non-empty run id")
         elif a in ("-h", "--help"):
-            print("factory done JOB_DIR [--force] [--no-archive] "
-                  "[--keep-checkout] [--dry-run] [--expect-run=RUN]",
-                  file=sys.stderr)
+            print(
+                "factory done JOB_DIR [--force] [--no-archive] "
+                "[--keep-checkout] [--dry-run] [--expect-run=RUN]",
+                file=sys.stderr,
+            )
             return 0
         elif a.startswith("-"):
             out.fail(f"done: unknown flag {a}")
@@ -966,8 +1066,9 @@ def cmd_done(args: list[str], out: Out) -> int:
             arg = str(live[0][0])
             out.note(f"defaulting to the one live job: {arg}")
         else:
-            print(f"done: pass a job dir ({len(live)} live); known jobs:",
-                  file=sys.stderr)
+            print(
+                f"done: pass a job dir ({len(live)} live); known jobs:", file=sys.stderr
+            )
             _list_known_jobs(lambda m: print(m, file=sys.stderr))
             return 1
     job = Path(os.path.expanduser(arg.rstrip("/")))
@@ -975,13 +1076,23 @@ def cmd_done(args: list[str], out: Out) -> int:
         out.fail(f"done: {job} is not a factory job directory")
     if not str(job).startswith(str(JOBS_ROOT) + os.sep):
         out.fail(f"done: refusing to sweep outside {JOBS_ROOT}")
-    return complete_job(job, expect=expect, force=bool(force),
-                        archive=bool(archive), keep_checkout=keep_checkout,
-                        dry_run=dry_run, out=out, lock_name=JOB_LOCK_NAME,
-                        state_dir=STATE_DIR, work_root=WORK_ROOT, run=_run,
-                        lineage_obstruction=lineage_obstruction,
-                        gh_authed=gh_authed, cred_host=cred_host,
-                        zs_major=zs_major)
+    return complete_job(
+        job,
+        expect=expect,
+        force=bool(force),
+        archive=bool(archive),
+        keep_checkout=keep_checkout,
+        dry_run=dry_run,
+        out=out,
+        lock_name=JOB_LOCK_NAME,
+        state_dir=STATE_DIR,
+        work_root=WORK_ROOT,
+        run=_run,
+        lineage_obstruction=lineage_obstruction,
+        gh_authed=gh_authed,
+        cred_host=cred_host,
+        zs_major=zs_major,
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -1004,13 +1115,15 @@ def main(argv: list[str]) -> int:
     # receipt/meta write so the record keeps one writer.
     if verb == "receipt-init":
         job, key = Path(args[0]), args[1]
-        _atomic_json(job / "receipt.json",
-                     {"state": "prepared", "submissionKey": key})
+        _atomic_json(job / "receipt.json", {"state": "prepared", "submissionKey": key})
         return 0
     if verb == "receipt-state":
-        receipt_state(Path(args[0]), args[1],
-                      args[2] if len(args) > 2 else "",
-                      args[3] if len(args) > 3 else "")
+        receipt_state(
+            Path(args[0]),
+            args[1],
+            args[2] if len(args) > 2 else "",
+            args[3] if len(args) > 3 else "",
+        )
         return 0
     if verb == "record-delivery-head":
         record_delivery_head(Path(args[0]), args[1] if len(args) > 1 else "")

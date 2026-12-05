@@ -1,15 +1,19 @@
 """Worker lock ownership and stale-holder filesystem primitives."""
+
 from __future__ import annotations
 
 import fcntl
 import os
 import shutil
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from .files import _atomic_json, _json_file, utcnow
+
+
 def _pid_alive(pid: Any) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
@@ -36,7 +40,14 @@ def lock_held(lock: Path) -> bool:
 
 @contextmanager
 def _lock_guard() -> Iterator[None]:
-    locks_dir = Path(os.environ.get("FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory"))) / "locks"
+    locks_dir = (
+        Path(
+            os.environ.get(
+                "FACTORY_STATE_DIR", str(Path.home() / ".local/state/factory")
+            )
+        )
+        / "locks"
+    )
     # Serialize changes to the directory locks, not the verbs themselves.
     # The guard inode must never be unlinked: all contenders lock the same
     # file even when a stale lock directory is removed and recreated.
@@ -53,8 +64,16 @@ def _remove_lock(lock: Path) -> None:
         lock.unlink(missing_ok=True)
 
 
-def lock_acquire(lock: Path, *, verb: str, pid: int, wait: float,
-                 out: Any, label: str, target: str = "") -> None:
+def lock_acquire(
+    lock: Path,
+    *,
+    verb: str,
+    pid: int,
+    wait: float,
+    out: Any,
+    label: str,
+    target: str = "",
+) -> None:
     """Take `lock` or fail. Reclaim stale locks without racing another
     process between mkdir and publishing its holder."""
     deadline = time.monotonic() + max(wait, 0.0)
@@ -66,9 +85,15 @@ def lock_acquire(lock: Path, *, verb: str, pid: int, wait: float,
                 if not _pid_alive(hpid):
                     _remove_lock(lock)
                     lock.mkdir(parents=True)
-                    _atomic_json(lock / "holder", {
-                        "pid": pid, "verb": verb, "startedAt": utcnow(),
-                        "target": target})
+                    _atomic_json(
+                        lock / "holder",
+                        {
+                            "pid": pid,
+                            "verb": verb,
+                            "startedAt": utcnow(),
+                            "target": target,
+                        },
+                    )
                     return
         except OSError as e:
             out.fail(f"{label}: cannot take lock {lock}: {e}")
@@ -77,7 +102,8 @@ def lock_acquire(lock: Path, *, verb: str, pid: int, wait: float,
                 f"{label}: locked by {holder.get('verb', '?')} pid "
                 f"{hpid} since {holder.get('startedAt', '?')}"
                 f"{f' ({target})' if holder.get('target') else ''}"
-                " — a live verb owns it")
+                " — a live verb owns it"
+            )
         time.sleep(0.5)
 
 

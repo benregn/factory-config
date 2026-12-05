@@ -7,6 +7,7 @@ The external operations it needs (running the executor, querying GitHub,
 reading the executor version, the shared lineage gate) arrive as named
 arguments — this module never imports the CLI back.
 """
+
 from __future__ import annotations
 
 import json
@@ -14,22 +15,41 @@ import os
 import re
 import shutil
 import tarfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from .files import (_json_file, _json_maybe, _ledger_run_id,
-                            utcnow)
+from .files import _json_file, _json_maybe, _ledger_run_id, utcnow
 from .locks import lock_acquire, lock_release
-from .status import (_PR_URL_RE, collect_urls, delivery_head_branch,
-                             extract_phase, get_lineage, run_terminal)
-def complete_job(job: Path, *, expect: str | None, force: bool, archive: bool,
-                 keep_checkout: bool, dry_run: bool, out: Any,
-                 lock_name: str, state_dir: Path, work_root: Path,
-                 run: Callable[..., Any],
-                 lineage_obstruction: Callable[..., tuple[list[str], Any]],
-                 gh_authed: Callable[..., Any], cred_host: Callable[[], str],
-                 zs_major: Callable[[], int | None]) -> int:
+from .status import (
+    _PR_URL_RE,
+    collect_urls,
+    delivery_head_branch,
+    extract_phase,
+    get_lineage,
+    run_terminal,
+)
+
+
+def complete_job(
+    job: Path,
+    *,
+    expect: str | None,
+    force: bool,
+    archive: bool,
+    keep_checkout: bool,
+    dry_run: bool,
+    out: Any,
+    lock_name: str,
+    state_dir: Path,
+    work_root: Path,
+    run: Callable[..., Any],
+    lineage_obstruction: Callable[..., tuple[list[str], Any]],
+    gh_authed: Callable[..., Any],
+    cred_host: Callable[[], str],
+    zs_major: Callable[[], int | None],
+) -> int:
     """Sweep one validated job directory.
 
     `job` is already chosen and checked by the caller. The job lock is
@@ -39,25 +59,53 @@ def complete_job(job: Path, *, expect: str | None, force: bool, archive: bool,
     """
     # Hold the job lock through evaluate-then-sweep.
     lock = job / lock_name
-    lock_acquire(lock, verb="done", pid=os.getpid(), wait=0,
-                 out=out, label=f"done {job.name}", target=str(job))
+    lock_acquire(
+        lock,
+        verb="done",
+        pid=os.getpid(),
+        wait=0,
+        out=out,
+        label=f"done {job.name}",
+        target=str(job),
+    )
     try:
-        return _sweep(job, expect=expect, force=force, archive=archive,
-                      keep_checkout=keep_checkout, dry_run=dry_run, out=out,
-                      state_dir=state_dir, work_root=work_root, run=run,
-                      lineage_obstruction=lineage_obstruction,
-                      gh_authed=gh_authed, cred_host=cred_host,
-                      zs_major=zs_major)
+        return _sweep(
+            job,
+            expect=expect,
+            force=force,
+            archive=archive,
+            keep_checkout=keep_checkout,
+            dry_run=dry_run,
+            out=out,
+            state_dir=state_dir,
+            work_root=work_root,
+            run=run,
+            lineage_obstruction=lineage_obstruction,
+            gh_authed=gh_authed,
+            cred_host=cred_host,
+            zs_major=zs_major,
+        )
     finally:
         lock_release(lock, os.getpid())
 
 
-def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
-           keep_checkout: bool, dry_run: bool, out: Any,
-           state_dir: Path, work_root: Path, run: Callable[..., Any],
-           lineage_obstruction: Callable[..., tuple[list[str], Any]],
-           gh_authed: Callable[..., Any], cred_host: Callable[[], str],
-           zs_major: Callable[[], int | None]) -> int:
+def _sweep(
+    job: Path,
+    *,
+    expect: str | None,
+    force: bool,
+    archive: bool,
+    keep_checkout: bool,
+    dry_run: bool,
+    out: Any,
+    state_dir: Path,
+    work_root: Path,
+    run: Callable[..., Any],
+    lineage_obstruction: Callable[..., tuple[list[str], Any]],
+    gh_authed: Callable[..., Any],
+    cred_host: Callable[[], str],
+    zs_major: Callable[[], int | None],
+) -> int:
     STATE_DIR, WORK_ROOT = state_dir, work_root
     _run = run
     receipt = _json_file(job / "receipt.json")
@@ -69,8 +117,10 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
     # --expect-run=N: same snapshot guard as stop — refuse a swept job
     # whose binding moved since the caller's preview.
     if expect is not None and run_id != expect:
-        out.fail(f"done: receipt binds run {run_id or 'none'}, expected "
-                 f"{expect or 'none'} — refusing")
+        out.fail(
+            f"done: receipt binds run {run_id or 'none'}, expected "
+            f"{expect or 'none'} — refusing"
+        )
     repo = meta.get("repository") or ""
     issue_num = (meta.get("issue") or {}).get("number")
     workspace = meta.get("workspace") or ""
@@ -85,8 +135,10 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
         terminal = run_terminal(st)
     if not terminal:
         if not force:
-            out.fail(f"done: run not confirmed terminal (state={state}); "
-                     f"reconcile with 'factory status {job}' first")
+            out.fail(
+                f"done: run not confirmed terminal (state={state}); "
+                f"reconcile with 'factory status {job}' first"
+            )
         out.warn(f"forcing sweep of non-terminal job (state={state})")
 
     # Gate 2: a delivered PR must be merged or closed — verified, never
@@ -107,15 +159,19 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
         if run_id:
             st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
             if st is not None and not run_terminal(st):
-                msg = (f"done: prior round's run {run_id} (recovered from "
-                       "the runs ledger) is not terminal — it may still own "
-                       "the checkout; refusing to sweep")
+                msg = (
+                    f"done: prior round's run {run_id} (recovered from "
+                    "the runs ledger) is not terminal — it may still own "
+                    "the checkout; refusing to sweep"
+                )
                 if force:
                     out.warn(msg + " — --force proceeding anyway")
                 else:
                     out.fail(msg + " (settle it, or --force)")
-            out.note(f"current round bound no run — recovered prior "
-                     f"delivered run {run_id} from the runs ledger")
+            out.note(
+                f"current round bound no run — recovered prior "
+                f"delivered run {run_id} from the runs ledger"
+            )
     if not run_id and state != "submitting":
         out.note("job never submitted (no run id) — no delivered PR possible")
     else:
@@ -129,9 +185,9 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
             # successorRunId reaches every descendant branch. Runs that
             # cannot be accounted for keep the sweep fail-closed.
             chain, runs = lineage_obstruction(
-                out, "done", run_id, st, force=bool(force))
-            pr_url = next(
-                (u for u in collect_urls(st) if _PR_URL_RE.search(u)), "")
+                out, "done", run_id, st, force=bool(force)
+            )
+            pr_url = next((u for u in collect_urls(st) if _PR_URL_RE.search(u)), "")
             if pr_url:
                 pr_num = _PR_URL_RE.search(pr_url).group(1)
             if not repo and pr_url:
@@ -139,14 +195,18 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
                 if m:
                     repo = m.group(1)
         if not repo:
-            out.fail("done: no repository recorded and no delivery link "
-                     "found — cannot verify PR state; refusing to sweep")
+            out.fail(
+                "done: no repository recorded and no delivery link "
+                "found — cannot verify PR state; refusing to sweep"
+            )
         # Auth first: an expired App token must not masquerade as "no PR".
         if gh_authed("api", f"repos/{repo}").returncode != 0:
-            out.fail(f"done: cannot reach {repo} via {cred_host()} (expired "
-                     "App token or broken gh auth) — refresh credentials "
-                     "(contrib/mint-app-token.sh) and retry; refusing to "
-                     "sweep blind")
+            out.fail(
+                f"done: cannot reach {repo} via {cred_host()} (expired "
+                "App token or broken gh auth) — refresh credentials "
+                "(contrib/mint-app-token.sh) and retry; refusing to "
+                "sweep blind"
+            )
         # Ownership is the executor's delivery head recorded at submit:
         # meta.deliveryHead. zeroshot >=16 local delivery pushes the
         # checked-out branch itself; <=15 pushes the managed
@@ -162,69 +222,103 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
             elif run_id:
                 delivery_head = delivery_head_branch(run_id)
         if state == "submitting" and not run_id:
-            out.fail(f"done: receipt is 'submitting' with no run id — a run "
-                     "may exist under an unknown id; reconcile with "
-                     f"'factory status {job.name}' first")
+            out.fail(
+                f"done: receipt is 'submitting' with no run id — a run "
+                "may exist under an unknown id; reconcile with "
+                f"'factory status {job.name}' first"
+            )
         if not pr_num and issue_num is not None:
-            p = gh_authed("issue", "view", str(issue_num), "--repo", repo,
-                          "--json", "closedByPullRequestsReferences")
+            p = gh_authed(
+                "issue",
+                "view",
+                str(issue_num),
+                "--repo",
+                repo,
+                "--json",
+                "closedByPullRequestsReferences",
+            )
             if p.returncode != 0:
-                out.fail(f"done: could not query issue #{issue_num} for "
-                         "linked PRs — refusing to sweep blind")
+                out.fail(
+                    f"done: could not query issue #{issue_num} for "
+                    "linked PRs — refusing to sweep blind"
+                )
             refs = (_json_maybe(p.stdout) or {}).get(
-                "closedByPullRequestsReferences") or []
-            candidates = [r["number"] for r in refs
-                          if isinstance(r, dict) and r.get("number")]
+                "closedByPullRequestsReferences"
+            ) or []
+            candidates = [
+                r["number"] for r in refs if isinstance(r, dict) and r.get("number")
+            ]
             if candidates and not delivery_head:
-                out.fail(f"done: issue #{issue_num} has linked PRs but no "
-                         "run id is recorded — cannot verify delivery "
-                         "ownership; refusing to sweep")
+                out.fail(
+                    f"done: issue #{issue_num} has linked PRs but no "
+                    "run id is recorded — cannot verify delivery "
+                    "ownership; refusing to sweep"
+                )
             # Issue linkage is discovery, not ownership: a previous attempt
             # may have closed the same issue. Only a PR whose head is THIS
             # run's delivery branch counts — anything else must not
             # authorize a sweep. A failed head read is a failed observation,
             # not a non-match.
             for cand in candidates:
-                h = gh_authed("pr", "view", str(cand), "--repo", repo,
-                              "--json", "headRefName")
+                h = gh_authed(
+                    "pr", "view", str(cand), "--repo", repo, "--json", "headRefName"
+                )
                 if h.returncode != 0:
-                    out.fail(f"done: could not read head of linked PR "
-                             f"#{cand} — refusing to sweep blind")
-                cand_head = ((_json_maybe(h.stdout) or {})
-                             .get("headRefName") or "")
+                    out.fail(
+                        f"done: could not read head of linked PR "
+                        f"#{cand} — refusing to sweep blind"
+                    )
+                cand_head = (_json_maybe(h.stdout) or {}).get("headRefName") or ""
                 if delivery_head and cand_head == delivery_head:
                     pr_num = str(cand)
                     break
             if not pr_num:
-                out.note("issue-linked PRs (if any) belong to other "
-                         "deliveries — none is this run's")
+                out.note(
+                    "issue-linked PRs (if any) belong to other "
+                    "deliveries — none is this run's"
+                )
         if pr_num:
-            p = gh_authed("pr", "view", str(pr_num), "--repo", repo,
-                          "--json",
-                          "number,state,headRefName,mergedAt,closedAt,url")
+            p = gh_authed(
+                "pr",
+                "view",
+                str(pr_num),
+                "--repo",
+                repo,
+                "--json",
+                "number,state,headRefName,mergedAt,closedAt,url",
+            )
             if p.returncode != 0:
-                out.fail(f"done: could not read state of PR #{pr_num} — "
-                         "refusing to sweep blind")
+                out.fail(
+                    f"done: could not read state of PR #{pr_num} — "
+                    "refusing to sweep blind"
+                )
             pr_json = _json_maybe(p.stdout) or {}
             pr_state = pr_json.get("state") or ""
             pr_head = pr_json.get("headRefName") or ""
             if not pr_state:
-                out.fail(f"done: PR #{pr_num} returned no state — refusing "
-                         "to sweep blind")
+                out.fail(
+                    f"done: PR #{pr_num} returned no state — refusing to sweep blind"
+                )
             if delivery_head and pr_head != delivery_head:
-                out.fail(f"done: PR #{pr_num} head '{pr_head}' is not this "
-                         f"run's delivery head '{delivery_head}' — refusing "
-                         "to sweep on another delivery's PR")
+                out.fail(
+                    f"done: PR #{pr_num} head '{pr_head}' is not this "
+                    f"run's delivery head '{delivery_head}' — refusing "
+                    "to sweep on another delivery's PR"
+                )
         if pr_state in ("MERGED", "CLOSED"):
             out.note(f"PR #{pr_num} is {pr_state}")
         elif pr_state == "OPEN":
-            out.fail(f"done: PR #{pr_num} is still open — review/merge or "
-                     "close it first; open PRs are never swept")
+            out.fail(
+                f"done: PR #{pr_num} is still open — review/merge or "
+                "close it first; open PRs are never swept"
+            )
         elif not pr_state:
             out.note("no delivered PR found for this run — sweeping local state")
         else:
-            out.fail(f"done: PR #{pr_num} has unrecognized state "
-                     f"'{pr_state}' — refusing to sweep")
+            out.fail(
+                f"done: PR #{pr_num} has unrecognized state "
+                f"'{pr_state}' — refusing to sweep"
+            )
 
     # Archive receipt + evidence unless asked not to: the checkout and
     # receipt disappear after this, so the tarball is the last durable copy
@@ -233,28 +327,37 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         archive_file = STATE_DIR / "archive" / f"{job.name}-{stamp}.tgz"
         if dry_run:
-            out.note(f"dry-run: would archive job dir + zeroshot logs -> "
-                     f"{archive_file}")
+            out.note(
+                f"dry-run: would archive job dir + zeroshot logs -> {archive_file}"
+            )
         else:
             (STATE_DIR / "archive").mkdir(parents=True, exist_ok=True)
             (job / "done").mkdir(exist_ok=True)
-            (job / "done" / "pr.json").write_text(
-                json.dumps(pr_json or {}) + "\n")
+            (job / "done" / "pr.json").write_text(json.dumps(pr_json or {}) + "\n")
             if len(chain) > 1:
                 # Durable record of why the sweep was allowed: the whole
                 # resume chain, each run's observed terminal status, and
                 # its lineage links as `zeroshot list` reported them.
                 rr = runs or {}
-                (job / "done" / "lineage.json").write_text(json.dumps({
-                    "runId": run_id,
-                    "sweptAt": utcnow(),
-                    "chain": [{
-                        "runId": rid,
-                        "phase": extract_phase(rr.get(rid)) or None,
-                        "terminal": run_terminal(rr.get(rid)),
-                        **get_lineage(rr.get(rid) or {}),
-                    } for rid in chain],
-                }, indent=2) + "\n")
+                (job / "done" / "lineage.json").write_text(
+                    json.dumps(
+                        {
+                            "runId": run_id,
+                            "sweptAt": utcnow(),
+                            "chain": [
+                                {
+                                    "runId": rid,
+                                    "phase": extract_phase(rr.get(rid)) or None,
+                                    "terminal": run_terminal(rr.get(rid)),
+                                    **get_lineage(rr.get(rid) or {}),
+                                }
+                                for rid in chain
+                            ],
+                        },
+                        indent=2,
+                    )
+                    + "\n"
+                )
             # Logs for EVERY round the job ran — runs.jsonl holds the
             # superseded receipts verbatim; the live receipt covers the
             # last; the resume chain covers rebids the ledger never saw.
@@ -278,14 +381,18 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
                     "\n\n".join(
                         f"===== run {rid} =====\n"
                         + _run(["zeroshot", "logs", rid]).stdout
-                        for rid in log_ids))
+                        for rid in log_ids
+                    )
+                )
             try:
                 with tarfile.open(archive_file, "w:gz") as tf:
                     tf.add(job, arcname=job.name)
             except OSError as e:
-                out.fail(f"done: archive failed ({e}) — refusing to delete "
-                         "evidence it was meant to preserve "
-                         "(--no-archive to skip)")
+                out.fail(
+                    f"done: archive failed ({e}) — refusing to delete "
+                    "evidence it was meant to preserve "
+                    "(--no-archive to skip)"
+                )
             out.pass_(f"archived {archive_file}")
 
     # Delete the delivered remote branch once its PR is terminal.
@@ -294,14 +401,18 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
         ref = f"repos/{repo}/git/refs/heads/{pr_head}"
         if gh_authed("api", ref).returncode == 0:
             if dry_run:
-                out.note(f"dry-run: would delete remote branch {pr_head} "
-                         f"(PR #{pr_num} {pr_state})")
+                out.note(
+                    f"dry-run: would delete remote branch {pr_head} "
+                    f"(PR #{pr_num} {pr_state})"
+                )
             else:
                 if gh_authed("api", ref, "-X", "DELETE").returncode == 0:
                     out.pass_(f"deleted remote branch {pr_head}")
                 else:
-                    out.warn(f"could not delete remote branch {pr_head}; "
-                             "delete it from the PR page")
+                    out.warn(
+                        f"could not delete remote branch {pr_head}; "
+                        "delete it from the PR page"
+                    )
 
     # Remove the job checkout (guarded to the work root) and the receipt
     # dir. GC root disappears with the receipt; run history stays in zeroshot
@@ -314,8 +425,10 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
     if workspace:
         dirt = _run(["git", "-C", workspace, "status", "--porcelain"]).stdout
         if dirt.strip() and not force:
-            out.warn("checkout has uncommitted changes or untracked files; "
-                     "keeping it (inspect, or --force)")
+            out.warn(
+                "checkout has uncommitted changes or untracked files; "
+                "keeping it (inspect, or --force)"
+            )
             workspace = ""
     if dry_run:
         if workspace:
@@ -326,7 +439,9 @@ def _sweep(job: Path, *, expect: str | None, force: bool, archive: bool,
         shutil.rmtree(workspace)
         out.note(f"removed checkout {workspace}")
     (job / "gc-root").unlink(missing_ok=True)
-    shutil.rmtree(job)   # run.lock travels with the job dir
-    out.pass_(f"swept {job.name}; zeroshot run history retained under "
-              "${ZEROSHOT_STATE_DIR:-~/.local/state/zeroshot}")
+    shutil.rmtree(job)  # run.lock travels with the job dir
+    out.pass_(
+        f"swept {job.name}; zeroshot run history retained under "
+        "${ZEROSHOT_STATE_DIR:-~/.local/state/zeroshot}"
+    )
     return 0

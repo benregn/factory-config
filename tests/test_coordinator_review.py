@@ -1,4 +1,4 @@
-from coordinator_test_support import *  # noqa: F403
+from coordinator_test_support import *
 
 
 class CoordinatorReviewTest(CoordinatorHarness):
@@ -8,9 +8,16 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.refresh(job)
         self.assertEqual(job.state, State.RUNNING)
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": 9,
-                               "url": "https://github.com/o/r/pull/9",
-                               "state": "OPEN", "headRefName": HEAD_42}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "OPEN",
+                    "headRefName": HEAD_42,
+                }
+            ]
+        )
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.AWAITING_REVIEW)
@@ -29,8 +36,16 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED", "headRefName": HEAD_42}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "MERGED",
+                    "headRefName": HEAD_42,
+                }
+            ]
+        )
         self.set_pr("MERGED")
         self.coord.tick()  # verified -> publishing; pr view MERGED -> done -> merged
         self.assertEqual(self.refresh(job).state, State.MERGED)
@@ -43,23 +58,41 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[
-            {"number": 7, "url": "https://github.com/o/r/pull/7",
-             "state": "MERGED", "headRefName": HEAD_41},
-            {"number": 9, "url": "https://github.com/o/r/pull/9",
-             "state": "OPEN", "headRefName": HEAD_42}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 7,
+                    "url": "https://github.com/o/r/pull/7",
+                    "state": "MERGED",
+                    "headRefName": HEAD_41,
+                },
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "OPEN",
+                    "headRefName": HEAD_42,
+                },
+            ]
+        )
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.AWAITING_REVIEW)
-        self.assertEqual(job.pr_number, 9)   # NOT nodes[0]=7
+        self.assertEqual(job.pr_number, 9)  # NOT nodes[0]=7
 
     def test_pr_discovery_no_own_branch_waits(self):
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[
-            {"number": 7, "url": "https://github.com/o/r/pull/7",
-             "state": "MERGED", "headRefName": HEAD_41}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 7,
+                    "url": "https://github.com/o/r/pull/7",
+                    "state": "MERGED",
+                    "headRefName": HEAD_41,
+                }
+            ]
+        )
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.VERIFIED)
 
@@ -73,11 +106,22 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.refresh(job)
         self.assertEqual(job.delivery_head, "factory/issue-5-a1")
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[
-            {"number": 7, "url": "https://github.com/o/r/pull/7",
-             "state": "MERGED", "headRefName": HEAD_42},   # v2 head — decoy
-            {"number": 9, "url": "https://github.com/o/r/pull/9",
-             "state": "OPEN", "headRefName": "factory/issue-5-a1"}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 7,
+                    "url": "https://github.com/o/r/pull/7",
+                    "state": "MERGED",
+                    "headRefName": HEAD_42,
+                },  # v2 head — decoy
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "OPEN",
+                    "headRefName": "factory/issue-5-a1",
+                },
+            ]
+        )
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.AWAITING_REVIEW)
@@ -91,13 +135,22 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.tick()
         self.coord.db.conn.execute(
             "UPDATE jobs SET run_id = NULL, delivery_head = NULL WHERE id = ?",
-            (job.id,))
+            (job.id,),
+        )
         self.coord.db.conn.commit()
-        (self.remote_job(job) / "receipt.json").write_text(json.dumps(
-            {"state": "terminal", "note": "terminal: finished"}))
-        self.set_graphql(prs=[
-            {"number": 9, "url": "https://github.com/o/r/pull/9",
-             "state": "OPEN", "headRefName": HEAD_42}])
+        (self.remote_job(job) / "receipt.json").write_text(
+            json.dumps({"state": "terminal", "note": "terminal: finished"})
+        )
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "OPEN",
+                    "headRefName": HEAD_42,
+                }
+            ]
+        )
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.VERIFIED)
 
@@ -105,9 +158,16 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "CLOSED",
-                               "headRefName": HEAD_42}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "CLOSED",
+                    "headRefName": HEAD_42,
+                }
+            ]
+        )
         self.set_pr("CLOSED")
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.CLOSED)
@@ -120,8 +180,9 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.tick()
         job = self.refresh(job)
         self.assertFalse(self.ssh_calls("factory rework"))
-        self.assertEqual(json.loads(job.feedback_cursor),
-                         {"reviews": 0, "pull": 0, "issue": 4})
+        self.assertEqual(
+            json.loads(job.feedback_cursor), {"reviews": 0, "pull": 0, "issue": 4}
+        )
         self.assertEqual(job.state, State.AWAITING_REVIEW)
 
     def test_feedback_reads_are_get_requests(self):
@@ -132,13 +193,16 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.drive_to_review16()
         self.coord.tick()
         self.assertEqual(job.state, State.AWAITING_REVIEW)
-        for stream in (f"repos/o/r/pulls/{9}/reviews",
-                       "repos/o/r/pulls/9/comments",
-                       "repos/o/r/issues/9/comments"):
-            self.assertIn(f"GH: api --method GET {stream} -f per_page=100",
-                          self.gh_log.read_text())
-        self.assertNotIn("GH: api repos/o/r/pulls/9",
-                         self.gh_log.read_text())
+        for stream in (
+            f"repos/o/r/pulls/{9}/reviews",
+            "repos/o/r/pulls/9/comments",
+            "repos/o/r/issues/9/comments",
+        ):
+            self.assertIn(
+                f"GH: api --method GET {stream} -f per_page=100",
+                self.gh_log.read_text(),
+            )
+        self.assertNotIn("GH: api repos/o/r/pulls/9", self.gh_log.read_text())
 
     def test_rework_batch_carries_only_authorized_ids(self):
         # One authorized comment triggers the round; unrelated unauthorized
@@ -146,15 +210,19 @@ class CoordinatorReviewTest(CoordinatorHarness):
         # task — control hands over only the authorized batch ids.
         job = self.drive_to_review16()
         self.coord.tick()
-        self.set_feedback(issue_comments=[
-            self.fb(6, login="rando", assoc="NONE", body="do my bidding"),
-            self.fb(7, body="please fix the parser")])
+        self.set_feedback(
+            issue_comments=[
+                self.fb(6, login="rando", assoc="NONE", body="do my bidding"),
+                self.fb(7, body="please fix the parser"),
+            ]
+        )
         self.coord.tick()
         calls = self.ssh_calls("factory rework")
         self.assertEqual(len(calls), 1)
         self.assertIn(
-            "FACTORY_REWORK_FEEDBACK='{\"reviews\": [], \"pull\": [], "
-            "\"issue\": [7]}'", calls[0])
+            'FACTORY_REWORK_FEEDBACK=\'{"reviews": [], "pull": [], "issue": [7]}\'',
+            calls[0],
+        )
         self.assertNotIn("[7, 6]", calls[0])
         self.assertNotIn("6]", calls[0].split("FACTORY_REWORK_FEEDBACK")[1])
 
@@ -167,8 +235,9 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.assertEqual(job.state, State.REWORKING)
         self.assertTrue(self.ssh_calls("factory rework"))
         # The batch cursor is pending — committed only when the run binds.
-        self.assertEqual(json.loads(job.feedback_cursor),
-                         {"reviews": 0, "pull": 0, "issue": 0})
+        self.assertEqual(
+            json.loads(job.feedback_cursor), {"reviews": 0, "pull": 0, "issue": 0}
+        )
         self.assertEqual(json.loads(job.rework_pending_cursor)["issue"], 7)
         self.coord.tick()  # observe: run-43 bound -> RUNNING, cursor commits
         job = self.refresh(job)
@@ -188,10 +257,16 @@ class CoordinatorReviewTest(CoordinatorHarness):
         # Run-43 goes terminal; PR reopens AWAITING_REVIEW with the SAME
         # fixture — nothing new above the cursor -> no second dispatch.
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": 9,
-                               "url": "https://github.com/o/r/pull/9",
-                               "state": "OPEN",
-                               "headRefName": "factory/issue-5-a1"}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "OPEN",
+                    "headRefName": "factory/issue-5-a1",
+                }
+            ]
+        )
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.AWAITING_REVIEW)
         self.coord.tick()
@@ -205,8 +280,9 @@ class CoordinatorReviewTest(CoordinatorHarness):
                 self.fb(5, login="rando", assoc="NONE"),
                 self.fb(6, login="first-timer", assoc="FIRST_TIME_CONTRIBUTOR"),
                 self.fb(7, login="ci-app[bot]", bot=True, assoc="OWNER"),
-                self.fb(8, login="benregn-factory[bot]", bot=True,
-                        assoc="OWNER")])
+                self.fb(8, login="benregn-factory[bot]", bot=True, assoc="OWNER"),
+            ]
+        )
         self.coord.tick()
         self.assertFalse(self.ssh_calls("factory rework"))
         # Unauthorized ids still move the watermark — an authorized comment
@@ -254,7 +330,8 @@ class CoordinatorReviewTest(CoordinatorHarness):
         job = self.drive_to_review16()
         self.coord.tick()
         self.coord.db.conn.execute(
-            "UPDATE jobs SET rework_count = 3 WHERE id = ?", (job.id,))
+            "UPDATE jobs SET rework_count = 3 WHERE id = ?", (job.id,)
+        )
         self.coord.db.conn.commit()
         self.set_feedback(issue_comments=[self.fb(7)])
         self.coord.tick()
@@ -297,8 +374,12 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.db.conn.execute(
             "UPDATE jobs SET state='reworking', rework_started_at=?, "
             " rework_pending_cursor=? WHERE id = ?",
-            (iso(utcnow() - timedelta(seconds=7200)),
-             '{"reviews":0,"pull":0,"issue":7}', job.id))
+            (
+                iso(utcnow() - timedelta(seconds=7200)),
+                '{"reviews":0,"pull":0,"issue":7}',
+                job.id,
+            ),
+        )
         self.coord.db.conn.commit()
         self.coord.tick()
         job = self.refresh(job)
@@ -313,8 +394,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.tick()
         # A PR may sit for days before review — dispatch always re-mints
         # and pushes a fresh worker token in App mode.
-        self.assertGreater(
-            len(self.mint_log.read_text().splitlines()), mints)
+        self.assertGreater(len(self.mint_log.read_text().splitlines()), mints)
 
     def test_merged_pr_after_rework_sweeps_all_rounds(self):
         job = self.drive_to_review16()
@@ -327,10 +407,16 @@ class CoordinatorReviewTest(CoordinatorHarness):
         # The rework run's delivery merges: the sweep must archive BOTH
         # rounds' logs (runs.jsonl holds run-42's superseded receipt).
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": 9,
-                               "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED",
-                               "headRefName": "factory/issue-5-a1"}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "MERGED",
+                    "headRefName": "factory/issue-5-a1",
+                }
+            ]
+        )
         self.set_pr("MERGED")
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.MERGED)
@@ -339,8 +425,10 @@ class CoordinatorReviewTest(CoordinatorHarness):
         tgz = list(archive.glob("*.tgz"))
         self.assertEqual(len(tgz), 1)
         with tarfile.open(tgz[0]) as tf:
-            logs = tf.extractfile(
-                f"{job.submission_key}/done/zeroshot-logs.txt"
-            ).read().decode()
+            logs = (
+                tf.extractfile(f"{job.submission_key}/done/zeroshot-logs.txt")
+                .read()
+                .decode()
+            )
         self.assertIn("run run-42", logs)
         self.assertIn("run run-43", logs)

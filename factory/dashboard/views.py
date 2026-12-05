@@ -1,4 +1,5 @@
 """Dashboard screen rendering with explicitly supplied read adapters."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -6,8 +7,17 @@ from datetime import UTC, datetime
 from .render import ago, badge, deadline_cell, esc, iso_z, link, parse_iso
 
 
-def overview(jobs, unit, probe, pending, run_table, db_path,
-             token_refresh_seconds, in_flight, events):
+def overview(
+    jobs,
+    unit,
+    probe,
+    pending,
+    run_table,
+    db_path,
+    token_refresh_seconds,
+    in_flight,
+    events,
+):
     token = "n/a"
     running = [j for j in jobs if j["state"] in in_flight]
     pushed = [parse_iso(j["token_pushed_at"]) for j in running]
@@ -45,9 +55,7 @@ def overview(jobs, unit, probe, pending, run_table, db_path,
         ("needs decision", lambda j: j["state"] == "needs-decision"),
         (
             "in flight",
-            lambda j: (
-                j["state"] in in_flight or j["state"] in ("claimed", "queued")
-            ),
+            lambda j: j["state"] in in_flight or j["state"] in ("claimed", "queued"),
         ),
         ("planning", lambda j: j["state"] in ("scoping", "planning", "parked")),
         ("awaiting review", lambda j: j["state"] == "awaiting-review"),
@@ -116,10 +124,10 @@ def overview(jobs, unit, probe, pending, run_table, db_path,
                 f"<tr><td class='mut'>{ago(at)}</td><td>{esc(line)}"
                 + (f" <span class='mut'>×{n}</span>" if n > 1 else "")
                 + "</td></tr>"
-                for line, n, at in groups[:30])
+                for line, n, at in groups[:30]
+            )
             + "</table>"
         )
 
-    body = (f'<div class="health">{health}</div>' + activity
-            + "".join(sections) + orphan)
+    body = f'<div class="health">{health}</div>' + activity + "".join(sections) + orphan
     return body

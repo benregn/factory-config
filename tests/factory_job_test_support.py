@@ -8,15 +8,9 @@ fixtures/status/*.json payloads — the same files the coordinator's stub
 worker serves (FAKE_ZEROSHOT honors ZS_STATUS_FILE), so both sides of the
 contract are exercised against one status corpus.
 """
-import json
+
 import os
-import shutil
 import stat
-import subprocess
-import sys
-import tempfile
-import time
-import unittest
 from pathlib import Path
 
 REPO = Path(__file__).parent.parent
@@ -27,7 +21,6 @@ FIXTURES = Path(__file__).parent / "fixtures" / "status"
 # what cwd a test hands the child.
 os.environ["PYTHONPATH"] = str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", "")
 
-from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
 
 
 def write_exe(path: Path, body: str) -> str:
@@ -40,8 +33,9 @@ def fixture(name: str) -> Path:
     return FIXTURES / name
 
 
-def _run_entry(rid: str, phase: str = "finished",
-               terminal: str | None = "succeeded", **lin: str) -> dict:
+def _run_entry(
+    rid: str, phase: str = "finished", terminal: str | None = "succeeded", **lin: str
+) -> dict:
     """One `zeroshot list` record — same nesting a real run carries.
     terminal=None models a live run (no terminalResult yet)."""
     st = {"phase": phase}

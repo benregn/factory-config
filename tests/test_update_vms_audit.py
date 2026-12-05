@@ -1,21 +1,26 @@
 """Exercise the deploy CLI with real Git repos and local stand-ins for the VMs."""
+
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "update-vms.sh"
 
 
 def lockfile(rev):
-    return json.dumps({"root": "root", "nodes": {
-        "root": {"inputs": {"software-factory": "software-factory"}},
-        "software-factory": {"locked": {"rev": rev}},
-    }})
+    return json.dumps(
+        {
+            "root": "root",
+            "nodes": {
+                "root": {"inputs": {"software-factory": "software-factory"}},
+                "software-factory": {"locked": {"rev": rev}},
+            },
+        }
+    )
 
 
 class UpdateVMsTest(unittest.TestCase):
@@ -29,18 +34,31 @@ class UpdateVMsTest(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / "calls"
         self.log.touch()
-        self.env = dict(os.environ, HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1",
-                        GIT_CONFIG_GLOBAL=os.devnull, PATH=f"{self.bin}:{os.environ['PATH']}",
-                        CALL_LOG=str(self.log), CONTROL_CHECKOUT=str(self.home / "control's clone"),
-                        FACTORY_CONTROL_HOST="control",
-                        FACTORY_WORKER_HOST="worker", FACTORY_DEVENV_BIN="~/mock bin/devenv",
-                        FACTORY_CONTROL_REPO="~/control's clone", FACTORY_WORKER_DRIVER="~/worker clone")
-        self.mock("ssh", '''while [ "$1" != -- ]; do shift; done
+        self.env = dict(
+            os.environ,
+            HOME=str(self.home),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+            PATH=f"{self.bin}:{os.environ['PATH']}",
+            CALL_LOG=str(self.log),
+            CONTROL_CHECKOUT=str(self.home / "control's clone"),
+            FACTORY_CONTROL_HOST="control",
+            FACTORY_WORKER_HOST="worker",
+            FACTORY_DEVENV_BIN="~/mock bin/devenv",
+            FACTORY_CONTROL_REPO="~/control's clone",
+            FACTORY_WORKER_DRIVER="~/worker clone",
+        )
+        self.mock(
+            "ssh",
+            """while [ "$1" != -- ]; do shift; done
 shift
 printf 'ssh %s\\n' "$1" >> "$CALL_LOG"
 exec sh -c "$2"
-''')
-        self.mock("systemctl", '''echo "systemctl $*" >> "$CALL_LOG"
+""",
+        )
+        self.mock(
+            "systemctl",
+            """echo "systemctl $*" >> "$CALL_LOG"
 case "$*" in
   *WorkingDirectory*coordinator*) printf '%s\\n' "${COORDINATOR_DIR:-$CONTROL_CHECKOUT}" ;;
   *WorkingDirectory*dashboard*) printf '%s\\n' "${DASHBOARD_DIR:-$CONTROL_CHECKOUT}" ;;
@@ -49,10 +67,16 @@ case "$*" in
   *'is-active'*coordinator*) exit "${COORDINATOR_RESULT:-0}" ;;
   *'restart'*dashboard*) exit "${DASHBOARD_RESULT:-0}" ;;
 esac
-''')
-        self.mock("journalctl", 'echo "journalctl $*" >> "$CALL_LOG"\nexit "${JOURNAL_RESULT:-0}"\n')
+""",
+        )
+        self.mock(
+            "journalctl",
+            'echo "journalctl $*" >> "$CALL_LOG"\nexit "${JOURNAL_RESULT:-0}"\n',
+        )
         self.mock("sleep", "exit 0\n")
-        self.mock("devenv", '''echo "devenv $*" >> "$CALL_LOG"
+        self.mock(
+            "devenv",
+            """echo "devenv $*" >> "$CALL_LOG"
 write_lock() {
   printf '{"root":"root","nodes":{"root":{"inputs":{"software-factory":"software-factory"}},"software-factory":{"locked":{"rev":"%s"}}}}\\n' "$1" > devenv.lock
 }
@@ -67,7 +91,8 @@ case "$*" in
     exit "${PROFILE_RESULT:-0}" ;;
   *) exit 99 ;;
 esac
-''')
+""",
+        )
         self.local, self.control_origin = self.repo("factory-config", "main")
         self.script = self.local / SCRIPT.name
         shutil.copyfile(SCRIPT, self.script)
@@ -78,7 +103,15 @@ esac
         self.git(self.root, "clone", "-q", str(self.control_origin), str(self.control))
         self.bump, self.worker_origin = self.repo("target repo", "release")
         self.worker = self.home / "worker clone"
-        self.git(self.root, "clone", "-q", "-o", "drivers", str(self.worker_origin), str(self.worker))
+        self.git(
+            self.root,
+            "clone",
+            "-q",
+            "-o",
+            "drivers",
+            str(self.worker_origin),
+            str(self.worker),
+        )
 
     def mock(self, name, body):
         path = self.bin / name
@@ -86,9 +119,14 @@ esac
         path.chmod(0o755)
 
     def git(self, cwd, *args):
-        return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                               *args], cwd=cwd, env=self.env, check=True, capture_output=True,
-                              text=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+            cwd=cwd,
+            env=self.env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
 
     def repo(self, name, branch):
         source, origin = self.root / name, self.root / f"{name}.git"
@@ -106,8 +144,14 @@ esac
         self.git(repo, "commit", "-qm", f"pin {rev}")
 
     def deploy(self, *args, error=None):
-        run = subprocess.run(["bash", str(self.script), *args], cwd=self.root, env=self.env,
-                             capture_output=True, text=True, timeout=15)
+        run = subprocess.run(
+            ["bash", str(self.script), *args],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
         output = run.stdout + run.stderr
         if error is None:
             self.assertEqual(run.returncode, 0, output)
@@ -123,12 +167,16 @@ esac
         self.assertIn("dry run", output)
         self.assertIn("bump software-factory", output)
         self.assertEqual(self.log.read_text(), "")
-        self.assertNotEqual(self.git(self.local, "rev-parse", "HEAD"),
-                            self.git(self.control_origin, "rev-parse", "HEAD"))
+        self.assertNotEqual(
+            self.git(self.local, "rev-parse", "HEAD"),
+            self.git(self.control_origin, "rev-parse", "HEAD"),
+        )
 
     def test_missing_control_host_fails_before_work(self):
         self.env["FACTORY_CONTROL_HOST"] = ""
-        self.deploy("--push", "--bump", "target repo", error="invalid or missing control host")
+        self.deploy(
+            "--push", "--bump", "target repo", error="invalid or missing control host"
+        )
         self.assertEqual(self.log.read_text(), "")
 
     def test_missing_value_does_not_consume_next_flag(self):
@@ -143,10 +191,20 @@ esac
         self.git(self.bump, "config", "push.default", "nothing")
         output = self.deploy("--bump", "target repo")
         self.assertIn("old-pin -> new-pin", output)
-        self.assertEqual(self.git(self.bump, "rev-parse", "HEAD"), self.git(self.worker, "rev-parse", "HEAD"))
-        self.assertEqual(self.git(self.bump, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "devenv.lock")
+        self.assertEqual(
+            self.git(self.bump, "rev-parse", "HEAD"),
+            self.git(self.worker, "rev-parse", "HEAD"),
+        )
+        self.assertEqual(
+            self.git(
+                self.bump, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"
+            ),
+            "devenv.lock",
+        )
         log = self.log.read_text()
-        self.assertLess(log.index("factory help"), log.index("restart factory-coordinator.service"))
+        self.assertLess(
+            log.index("factory help"), log.index("restart factory-coordinator.service")
+        )
         self.assertIn("dashboard-active", output)
 
     def test_noop_bump_checks_pin_without_committing(self):
@@ -169,7 +227,9 @@ esac
     def test_bump_does_not_publish_if_hook_changes_committed_pin(self):
         self.env["NEXT_PIN"] = "new-pin"
         hook = self.bump / ".git" / "hooks" / "pre-commit"
-        hook.write_text(f"#!/bin/sh\ncat > devenv.lock <<'EOF'\n{lockfile('hook-pin')}\nEOF\ngit add devenv.lock\n")
+        hook.write_text(
+            f"#!/bin/sh\ncat > devenv.lock <<'EOF'\n{lockfile('hook-pin')}\nEOF\ngit add devenv.lock\n"
+        )
         hook.chmod(0o755)
         before = self.git(self.worker_origin, "rev-parse", "HEAD")
         self.deploy("--bump", "target repo", error="commit changed the expected pin")
@@ -181,7 +241,11 @@ esac
         self.git(self.root, "clone", "-q", "--bare", str(self.worker_origin), str(alt))
         self.git(self.worker, "remote", "set-url", "drivers", str(alt))
         self.env["NEXT_PIN"] = "new-pin"
-        self.deploy("--bump", "target repo", error="worker upstream has pin old-pin, expected new-pin")
+        self.deploy(
+            "--bump",
+            "target repo",
+            error="worker upstream has pin old-pin, expected new-pin",
+        )
         self.assertNotIn("factory help", self.log.read_text())
 
     def test_control_dirty_checkout_stops_before_worker_or_push(self):
@@ -189,7 +253,10 @@ esac
         self.change_pin(self.local, "unpublished")
         self.deploy("--push", error="control checkout is dirty")
         self.assertEqual(self.log.read_text(), "ssh control\n")
-        self.assertNotEqual(self.git(self.local, "rev-parse", "HEAD"), self.git(self.control_origin, "rev-parse", "HEAD"))
+        self.assertNotEqual(
+            self.git(self.local, "rev-parse", "HEAD"),
+            self.git(self.control_origin, "rev-parse", "HEAD"),
+        )
 
     def test_missing_coordinator_stops_before_worker(self):
         self.env["COORDINATOR_STATE"] = "not-found"
@@ -200,7 +267,9 @@ esac
         self.env["COORDINATOR_DIR"] = str(self.local)
         self.change_pin(self.local, "unpublished")
         before = self.git(self.control_origin, "rev-parse", "HEAD")
-        self.deploy("--push", error="coordinator.service WorkingDirectory does not match")
+        self.deploy(
+            "--push", error="coordinator.service WorkingDirectory does not match"
+        )
         self.assertNotIn("ssh worker", self.log.read_text())
         self.assertEqual(self.git(self.control_origin, "rev-parse", "HEAD"), before)
 
@@ -234,23 +303,33 @@ esac
 
     def test_worker_keeps_dirty_lock_on_fetch_failure(self):
         (self.worker / "devenv.lock").write_text("dirty lock")
-        self.git(self.worker, "remote", "set-url", "drivers", str(self.root / "absent.git"))
+        self.git(
+            self.worker, "remote", "set-url", "drivers", str(self.root / "absent.git")
+        )
         self.deploy("--skip-control", error="could not fetch worker upstream")
         self.assertEqual((self.worker / "devenv.lock").read_text(), "dirty lock")
 
     def test_broken_worker_upstream_stops_before_either_push(self):
         self.change_pin(self.local, "unpublished")
-        self.git(self.worker, "remote", "set-url", "drivers", str(self.root / "absent.git"))
+        self.git(
+            self.worker, "remote", "set-url", "drivers", str(self.root / "absent.git")
+        )
         control_tip = self.git(self.control_origin, "rev-parse", "HEAD")
         bump_tip = self.git(self.worker_origin, "rev-parse", "HEAD")
         self.env["NEXT_PIN"] = "bumped"
-        self.deploy("--push", "--bump", "target repo", error="could not fetch worker upstream")
-        self.assertEqual(self.git(self.control_origin, "rev-parse", "HEAD"), control_tip)
+        self.deploy(
+            "--push", "--bump", "target repo", error="could not fetch worker upstream"
+        )
+        self.assertEqual(
+            self.git(self.control_origin, "rev-parse", "HEAD"), control_tip
+        )
         self.assertEqual(self.git(self.worker_origin, "rev-parse", "HEAD"), bump_tip)
 
     def test_worker_resolves_root_input_instead_of_assuming_a_node_name(self):
         lock = json.loads(lockfile("wrong-node"))
-        lock["nodes"]["root"]["inputs"].update({"software-factory": ["alias"], "alias": "software-factory_2"})
+        lock["nodes"]["root"]["inputs"].update(
+            {"software-factory": ["alias"], "alias": "software-factory_2"}
+        )
         lock["nodes"]["software-factory_2"] = {"locked": {"rev": "resolved-pin"}}
         (self.bump / "devenv.lock").write_text(json.dumps(lock))
         self.git(self.bump, "commit", "-qam", "use a differently named node")
@@ -273,7 +352,10 @@ esac
         self.deploy("--skip-worker", "--rev", previous)
         self.assertEqual(self.git(self.control, "rev-parse", "HEAD"), previous)
         self.deploy("--skip-worker", "--push")
-        self.assertEqual(self.git(self.control, "rev-parse", "HEAD"), self.git(self.local, "rev-parse", "HEAD"))
+        self.assertEqual(
+            self.git(self.control, "rev-parse", "HEAD"),
+            self.git(self.local, "rev-parse", "HEAD"),
+        )
         self.assertEqual(self.git(self.control, "branch", "--show-current"), "")
 
     def test_invalid_control_revision_stops_before_worker(self):
@@ -296,7 +378,10 @@ esac
     def test_control_reports_coordinator_failure_and_prints_journal(self):
         self.env["COORDINATOR_RESULT"] = "1"
         self.deploy("--skip-worker", error="coordinator.service did not start")
-        self.assertIn("journalctl --user -u factory-coordinator.service -n 20", self.log.read_text())
+        self.assertIn(
+            "journalctl --user -u factory-coordinator.service -n 20",
+            self.log.read_text(),
+        )
         self.assertNotIn("restart factory-dashboard.service", self.log.read_text())
 
     def test_dashboard_in_another_checkout_warns_and_is_not_restarted(self):

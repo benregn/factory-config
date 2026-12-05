@@ -1,4 +1,5 @@
 """Decode zeroshot status data without external reads or reconciliation."""
+
 from __future__ import annotations
 
 import hashlib
@@ -9,13 +10,15 @@ from typing import Any
 _PR_URL_RE = re.compile(r"/pull/(\d+)$")
 
 _TERM_LIVE_OR_DONE = re.compile(
-    r"(?i)finish|complet|fail|stop|cancel|termin|abort|succeed")
+    r"(?i)finish|complet|fail|stop|cancel|termin|abort|succeed"
+)
 
 # ------------------------------------------------- run status decoding ----
 # zeroshot nests the verdict under .status.* (e.g. .status.phase=finished,
 # .status.terminalResult.status=failed); search recursively and tolerate the
 # flatter shapes other builds emit — these mirror the jq queries bin/factory
 # ran on `zeroshot status` output.
+
 
 def _walk(node: Any):
     if isinstance(node, dict):
@@ -31,8 +34,14 @@ def _phase_candidates(st: Any) -> list[str]:
     if not isinstance(st, dict):
         return []
     inner = st.get("status") if isinstance(st.get("status"), dict) else {}
-    vals = [st.get("phase"), st.get("status"), st.get("state"),
-            inner.get("phase"), inner.get("status"), inner.get("state")]
+    vals = [
+        st.get("phase"),
+        st.get("status"),
+        st.get("state"),
+        inner.get("phase"),
+        inner.get("status"),
+        inner.get("state"),
+    ]
     return [v for v in vals if isinstance(v, str)]
 
 
@@ -51,7 +60,7 @@ def terminal_result(st: Any) -> Any:
 
 
 def term_text(tr: Any) -> str:
-    """"succeeded" | "failed (reason)" — same text the receipt note carried."""
+    """ "succeeded" | "failed (reason)" — same text the receipt note carried."""
     if isinstance(tr, dict):
         s = tr.get("status") or "done"
         r = tr.get("reason")
@@ -69,22 +78,30 @@ def run_terminal(st: Any) -> bool:
 
 
 def collect_urls(st: Any) -> list[str]:
-    return sorted({o["url"] for o in _walk(st)
-                   if isinstance(o, dict) and isinstance(o.get("url"), str)})
+    return sorted(
+        {
+            o["url"]
+            for o in _walk(st)
+            if isinstance(o, dict) and isinstance(o.get("url"), str)
+        }
+    )
 
 
 def get_lineage(st: Any) -> dict[str, Any]:
     wr = st.get("workspaceRecovery") if isinstance(st, dict) else None
     if not isinstance(wr, dict):
         return {"resumedFrom": None, "successorRunId": None}
-    return {"resumedFrom": wr.get("resumedFrom"),
-            "successorRunId": wr.get("successorRunId")}
+    return {
+        "resumedFrom": wr.get("resumedFrom"),
+        "successorRunId": wr.get("successorRunId"),
+    }
 
 
 # ------------------------------------------------- terminal outcome --------
 # A finished run's terminalResult.context carries the evidence a terminal
 # verdict compresses away: each verifier's verdict and diagnostic, and every
 # recorded node failure (provider crashes live there, not in `reason`).
+
 
 def terminal_context(st: Any) -> dict:
     """The terminal result's context dict — {} when the run isn't
@@ -126,8 +143,14 @@ def verifier_verdicts(st: Any) -> list[dict]:
             diag = inner.get("diagnostic")
             if isinstance(diag, dict) and isinstance(diag.get("message"), str):
                 text = diag["message"]
-        out.append({"node": _entry_node(v), "verdict": verdict,
-                    "text": text, "cursor": v.get("cursor") or ""})
+        out.append(
+            {
+                "node": _entry_node(v),
+                "verdict": verdict,
+                "text": text,
+                "cursor": v.get("cursor") or "",
+            }
+        )
     return out
 
 
@@ -150,9 +173,14 @@ def node_failures(st: Any) -> list[dict]:
         if not isinstance(r, dict):
             continue
         msg = r.get("message") if isinstance(r.get("message"), str) else ""
-        out.append({"node": _entry_node(r), "text": msg,
-                    "hint": classify_failure(msg),
-                    "cursor": r.get("cursor") or ""})
+        out.append(
+            {
+                "node": _entry_node(r),
+                "text": msg,
+                "hint": classify_failure(msg),
+                "cursor": r.get("cursor") or "",
+            }
+        )
     return out
 
 

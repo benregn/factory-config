@@ -6,30 +6,31 @@ receipt/meta files at the same paths bin/factory uses, and `factory` verbs that
 write the same receipt states. $STUB_FAIL injects failures; $SSH_LOG/$GH_LOG
 record every invocation argv for assertions.
 """
-import json
+
 import os
-import shutil
-import stat
-import subprocess
-import sys
-import tarfile
 import tempfile
 import unittest
-from datetime import timedelta
 from pathlib import Path
 
-from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
-                         delivery_head_branch, parse_iso)
+from test_support import *
 
-from test_support import *  # noqa: F403
+from factory.control.coordinator import (
+    Config,
+)
+
 
 class ConfigEnvFileTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.env_file = Path(self.tmp.name) / "env"
-        self._saved = {k: os.environ.get(k) for k in
-                       ("FACTORY_CONTROL_ENV", "FACTORY_APP_ID",
-                        "FACTORY_CONTROL_TICK_SECONDS")}
+        self._saved = {
+            k: os.environ.get(k)
+            for k in (
+                "FACTORY_CONTROL_ENV",
+                "FACTORY_APP_ID",
+                "FACTORY_CONTROL_TICK_SECONDS",
+            )
+        }
         os.environ["FACTORY_CONTROL_ENV"] = str(self.env_file)
 
     def tearDown(self) -> None:
@@ -42,8 +43,8 @@ class ConfigEnvFileTest(unittest.TestCase):
 
     def test_env_file_fills_gaps_and_real_env_wins(self):
         self.env_file.write_text(
-            "# comment\nFACTORY_APP_ID=123\n"
-            "export FACTORY_CONTROL_TICK_SECONDS='9'\n\n")
+            "# comment\nFACTORY_APP_ID=123\nexport FACTORY_CONTROL_TICK_SECONDS='9'\n\n"
+        )
         os.environ.pop("FACTORY_APP_ID", None)
         os.environ.pop("FACTORY_CONTROL_TICK_SECONDS", None)
         cfg = Config.from_env()

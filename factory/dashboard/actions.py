@@ -1,4 +1,5 @@
 """Serialized dashboard actions and fresh target revalidation."""
+
 from __future__ import annotations
 
 import queue
@@ -6,10 +7,12 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from factory.control.coordinator import ISSUE_URL_RE
 from factory.control.transport import FactoryError, TransientError
+
 from .render import utcnow
 
 ACTION_LIMIT = 50
@@ -90,7 +93,6 @@ class ActionQueue:
                 a.output = f"unexpected: {e!r}"
                 a.status = "failed"
             a.ended = utcnow()
-
 
 
 def peek_run_id(d: Any, j: dict, fresh: bool = False) -> str:

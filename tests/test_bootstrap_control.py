@@ -1,13 +1,13 @@
 """Offline bootstrap tests; run as a non-root user with Bash >= 4 and Git."""
+
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bootstrap-control.sh"
 BASH = shutil.which("bash")
@@ -59,16 +59,24 @@ class ControlBootstrapTest(unittest.TestCase):
             self.stub("flock", "exit 0")
         if shutil.which("gmv"):
             (self.bin / "mv").symlink_to(shutil.which("gmv"))
-        self.stub("ssh-keygen", '''
+        self.stub(
+            "ssh-keygen",
+            """
 for arg; do last=$arg; done
 if [ "$1" = -y ]; then echo 'fixture.public'; else
   printf 'private\\n' > "$last"; printf 'fixture.public\\n' > "$last.pub"
 fi
-''')
-        self.stub("curl", '''
+""",
+        )
+        self.stub(
+            "curl",
+            """
 case "$*" in */integrations) echo '{"type":"github"}';; *) exit 99;; esac
-''')
-        self.stub("git", '''
+""",
+        )
+        self.stub(
+            "git",
+            """
 args=()
 while (( $# )) && [[ $1 != fetch ]]; do args+=("$1"); shift; done
 if [[ ${1:-} == fetch ]]; then
@@ -90,9 +98,12 @@ if [[ ${1:-} == fetch ]]; then
       "${args[@]}" "$@"
 fi
 exec "$REAL_GIT" "${args[@]}"
-''')
+""",
+        )
         self.stub("nix", "echo 'nix (Nix) 2.35.6'")
-        self.stub("devenv", '''
+        self.stub(
+            "devenv",
+            """
 case "$*" in
   --version) echo 'devenv 2.4.0';;
   '--profile control shell -- python3 -c '*)
@@ -106,28 +117,49 @@ case "$*" in
     echo "mint $5" >> "$LOG"; echo ghs_discard; exit "${FAIL_MINT:-0}";;
   *) exit 94;;
 esac
-''')
-        self.stub("ssh", '''
+""",
+        )
+        self.stub(
+            "ssh",
+            """
 case "$*" in *'StrictHostKeyChecking=yes'*'UpdateHostKeys=no'*'ControlPath=none'*'IdentityAgent=none'*'-- worker true') ;;
   *) exit 95;; esac
 echo ssh >> "$LOG"
 exit "${FAIL_SSH:-0}"
-''')
-        self.stub("systemctl", '''
+""",
+        )
+        self.stub(
+            "systemctl",
+            """
 echo "$*" >> "$LOG"
 case "$*" in
   *show-environment*) exit "${FAIL_MANAGER:-0}";;
   *restart*) exit "${FAIL_RESTART:-0}";;
 esac
-''')
-        self.stub("loginctl", '''
+""",
+        )
+        self.stub(
+            "loginctl",
+            """
 echo "loginctl $*" >> "$LOG"
 case "$1" in show-user) echo no;; esac
-''')
+""",
+        )
         self.checkout = self.home / "factory-control/factory-config"
         self.config = self.home / ".config/factory-control"
         self.units = self.home / ".config/systemd/user"
-        self.flags = ("--repo", "owner/repo", "--worker", "worker", "--app-id", "123", "--installation-id", "456", "--app-key", str(self.app))
+        self.flags = (
+            "--repo",
+            "owner/repo",
+            "--worker",
+            "worker",
+            "--app-id",
+            "123",
+            "--installation-id",
+            "456",
+            "--app-key",
+            str(self.app),
+        )
 
     def stub(self, name, body):
         path = self.bin / name
@@ -135,11 +167,18 @@ case "$1" in show-user) echo no;; esac
         path.chmod(0o755)
 
     def git(self, path, *args):
-        return subprocess.check_output([GIT, "-C", path, *args], env=self.env, text=True).strip()
+        return subprocess.check_output(
+            [GIT, "-C", path, *args], env=self.env, text=True
+        ).strip()
 
     def run_bootstrap(self, *args, success=True, **overrides):
-        result = subprocess.run([BASH, SCRIPT, *args], env=self.env | overrides,
-                                text=True, capture_output=True, timeout=20)
+        result = subprocess.run(
+            [BASH, SCRIPT, *args],
+            env=self.env | overrides,
+            text=True,
+            capture_output=True,
+            timeout=20,
+        )
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -148,7 +187,9 @@ case "$1" in show-user) echo no;; esac
         env = self.config / "env"
         before = env.read_bytes()
         self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((self.config / "app.private-key.pem").stat().st_mode), 0o600)
+        self.assertEqual(
+            stat.S_IMODE((self.config / "app.private-key.pem").stat().st_mode), 0o600
+        )
         self.assertNotIn("loginctl", self.log.read_text())
         self.assertNotIn("--user enable", self.log.read_text())
         self.assertNotIn("--user restart", self.log.read_text())
@@ -170,19 +211,25 @@ case "$1" in show-user) echo no;; esac
         output = self.run_bootstrap(*self.flags, "--start")
         actions = self.log.read_text().splitlines()
         for required in ("ssh", "build", "mint contrib/mint-app-token.sh"):
-            self.assertLess(actions.index(required), actions.index("--user daemon-reload"))
+            self.assertLess(
+                actions.index(required), actions.index("--user daemon-reload")
+            )
         self.assertIn("PASS active and enabled", output)
         self.assertNotIn("ghs_discard", output)
 
     def test_start_rejects_unready_setup(self):
         for failure in ("FAIL_BUILD", "FAIL_MINT", "FAIL_SSH"):
             with self.subTest(failure=failure):
-                self.run_bootstrap(*self.flags, "--start", success=False, **{failure: "1"})
+                self.run_bootstrap(
+                    *self.flags, "--start", success=False, **{failure: "1"}
+                )
                 self.assertFalse(self.units.exists())
                 self.assertNotIn("--user", self.log.read_text())
 
     def test_start_propagates_restart_failure_without_enabling(self):
-        output = self.run_bootstrap(*self.flags, "--start", success=False, FAIL_RESTART="1")
+        output = self.run_bootstrap(
+            *self.flags, "--start", success=False, FAIL_RESTART="1"
+        )
         self.assertIn("start failed", output)
         self.assertNotIn("--user enable", self.log.read_text())
 
@@ -267,11 +314,16 @@ case "$1" in show-user) echo no;; esac
         self.assertFalse((self.home / ".local/state/factory-control/secrets").exists())
 
     def test_invalid_args_and_linked_secret_target(self):
-        self.assertIn("requires a value", self.run_bootstrap("--worker", "--start", success=False))
+        self.assertIn(
+            "requires a value", self.run_bootstrap("--worker", "--start", success=False)
+        )
         self.assertIn("first run", self.run_bootstrap(success=False))
         self.config.mkdir(parents=True, exist_ok=True)
         (self.config / "app.private-key.pem").symlink_to(self.token)
-        self.assertIn("expected an owned regular file", self.run_bootstrap(*self.flags, success=False))
+        self.assertIn(
+            "expected an owned regular file",
+            self.run_bootstrap(*self.flags, success=False),
+        )
         self.assertEqual(self.token.read_text(), "ghs_fixture\n")
 
 

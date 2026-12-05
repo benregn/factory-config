@@ -1,5 +1,5 @@
-from factory_job_test_support import *  # noqa: F403
-from factory_job_test_support import _run_entry
+from factory_job_test_support import *
+
 
 class RepoResourcesTest(unittest.TestCase):
     """`fjob repo-resources` resolves .factory/ into per-node arg paths."""
@@ -15,7 +15,9 @@ class RepoResourcesTest(unittest.TestCase):
     def _resolve(self):
         return subprocess.run(
             [sys.executable, "-m", IMPL, "repo-resources", str(self.ws)],
-            capture_output=True, text=True)
+            capture_output=True,
+            text=True,
+        )
 
     def _skill(self, rel: str, frontmatter: str = "") -> Path:
         d = self.ws / rel
@@ -25,15 +27,15 @@ class RepoResourcesTest(unittest.TestCase):
 
     def _manifest(self, data: dict) -> None:
         (self.ws / ".factory").mkdir(exist_ok=True)
-        (self.ws / ".factory" / "factory.json").write_text(
-            json.dumps(data))
+        (self.ws / ".factory" / "factory.json").write_text(json.dumps(data))
 
     def test_no_factory_dir_empty(self):
         p = self._resolve()
         self.assertEqual(p.returncode, 0, p.stderr)
         out = json.loads(p.stdout)
-        self.assertEqual(out, {"worker": [], "acceptance": [],
-                               "code": [], "extensions": []})
+        self.assertEqual(
+            out, {"worker": [], "acceptance": [], "code": [], "extensions": []}
+        )
 
     def test_auto_skill_defaults_to_all(self):
         skill = self._skill(".factory/skills/foo")
@@ -44,7 +46,8 @@ class RepoResourcesTest(unittest.TestCase):
     def test_frontmatter_flow_list_targets(self):
         skill = self._skill(
             ".factory/skills/foo",
-            "---\nmetadata:\n  factory.nodes: [worker, reviewers]\n---\n")
+            "---\nmetadata:\n  factory.nodes: [worker, reviewers]\n---\n",
+        )
         out = json.loads(self._resolve().stdout)
         s = str(skill.resolve())
         self.assertEqual(out["worker"], [s])
@@ -54,10 +57,11 @@ class RepoResourcesTest(unittest.TestCase):
     def test_frontmatter_csv_and_block_list(self):
         a = self._skill(
             ".factory/skills/a",
-            "---\nmetadata:\n  factory.nodes: acceptance, code\n---\n")
+            "---\nmetadata:\n  factory.nodes: acceptance, code\n---\n",
+        )
         b = self._skill(
-            ".factory/skills/b",
-            "---\nmetadata:\n  factory.nodes:\n    - worker\n---\n")
+            ".factory/skills/b", "---\nmetadata:\n  factory.nodes:\n    - worker\n---\n"
+        )
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["acceptance"], [str(a.resolve())])
         self.assertEqual(out["code"], [str(a.resolve())])
@@ -68,10 +72,11 @@ class RepoResourcesTest(unittest.TestCase):
         # .factory/, no frontmatter edits (bar's own frontmatter says
         # reviewers but the manifest pins it to worker).
         skill = self._skill(
-            ".agents/skills/bar",
-            "---\nmetadata:\n  factory.nodes: reviewers\n---\n")
-        self._manifest({"skills": [
-            {"path": ".agents/skills/bar", "nodes": ["worker"]}]})
+            ".agents/skills/bar", "---\nmetadata:\n  factory.nodes: reviewers\n---\n"
+        )
+        self._manifest(
+            {"skills": [{"path": ".agents/skills/bar", "nodes": ["worker"]}]}
+        )
         out = json.loads(self._resolve().stdout)
         s = str(skill.resolve())
         self.assertEqual(out["worker"], [s])
@@ -80,8 +85,9 @@ class RepoResourcesTest(unittest.TestCase):
 
     def test_manifest_and_discovery_dedupe(self):
         skill = self._skill(".factory/skills/foo")
-        self._manifest({"skills": [
-            {"path": ".factory/skills/foo", "nodes": ["worker"]}]})
+        self._manifest(
+            {"skills": [{"path": ".factory/skills/foo", "nodes": ["worker"]}]}
+        )
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["worker"], [str(skill.resolve())])
         self.assertEqual(out["acceptance"], [])
@@ -95,14 +101,16 @@ class RepoResourcesTest(unittest.TestCase):
         (auto / "y.ts").write_text("// auto")
         self._manifest({"extensions": ["tools/x.ts"]})
         out = json.loads(self._resolve().stdout)
-        self.assertEqual(out["extensions"],
-                         sorted([str(ext.resolve()),
-                                 str((auto / "y.ts").resolve())]))
+        self.assertEqual(
+            out["extensions"],
+            sorted([str(ext.resolve()), str((auto / "y.ts").resolve())]),
+        )
 
     def test_unknown_target_fails_naming_path(self):
         self._skill(
             ".factory/skills/foo",
-            "---\nmetadata:\n  factory.nodes: [worker, bogus]\n---\n")
+            "---\nmetadata:\n  factory.nodes: [worker, bogus]\n---\n",
+        )
         p = self._resolve()
         self.assertEqual(p.returncode, 1)
         self.assertIn("bogus", p.stderr)
@@ -136,7 +144,8 @@ class RepoResourcesTest(unittest.TestCase):
         # omitting `nodes` must let the skill's own frontmatter decide.
         skill = self._skill(
             ".factory/skills/foo",
-            "---\nmetadata:\n  factory.nodes: [acceptance]\n---\n")
+            "---\nmetadata:\n  factory.nodes: [acceptance]\n---\n",
+        )
         self._manifest({"skills": [{"path": ".factory/skills/foo"}]})
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["acceptance"], [str(skill.resolve())])
@@ -144,10 +153,9 @@ class RepoResourcesTest(unittest.TestCase):
 
     def test_manifest_null_nodes_falls_to_frontmatter(self):
         skill = self._skill(
-            ".factory/skills/foo",
-            "---\nmetadata:\n  factory.nodes: [code]\n---\n")
-        self._manifest({"skills": [
-            {"path": ".factory/skills/foo", "nodes": None}]})
+            ".factory/skills/foo", "---\nmetadata:\n  factory.nodes: [code]\n---\n"
+        )
+        self._manifest({"skills": [{"path": ".factory/skills/foo", "nodes": None}]})
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["code"], [str(skill.resolve())])
         self.assertEqual(out["worker"], [])
@@ -156,7 +164,8 @@ class RepoResourcesTest(unittest.TestCase):
         # The natural YAML spelling — nested maps, not a dotted literal.
         skill = self._skill(
             ".factory/skills/foo",
-            "---\nname: x\nmetadata:\n  factory:\n    nodes: [worker]\n---\n")
+            "---\nname: x\nmetadata:\n  factory:\n    nodes: [worker]\n---\n",
+        )
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["worker"], [str(skill.resolve())])
         self.assertEqual(out["acceptance"], [])
@@ -167,7 +176,8 @@ class RepoResourcesTest(unittest.TestCase):
         skill = self._skill(
             ".factory/skills/foo",
             "---\nname: x\ndescription: |\n  usage example:\n"
-            "    factory.nodes: [worker]\n---\nbody\n")
+            "    factory.nodes: [worker]\n---\nbody\n",
+        )
         out = json.loads(self._resolve().stdout)
         for node in ("worker", "acceptance", "code"):
             self.assertEqual(out[node], [str(skill.resolve())])
@@ -176,7 +186,8 @@ class RepoResourcesTest(unittest.TestCase):
         skill = self._skill(
             ".factory/skills/foo",
             "---\nmetadata:\n  factory.nodes:  # scoped\n"
-            "  - worker  # why\n  - reviewers\n---\n")
+            "  - worker  # why\n  - reviewers\n---\n",
+        )
         out = json.loads(self._resolve().stdout)
         s = str(skill.resolve())
         self.assertEqual([s], out["worker"])
@@ -186,21 +197,29 @@ class RepoResourcesTest(unittest.TestCase):
     def test_bom_and_trailing_comment_tolerated(self):
         skill = self._skill(
             ".factory/skills/foo",
-            "﻿---\nmetadata:\n  factory.nodes: [worker] # note\n---\n")
+            "﻿---\nmetadata:\n  factory.nodes: [worker] # note\n---\n",
+        )
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["worker"], [str(skill.resolve())])
         self.assertEqual(out["acceptance"], [])
 
     def test_unterminated_frontmatter_fails(self):
-        self._skill(".factory/skills/foo",
-                    "---\nmetadata:\n  factory.nodes: [worker]\n")
+        self._skill(
+            ".factory/skills/foo", "---\nmetadata:\n  factory.nodes: [worker]\n"
+        )
         p = self._resolve()
         self.assertEqual(p.returncode, 1)
         self.assertIn("unterminated", p.stderr)
 
     def test_falsy_nonlist_manifest_keys_fail(self):
-        for bad in ({"skills": False}, {"skills": 0}, {"skills": "x"},
-                    {"extensions": True}, {"extensions": {}}, [1, 2]):
+        for bad in (
+            {"skills": False},
+            {"skills": 0},
+            {"skills": "x"},
+            {"extensions": True},
+            {"extensions": {}},
+            [1, 2],
+        ):
             self._manifest(bad)
             p = self._resolve()
             self.assertEqual(p.returncode, 1, bad)
@@ -210,8 +229,7 @@ class RepoResourcesTest(unittest.TestCase):
 
     def test_manifest_nodes_wrong_type_fails(self):
         self._skill(".factory/skills/foo")
-        self._manifest({"skills": [
-            {"path": ".factory/skills/foo", "nodes": 5}]})
+        self._manifest({"skills": [{"path": ".factory/skills/foo", "nodes": 5}]})
         p = self._resolve()
         self.assertEqual(p.returncode, 1)
         self.assertIn("nodes", p.stderr)
@@ -219,8 +237,9 @@ class RepoResourcesTest(unittest.TestCase):
 
     def test_absolute_in_tree_path_fails(self):
         self._skill(".factory/skills/foo")
-        self._manifest({"skills": [{"path": str(
-            (self.ws / ".factory/skills/foo").resolve())}]})
+        self._manifest(
+            {"skills": [{"path": str((self.ws / ".factory/skills/foo").resolve())}]}
+        )
         p = self._resolve()
         self.assertEqual(p.returncode, 1)
         self.assertIn("absolute path", p.stderr)
@@ -253,9 +272,10 @@ class RepoResourcesTest(unittest.TestCase):
 
     def test_missing_workspace_fails(self):
         p = subprocess.run(
-            [sys.executable, "-m", IMPL, "repo-resources",
-             str(self.ws / "gone")],
-            capture_output=True, text=True)
+            [sys.executable, "-m", IMPL, "repo-resources", str(self.ws / "gone")],
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("not a directory", p.stderr)
 
@@ -273,7 +293,8 @@ class RepoResourcesTest(unittest.TestCase):
         skill = self._skill(
             ".factory/skills/foo",
             "---\nmetadata:  # provenance\n  factory:  # audience\n"
-            "    nodes: [worker]\n---\n")
+            "    nodes: [worker]\n---\n",
+        )
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["worker"], [str(skill.resolve())])
         self.assertEqual(out["acceptance"], [])
@@ -283,8 +304,8 @@ class RepoResourcesTest(unittest.TestCase):
         # `factory:` is the audience namespace wherever the map sits — a
         # nested nodes under it resolves like the metadata-wrapped shape.
         skill = self._skill(
-            ".factory/skills/foo",
-            "---\nfactory:\n  nodes: [acceptance]\n---\n")
+            ".factory/skills/foo", "---\nfactory:\n  nodes: [acceptance]\n---\n"
+        )
         out = json.loads(self._resolve().stdout)
         self.assertEqual(out["acceptance"], [str(skill.resolve())])
         self.assertEqual(out["worker"], [])
@@ -293,8 +314,10 @@ class RepoResourcesTest(unittest.TestCase):
     def test_inline_flow_audience_fails_closed(self):
         # Flow maps are outside the small parser's grammar — a nodes-ish
         # key hidden inside an inline value must fail loudly, never widen.
-        for body in ("metadata: {factory: {nodes: [worker]}}",
-                     "factory: {nodes: [worker]}"):
+        for body in (
+            "metadata: {factory: {nodes: [worker]}}",
+            "factory: {nodes: [worker]}",
+        ):
             self._skill(".factory/skills/foo", f"---\n{body}\n---\n")
             p = self._resolve()
             self.assertEqual(p.returncode, 1, body)
@@ -304,8 +327,7 @@ class RepoResourcesTest(unittest.TestCase):
     def test_stray_nodes_key_fails_closed(self):
         # `nodes:` outside a `factory:` mapping looks like an audience
         # declaration the parser cannot attribute — reject, never widen.
-        for body in ("nodes: [worker]",
-                     "metadata:\n  nodes: [worker]"):
+        for body in ("nodes: [worker]", "metadata:\n  nodes: [worker]"):
             self._skill(".factory/skills/foo", f"---\n{body}\n---\n")
             p = self._resolve()
             self.assertEqual(p.returncode, 1, body)

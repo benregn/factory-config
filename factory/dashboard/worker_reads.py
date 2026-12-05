@@ -1,4 +1,5 @@
 """Read-only worker snapshot, run detail and bounded log adapters."""
+
 from __future__ import annotations
 
 import json
@@ -53,8 +54,7 @@ def job_snapshot(runner, cache, ttl, job_dir: str, fresh: bool = False) -> dict:
     return snap
 
 
-def job_detail(runner, cache, ttl, ztool, job: dict,
-                fresh: bool = False) -> JobDetail:
+def job_detail(runner, cache, ttl, ztool, job: dict, fresh: bool = False) -> JobDetail:
     """Read the worker side of one job page: the snapshot first, then the
     run it binds.
 
@@ -65,8 +65,7 @@ def job_detail(runner, cache, ttl, ztool, job: dict,
     """
     detail = JobDetail()
     if job.get("job_dir"):
-        detail.snapshot = job_snapshot(
-            runner, cache, ttl, job["job_dir"], fresh=fresh)
+        detail.snapshot = job_snapshot(runner, cache, ttl, job["job_dir"], fresh=fresh)
     snap = detail.snapshot
     receipt = {} if "_error" in snap else (snap.get("receipt") or {})
     rec_run = receipt.get("runId") or ""
@@ -81,7 +80,7 @@ def job_detail(runner, cache, ttl, ztool, job: dict,
         detail.status_error = str(e)
     try:
         data = json.loads(ztool("checkpoints", detail.run_id))
-    except (FactoryError, TransientError, json.JSONDecodeError):
+    except FactoryError, TransientError, json.JSONDecodeError:
         data = None
     items = data.get("checkpoints") if isinstance(data, dict) else data
     if isinstance(items, list):
@@ -125,7 +124,5 @@ def logs_tail(runner, cfg, log_timeout, run_id: str, lines: int) -> str:
         # collected tail is real data, labeled as truncated.
         out += f"\n— stream cut off after {t}s (still live) —"
     elif rc != 0:
-        raise FactoryError(
-            f"zeroshot logs exited {rc}: {out[-300:] or '(no output)'}"
-        )
+        raise FactoryError(f"zeroshot logs exited {rc}: {out[-300:] or '(no output)'}")
     return out

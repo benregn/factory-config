@@ -7,12 +7,11 @@ invocation is logged to $SSH_LOG for assertions. Control-side verbs are
 stubbed by pointing FACTORY_DASHBOARD_COORDINATOR at a logging python script.
 The coordinator.db fixture uses the real SCHEMA so column drift fails here.
 """
-import json
+
 import os
 import re
 import sqlite3
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -24,9 +23,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import factory.dashboard.dashboard as dashboard
-
-from factory.control.coordinator import Config  # noqa: E402
-from factory.control.storage import SCHEMA  # noqa: E402
+from factory.control.coordinator import Config
+from factory.control.storage import SCHEMA
 
 STUB_SSH = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -132,49 +130,132 @@ def seed_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
     rows = [
-        (1, "o/r", 7, "https://github.com/o/r/issues/7", 1,
-         "o-r-issue-7-a1-k1", "running", "run-42",
-         "~/fake/job", None, None,
-         "2999-01-01T00:00:00Z", "2999-01-01T00:00:00Z",
-         "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
-        (2, "o/r", 8, "https://github.com/o/r/issues/8", 1,
-         "o-r-issue-8-a1-k2", "awaiting-review", "run-99",
-         "~/fake/job2", "https://github.com/o/r/pull/13", 13,
-         None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
-        (3, "o/r", 9, "https://github.com/o/r/issues/9", 2,
-         "o-r-issue-9-a2-k3", "needs-decision", None, None, None, None,
-         None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
-        (4, "o/r", 10, "https://github.com/o/r/issues/10", 1,
-         "o-r-issue-10-a1-k4", "merged", "run-77",
-         "~/fake/job4", "https://github.com/o/r/pull/14", 14,
-         None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
+        (
+            1,
+            "o/r",
+            7,
+            "https://github.com/o/r/issues/7",
+            1,
+            "o-r-issue-7-a1-k1",
+            "running",
+            "run-42",
+            "~/fake/job",
+            None,
+            None,
+            "2999-01-01T00:00:00Z",
+            "2999-01-01T00:00:00Z",
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+        ),
+        (
+            2,
+            "o/r",
+            8,
+            "https://github.com/o/r/issues/8",
+            1,
+            "o-r-issue-8-a1-k2",
+            "awaiting-review",
+            "run-99",
+            "~/fake/job2",
+            "https://github.com/o/r/pull/13",
+            13,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+        ),
+        (
+            3,
+            "o/r",
+            9,
+            "https://github.com/o/r/issues/9",
+            2,
+            "o-r-issue-9-a2-k3",
+            "needs-decision",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+        ),
+        (
+            4,
+            "o/r",
+            10,
+            "https://github.com/o/r/issues/10",
+            1,
+            "o-r-issue-10-a1-k4",
+            "merged",
+            "run-77",
+            "~/fake/job4",
+            "https://github.com/o/r/pull/14",
+            14,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+        ),
         # job 5: db run-aa, stub receipt reports run-bb -> run id drift
-        (5, "o/r", 11, "https://github.com/o/r/issues/11", 1,
-         "o-r-issue-11-a1-k5", "running", "run-aa",
-         "~/fake/job5", None, None,
-         None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
+        (
+            5,
+            "o/r",
+            11,
+            "https://github.com/o/r/issues/11",
+            1,
+            "o-r-issue-11-a1-k5",
+            "running",
+            "run-aa",
+            "~/fake/job5",
+            None,
+            None,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+        ),
         # job 6: a job dir but no run bound anywhere (submitting receipt)
-        (6, "o/r", 12, "https://github.com/o/r/issues/12", 1,
-         "o-r-issue-12-a1-k6", "preparing", None,
-         "~/fake/job6", None, None,
-         None, None, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"),
+        (
+            6,
+            "o/r",
+            12,
+            "https://github.com/o/r/issues/12",
+            1,
+            "o-r-issue-12-a1-k6",
+            "preparing",
+            None,
+            "~/fake/job6",
+            None,
+            None,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+        ),
     ]
     conn.executemany(
         """INSERT INTO jobs (id, repo, issue_number, issue_url, attempt,
            submission_key, state, run_id, job_dir, pr_url, pr_number,
            deadline_at, token_pushed_at, created_at, updated_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        rows)
-    conn.execute(
-        "UPDATE jobs SET fail_reason='rework bound reached' WHERE id=3")
+        rows,
+    )
+    conn.execute("UPDATE jobs SET fail_reason='rework bound reached' WHERE id=3")
     conn.executemany(
         "INSERT INTO events (at, line) VALUES (?,?)",
-        [("2026-01-01T00:59:50Z", "intake: 2 labeled — 1 queued, 1 tracked"),
-         ("2026-01-01T00:59:51Z",
-          "claim: admitted 1 of 2 queued — 1/1 slots in use"
-          "; waiting: o-r-issue-9-a2-k3"),
-         ("2026-01-01T00:59:52Z", "intake: no labeled issues"),
-         ("2026-01-01T00:59:53Z", "intake: no labeled issues")])
+        [
+            ("2026-01-01T00:59:50Z", "intake: 2 labeled — 1 queued, 1 tracked"),
+            (
+                "2026-01-01T00:59:51Z",
+                "claim: admitted 1 of 2 queued — 1/1 slots in use"
+                "; waiting: o-r-issue-9-a2-k3",
+            ),
+            ("2026-01-01T00:59:52Z", "intake: no labeled issues"),
+            ("2026-01-01T00:59:53Z", "intake: no labeled issues"),
+        ],
+    )
     conn.commit()
     conn.close()
 
@@ -211,8 +292,7 @@ class Server:
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         self.srv.dash = self.dash
         self.port = self.srv.server_address[1]
-        self.thread = threading.Thread(target=self.srv.serve_forever,
-                                       daemon=True)
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
 
     def url(self, path: str) -> str:
@@ -237,8 +317,7 @@ class Server:
     def wait_action(self, seq: int, timeout: float = 10) -> dashboard.Action:
         a = self.dash.actions.get(seq)
         deadline = time.time() + timeout
-        while a and a.status in ("queued", "running") \
-                and time.time() < deadline:
+        while a and a.status in ("queued", "running") and time.time() < deadline:
             time.sleep(0.05)
         return a
 
@@ -262,23 +341,21 @@ class DashboardHarness(unittest.TestCase):
         cls.srv.close()
 
     def ssh_log(self) -> str:
-        return self.srv.ssh_log.read_text() \
-            if self.srv.ssh_log.exists() else ""
+        return self.srv.ssh_log.read_text() if self.srv.ssh_log.exists() else ""
 
     def confirm(self, action: str, **fields) -> tuple[int, str]:
         """The real two-step: POST for the preview, pull the server-issued
         confirm_id out of the page, POST it back confirmed."""
         nonce = self.srv.dash.nonce
-        code, body = self.srv.post(
-            {"action": action, "nonce": nonce, **fields})
+        code, body = self.srv.post({"action": action, "nonce": nonce, **fields})
         m = re.search(r'name="confirm_id" value="([^"]+)"', body)
         if not m:
-            return code, body            # preview was rejected
-        return self.srv.post({"nonce": nonce, "confirmed": "1",
-                              "confirm_id": m.group(1)})
+            return code, body  # preview was rejected
+        return self.srv.post(
+            {"nonce": nonce, "confirmed": "1", "confirm_id": m.group(1)}
+        )
 
     def confirm_token(self, body: str) -> str:
-        return re.search(r'name="confirm_id" value="([^"]+)"',
-                         body).group(1)
+        return re.search(r'name="confirm_id" value="([^"]+)"', body).group(1)
 
     # ------------------------------------------------------------- reads --

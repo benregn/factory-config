@@ -1,4 +1,5 @@
 """HTML rendering primitives for the factory dashboard."""
+
 from __future__ import annotations
 
 import html
@@ -6,7 +7,9 @@ import re
 from datetime import UTC, datetime
 
 from factory.worker.files import parse_iso
+
 from .assets import CSS
+
 
 def utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -83,8 +86,7 @@ def hidden(nonce: str, **fields) -> str:
     )
 
 
-def button(nonce: str, job: dict, action: str, danger: bool = False,
-           **fields) -> str:
+def button(nonce: str, job: dict, action: str, danger: bool = False, **fields) -> str:
     """One inline POST form for a job action."""
     cls = ' class="danger"' if danger else ""
     return (

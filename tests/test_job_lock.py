@@ -1,8 +1,8 @@
 import fcntl
 import hashlib
 
-from factory_job_test_support import *  # noqa: F403
-from factory_job_test_support import _run_entry
+from factory_job_test_support import *
+
 
 class JobLockTest(unittest.TestCase):
     """Job-scoped locking: mkdir-atomic lock dirs, pid liveness, stale
@@ -17,9 +17,11 @@ class JobLockTest(unittest.TestCase):
         self.ws = root / "work" / "r-issue-5-a1"
         self.job.mkdir(parents=True)
         self.ws.mkdir(parents=True)
-        self.env = {**os.environ,
-                    "FACTORY_STATE_DIR": str(self.state),
-                    "FACTORY_WORK_ROOT": str(root / "work")}
+        self.env = {
+            **os.environ,
+            "FACTORY_STATE_DIR": str(self.state),
+            "FACTORY_WORK_ROOT": str(root / "work"),
+        }
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -27,18 +29,21 @@ class JobLockTest(unittest.TestCase):
     def _verb(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, "-m", IMPL, *args],
-            capture_output=True, text=True, env=self.env)
+            capture_output=True,
+            text=True,
+            env=self.env,
+        )
 
     def _job_lock(self, *args: str) -> subprocess.CompletedProcess:
         return self._verb("job-lock", str(self.job), *args)
 
     def _set_meta_ws(self, workspace: Path) -> None:
-        (self.job / "meta.json").write_text(
-            json.dumps({"workspace": str(workspace)}))
+        (self.job / "meta.json").write_text(json.dumps({"workspace": str(workspace)}))
 
     def _set_receipt(self, state: str) -> None:
         (self.job / "receipt.json").write_text(
-            json.dumps({"state": state, "submissionKey": self.job.name}))
+            json.dumps({"state": state, "submissionKey": self.job.name})
+        )
 
     @staticmethod
     def _dead_pid() -> int:
@@ -51,29 +56,48 @@ class JobLockTest(unittest.TestCase):
         lock = self.job / "run.lock"
         lock.mkdir()
         (lock / "holder").write_text(
-            json.dumps({"pid": pid, "verb": verb,
-                        "startedAt": "2024-06-01T00:00:00Z",
-                        "target": str(self.job)}))
+            json.dumps(
+                {
+                    "pid": pid,
+                    "verb": verb,
+                    "startedAt": "2024-06-01T00:00:00Z",
+                    "target": str(self.job),
+                }
+            )
+        )
         return lock
 
     def test_workspace_lock_cannot_reclaim_holder_during_publication(self):
         locks = self.state / "locks"
         locks.mkdir()
-        lock = locks / ("ws-" + hashlib.sha256(
-            str(self.ws.resolve()).encode()).hexdigest()[:16])
+        lock = locks / (
+            "ws-" + hashlib.sha256(str(self.ws.resolve()).encode()).hexdigest()[:16]
+        )
         with (locks / ".guard").open("ab") as guard:
             fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
             lock.mkdir()
             contender = subprocess.Popen(
-                [sys.executable, "-m", IMPL, "ws-lock", str(self.ws),
-                 "acquire", "--verb=stage", f"--pid={os.getpid()}"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                env=self.env)
+                [
+                    sys.executable,
+                    "-m",
+                    IMPL,
+                    "ws-lock",
+                    str(self.ws),
+                    "acquire",
+                    "--verb=stage",
+                    f"--pid={os.getpid()}",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=self.env,
+            )
             try:
                 with self.assertRaises(subprocess.TimeoutExpired):
                     contender.communicate(timeout=0.5)
-                (lock / "holder").write_text(json.dumps({
-                    "pid": os.getpid(), "verb": "run"}))
+                (lock / "holder").write_text(
+                    json.dumps({"pid": os.getpid(), "verb": "run"})
+                )
             finally:
                 fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
                 _, stderr = contender.communicate(timeout=5)
@@ -176,8 +200,7 @@ class JobLockTest(unittest.TestCase):
         self.assertIn("stale run lock", p.stderr)
 
     def test_ws_lock_names_under_locks_dir(self):
-        p = self._verb("ws-lock", str(self.ws), "acquire",
-                       f"--pid={os.getpid()}")
+        p = self._verb("ws-lock", str(self.ws), "acquire", f"--pid={os.getpid()}")
         self.assertEqual(p.returncode, 0, p.stderr)
         locks = [p for p in (self.state / "locks").iterdir() if p.is_dir()]
         self.assertEqual(len(locks), 1)

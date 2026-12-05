@@ -1,18 +1,21 @@
-from factory_job_test_support import *  # noqa: F403
-from factory_job_test_support import _run_entry
+from factory_job_test_support import *
+
 
 class FactoryJobContractTest(unittest.TestCase):
     """`factory observe` / `status --json` emit factory.job/v1 on stdout."""
 
     def test_projection_compatibility_api(self):
-        code = ("from pathlib import Path; "
-                "from factory.worker.job import Ctx, build_observation; "
-                "p = Path('/nonexistent'); "
-                "print(build_observation(p, Ctx(p))['contract'])")
-        result = subprocess.run([sys.executable, '-c', code], cwd=REPO,
-                                capture_output=True, text=True)
+        code = (
+            "from pathlib import Path; "
+            "from factory.worker.job import Ctx, build_observation; "
+            "p = Path('/nonexistent'); "
+            "print(build_observation(p, Ctx(p))['contract'])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'factory.job/v1')
+        self.assertEqual(result.stdout.strip(), "factory.job/v1")
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -44,39 +47,56 @@ class FactoryJobContractTest(unittest.TestCase):
         self.tmp.cleanup()
 
     # ------------------------------------------------------------ helpers --
-    def _job(self, name: str = "o-r-issue-5-a1", state: str = "active",
-             run_id: str = "run-7", meta: dict | None = None,
-             argv: bool = True) -> Path:
+    def _job(
+        self,
+        name: str = "o-r-issue-5-a1",
+        state: str = "active",
+        run_id: str = "run-7",
+        meta: dict | None = None,
+        argv: bool = True,
+    ) -> Path:
         job = self.state / "jobs" / name
         job.mkdir(parents=True)
         receipt = {"state": state, "submissionKey": name}
         if run_id:
             receipt["runId"] = run_id
         (job / "receipt.json").write_text(json.dumps(receipt))
-        (job / "meta.json").write_text(json.dumps(meta or {
-            "repository": "o/r",
-            "issue": {"number": 5,
-                      "url": "https://github.com/o/r/issues/5",
-                      "title": "t"},
-            "attempt": 1,
-            "featureBranch": "factory/issue-5-a1",
-            "baseBranch": "main",
-            "baseSha": "deadbeef",
-            "workspace": str(self.work / "r-issue-5-a1"),
-            "submissionKey": name,
-            "createdAt": "2024-06-01T12:00:00Z",
-            "stopDeadlineMinutesFromSubmit": 45}))
+        (job / "meta.json").write_text(
+            json.dumps(
+                meta
+                or {
+                    "repository": "o/r",
+                    "issue": {
+                        "number": 5,
+                        "url": "https://github.com/o/r/issues/5",
+                        "title": "t",
+                    },
+                    "attempt": 1,
+                    "featureBranch": "factory/issue-5-a1",
+                    "baseBranch": "main",
+                    "baseSha": "deadbeef",
+                    "workspace": str(self.work / "r-issue-5-a1"),
+                    "submissionKey": name,
+                    "createdAt": "2024-06-01T12:00:00Z",
+                    "stopDeadlineMinutesFromSubmit": 45,
+                }
+            )
+        )
         if argv:
             (job / "zeroshot.argv0").write_bytes(
-                b"run\0--submission-key\0" + name.encode() + b"\0")
+                b"run\0--submission-key\0" + name.encode() + b"\0"
+            )
         return job
 
-    def _verb(self, verb: str, *args: str,
-              **extra_env: str) -> subprocess.CompletedProcess:
+    def _verb(
+        self, verb: str, *args: str, **extra_env: str
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, "-m", IMPL, verb, *args],
-            capture_output=True, text=True,
-            env={**self.env, **extra_env})
+            capture_output=True,
+            text=True,
+            env={**self.env, **extra_env},
+        )
 
     def _observe(self, job: Path, **env) -> dict:
         p = self._verb("observe", str(job), **env)
@@ -95,7 +115,7 @@ class FactoryJobContractTest(unittest.TestCase):
         # Human-render lines must never reach stdout — PASS/note went to
         # stderr so the contract is the only stdout payload.
         self.assertTrue(obs["observedAt"].endswith("Z"))
-        self.assertNotIn("PASS", (FIXTURES and obs) and obs.get("note") or "")
+        self.assertNotIn("PASS", ((FIXTURES and obs) and obs.get("note")) or "")
 
     def test_observe_active_run_contract_fields(self):
         job = self._job()
@@ -115,8 +135,7 @@ class FactoryJobContractTest(unittest.TestCase):
 
     def test_observe_terminal_succeeded_is_ok_and_pr_reported(self):
         job = self._job()
-        obs = self._observe(
-            job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        obs = self._observe(job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
         self.assertEqual(obs["phase"], "terminal")
         self.assertEqual(obs["terminal"]["status"], "succeeded")
         self.assertTrue(obs["terminal"]["ok"])
@@ -130,8 +149,7 @@ class FactoryJobContractTest(unittest.TestCase):
 
     def test_observe_terminal_stopped_is_not_ok(self):
         job = self._job()
-        obs = self._observe(
-            job, ZS_STATUS_FILE=str(fixture("terminal-stopped.json")))
+        obs = self._observe(job, ZS_STATUS_FILE=str(fixture("terminal-stopped.json")))
         self.assertEqual(obs["phase"], "terminal")
         self.assertEqual(obs["terminal"]["status"], "stopped")
         self.assertFalse(obs["terminal"]["ok"])
@@ -139,8 +157,8 @@ class FactoryJobContractTest(unittest.TestCase):
 
     def test_observe_resume_lineage_is_uncertain(self):
         for i, (name, key) in enumerate(
-                (("resumed-from.json", "orig-run-1"),
-                 ("has-successor.json", "run-child-1"))):
+            (("resumed-from.json", "orig-run-1"), ("has-successor.json", "run-child-1"))
+        ):
             job = self._job(name=f"o-r-issue-9-a{i}", run_id="run-9")
             obs = self._observe(job, ZS_STATUS_FILE=str(fixture(name)))
             kinds = [u["kind"] for u in obs["uncertainty"]]
@@ -155,8 +173,9 @@ class FactoryJobContractTest(unittest.TestCase):
         # run under the key -> active with the bound run id.
         self.assertEqual(obs["phase"], "active")
         self.assertEqual(obs["runId"], "run-o-r-issue-5-a1")
-        self.assertNotIn("submit-outcome-unknown",
-                         [u["kind"] for u in obs["uncertainty"]])
+        self.assertNotIn(
+            "submit-outcome-unknown", [u["kind"] for u in obs["uncertainty"]]
+        )
 
     def test_replay_scrubs_ambient_static_tokens(self):
         # A lost-submit replay binds ZEROSHOT_GITHUB_TOKEN_FILE and must not
@@ -166,15 +185,23 @@ class FactoryJobContractTest(unittest.TestCase):
         job = self._job(state="submitting", run_id="")
         env_log = Path(self.tmp.name) / "replay.env"
         obs = self._observe(
-            job, ZS_RUN_ENV_LOG=str(env_log),
-            GH_TOKEN="poisoned-ambient", GITHUB_TOKEN="poisoned-ambient-2")
+            job,
+            ZS_RUN_ENV_LOG=str(env_log),
+            GH_TOKEN="poisoned-ambient",
+            GITHUB_TOKEN="poisoned-ambient-2",
+        )
         self.assertEqual(obs["runId"], "run-o-r-issue-5-a1")
-        replay_env = dict(line.split("=", 1) for line in
-                          env_log.read_text().splitlines() if "=" in line)
+        replay_env = dict(
+            line.split("=", 1)
+            for line in env_log.read_text().splitlines()
+            if "=" in line
+        )
         self.assertNotIn("GH_TOKEN", replay_env)
         self.assertNotIn("GITHUB_TOKEN", replay_env)
-        self.assertEqual(replay_env.get("ZEROSHOT_GITHUB_TOKEN_FILE"),
-                         str(self.state / "secrets" / "github-token"))
+        self.assertEqual(
+            replay_env.get("ZEROSHOT_GITHUB_TOKEN_FILE"),
+            str(self.state / "secrets" / "github-token"),
+        )
 
     def test_observe_submitting_without_argv0_stays_uncertain(self):
         job = self._job(state="submitting", run_id="", argv=False)
@@ -188,17 +215,15 @@ class FactoryJobContractTest(unittest.TestCase):
         # A zero-exit status with an unreadable payload is observation-failed
         # — the run may be terminal — never a confident "live".
         job = self._job()
-        obs = self._observe(
-            job, ZS_STATUS_FILE=str(fixture("malformed.txt")))
-        self.assertEqual(obs["phase"], "active")   # receipt untouched
+        obs = self._observe(job, ZS_STATUS_FILE=str(fixture("malformed.txt")))
+        self.assertEqual(obs["phase"], "active")  # receipt untouched
         self.assertIsNone(obs["run"])
         kinds = [u["kind"] for u in obs["uncertainty"]]
         self.assertIn("observation-failed", kinds)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "active")
         # The human verb reports inconclusive (rc 2), not success.
-        p = self._verb("status", str(job),
-                       ZS_STATUS_FILE=str(fixture("malformed.txt")))
+        p = self._verb("status", str(job), ZS_STATUS_FILE=str(fixture("malformed.txt")))
         self.assertEqual(p.returncode, 2)
 
     def test_observe_meta_unreadable_is_uncertain_not_invented(self):
@@ -217,11 +242,15 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertEqual(obs["deliveryHead"], "factory/issue-5-a1")
 
     def test_observe_recorded_delivery_head_wins(self):
-        job = self._job(meta={
-            "repository": "o/r", "featureBranch": "factory/other",
-            "deliveryHead": "factory/issue-5-a1",
-            "createdAt": "2024-06-01T12:00:00Z",
-            "stopDeadlineMinutesFromSubmit": 45})
+        job = self._job(
+            meta={
+                "repository": "o/r",
+                "featureBranch": "factory/other",
+                "deliveryHead": "factory/issue-5-a1",
+                "createdAt": "2024-06-01T12:00:00Z",
+                "stopDeadlineMinutesFromSubmit": 45,
+            }
+        )
         obs = self._observe(job, FAKE_ZS_VERSION="11.1.0")
         self.assertEqual(obs["deliveryHead"], "factory/issue-5-a1")
 
@@ -234,8 +263,12 @@ class FactoryJobContractTest(unittest.TestCase):
         # --expect-run binds the previewed run; a re-bound receipt
         # refuses before zeroshot is ever invoked.
         job = self._job(run_id="run-7")
-        p = self._verb("stop", str(job), "--expect-run=run-OTHER",
-                       ZS_STATUS_FILE=str(fixture("live.json")))
+        p = self._verb(
+            "stop",
+            str(job),
+            "--expect-run=run-OTHER",
+            ZS_STATUS_FILE=str(fixture("live.json")),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("refusing", p.stderr)
         self.assertIn("run-7", p.stderr)
@@ -243,8 +276,12 @@ class FactoryJobContractTest(unittest.TestCase):
 
     def test_stop_expect_run_match_proceeds(self):
         job = self._job(run_id="run-7")
-        p = self._verb("stop", str(job), "--expect-run=run-7",
-                       ZS_STATUS_FILE=str(fixture("live.json")))
+        p = self._verb(
+            "stop",
+            str(job),
+            "--expect-run=run-7",
+            ZS_STATUS_FILE=str(fixture("live.json")),
+        )
         self.assertNotIn("refusing", p.stderr)
         self.assertIn("force-stopping run run-7", p.stdout)
 
@@ -253,8 +290,12 @@ class FactoryJobContractTest(unittest.TestCase):
         # may have re-bound it; verdict comes from the run's own status.
         job = self._job(run_id="run-7")
         before = (job / "receipt.json").read_bytes()
-        p = self._verb("stop", str(job), "--expect-run=run-7",
-                       ZS_STATUS_FILE=str(fixture("live.json")))
+        p = self._verb(
+            "stop",
+            str(job),
+            "--expect-run=run-7",
+            ZS_STATUS_FILE=str(fixture("live.json")),
+        )
         self.assertEqual((job / "receipt.json").read_bytes(), before)
         self.assertIn("coordinator", p.stderr + p.stdout)
 
@@ -265,25 +306,24 @@ class FactoryJobContractTest(unittest.TestCase):
         job = self._job(state="submitting", run_id="")
         env_log = Path(self.tmp.name) / "run-env.log"
         before = (job / "receipt.json").read_bytes()
-        p = self._verb("stop", str(job), "--expect-run=",
-                       ZS_RUN_ENV_LOG=str(env_log))
+        p = self._verb("stop", str(job), "--expect-run=", ZS_RUN_ENV_LOG=str(env_log))
         self.assertEqual(p.returncode, 1)
         self.assertIn("non-empty", p.stderr)
         self.assertEqual((job / "receipt.json").read_bytes(), before)
-        self.assertFalse(env_log.exists())   # no submission replay
+        self.assertFalse(env_log.exists())  # no submission replay
 
     def test_status_human_render_is_not_json(self):
         job = self._job()
-        p = self._verb("status", str(job),
-                       ZS_STATUS_FILE=str(fixture("live.json")))
+        p = self._verb("status", str(job), ZS_STATUS_FILE=str(fixture("live.json")))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRaises(json.JSONDecodeError, json.loads, p.stdout)
         self.assertIn("o-r-issue-5-a1", p.stdout)
 
     def test_status_json_is_observe_alias(self):
         job = self._job()
-        p = self._verb("status", str(job), "--json",
-                       ZS_STATUS_FILE=str(fixture("live.json")))
+        p = self._verb(
+            "status", str(job), "--json", ZS_STATUS_FILE=str(fixture("live.json"))
+        )
         self.assertEqual(p.returncode, 0, p.stderr)
         obs = json.loads(p.stdout)
         self.assertEqual(obs["contract"], "factory.job/v1")
@@ -292,9 +332,16 @@ class FactoryJobContractTest(unittest.TestCase):
     def test_done_receipt_appears_as_verified_pr(self):
         job = self._job(state="terminal")
         (job / "done").mkdir()
-        (job / "done" / "pr.json").write_text(json.dumps(
-            {"number": 42, "url": "https://github.com/o/r/pull/42",
-             "state": "MERGED", "headRefName": "zeroshot/v2-abc"}))
+        (job / "done" / "pr.json").write_text(
+            json.dumps(
+                {
+                    "number": 42,
+                    "url": "https://github.com/o/r/pull/42",
+                    "state": "MERGED",
+                    "headRefName": "zeroshot/v2-abc",
+                }
+            )
+        )
         obs = self._observe(job)
         self.assertEqual(obs["pr"]["source"], "done")
         self.assertTrue(obs["pr"]["verified"])
@@ -302,4 +349,6 @@ class FactoryJobContractTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    raise SystemExit("Run the full suite with: python3 -m unittest discover -s tests -q")
+    raise SystemExit(
+        "Run the full suite with: python3 -m unittest discover -s tests -q"
+    )

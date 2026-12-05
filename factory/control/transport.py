@@ -1,4 +1,5 @@
 """External I/O boundary for coordinator operations."""
+
 from __future__ import annotations
 
 import os
@@ -7,6 +8,8 @@ import subprocess
 import time
 
 from .config import Config
+
+
 class FactoryError(Exception):
     """A worker verb or credential step failed; the job takes the failure."""
 
@@ -23,7 +26,8 @@ class Runner:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self._control_token: tuple[str, float] | None = (
-            (cfg.gh_token, time.time() + 3000) if cfg.gh_token else None)
+            (cfg.gh_token, time.time() + 3000) if cfg.gh_token else None
+        )
 
     @staticmethod
     def _q(*tokens: str) -> str:
@@ -39,17 +43,28 @@ class Runner:
             return '"$HOME"'
         return shlex.quote(path)
 
-    def _ssh_remote(self, remote: str, stdin: str | None = None,
-                    timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    def _ssh_remote(
+        self, remote: str, stdin: str | None = None, timeout: int | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [self.cfg.ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-             self.cfg.worker, remote],
-            input=stdin, capture_output=True, text=True,
+            [
+                self.cfg.ssh_bin,
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=15",
+                self.cfg.worker,
+                remote,
+            ],
+            input=stdin,
+            capture_output=True,
+            text=True,
             timeout=timeout or self.cfg.ssh_timeout,
         )
 
-    def ssh(self, remote: str, stdin: str | None = None,
-            timeout: int | None = None) -> str:
+    def ssh(
+        self, remote: str, stdin: str | None = None, timeout: int | None = None
+    ) -> str:
         """ssh or raise TransientError (transport) / FactoryError (remote verb)."""
         try:
             p = self._ssh_remote(remote, stdin, timeout)
@@ -68,10 +83,15 @@ class Runner:
             raise FactoryError(f"ssh exited {p.returncode}: {p.stderr.strip()[:400]}")
         return p.stdout
 
-    def factory(self, cwd: str, verb: str, *args: str,
-                timeout: int | None = None,
-                env: dict[str, str] | None = None,
-                stdin: str | None = None) -> str:
+    def factory(
+        self,
+        cwd: str,
+        verb: str,
+        *args: str,
+        timeout: int | None = None,
+        env: dict[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> str:
         # `K=V exec cmd` makes the assignments part of the exec'd environment —
         # this is how control-owned settings (deadline) reach `factory run`
         # and get frozen into meta.json authoritatively. `stdin` is the file
@@ -79,8 +99,7 @@ class Runner:
         # standing invariant for issue text (turn freezes travel here).
         prefix = ""
         if env:
-            prefix = " ".join(
-                f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
+            prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
         remote = (
             f"cd {self._rp(cwd)} && {prefix}exec "
             f"{self._rp(self.cfg.devenv_bin)} --profile factory shell"
@@ -108,8 +127,8 @@ class Runner:
         # file (mode 0600) and rename it into place instead.
         self.ssh(
             f"t=$(mktemp {self._rp(dest + '.XXXXXX')})"
-            f" && cat > \"$t\""
-            f" && mv -f \"$t\" {self._rp(dest)}",
+            f' && cat > "$t"'
+            f' && mv -f "$t" {self._rp(dest)}',
             stdin=token + "\n",
         )
 
@@ -120,12 +139,22 @@ class Runner:
         `control` tokens are narrower — control's own gh calls only."""
         try:
             p = subprocess.run(
-                [self.cfg.mint_bin, "--app-id", self.cfg.app_id,
-                 "--installation-id", self.cfg.installation_id,
-                 "--key", self.cfg.app_key,
-                 "--repos", self.cfg.allowed_repo,
-                 "--role", role],
-                capture_output=True, text=True, timeout=self.cfg.api_timeout,
+                [
+                    self.cfg.mint_bin,
+                    "--app-id",
+                    self.cfg.app_id,
+                    "--installation-id",
+                    self.cfg.installation_id,
+                    "--key",
+                    self.cfg.app_key,
+                    "--repos",
+                    self.cfg.allowed_repo,
+                    "--role",
+                    role,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=self.cfg.api_timeout,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
             raise TransientError(f"mint: {e}") from e
@@ -141,14 +170,17 @@ class Runner:
             self._control_token = (token, time.time() + 3300)
         return self._control_token[0]
 
-    def gh(self, *args: str, timeout: int | None = None,
-           stdin: str | None = None) -> str:
+    def gh(
+        self, *args: str, timeout: int | None = None, stdin: str | None = None
+    ) -> str:
         """Bodies and issue text go on stdin (`--input -`), never argv."""
         env_overrides = {"GH_TOKEN": self.control_token()}
         try:
             p = subprocess.run(
                 [self.cfg.gh_bin, *args],
-                capture_output=True, text=True, input=stdin,
+                capture_output=True,
+                text=True,
+                input=stdin,
                 timeout=timeout or self.cfg.api_timeout,
                 env={**os.environ, **env_overrides},
             )

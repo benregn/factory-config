@@ -1,4 +1,4 @@
-from coordinator_test_support import *  # noqa: F403
+from coordinator_test_support import *
 
 
 class CoordinatorAdmissionTest(CoordinatorHarness):
@@ -12,8 +12,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertTrue(self.ssh_calls("factory stage"))
         self.assertTrue(self.ssh_calls("factory run"))
         self.assertTrue(self.ssh_calls("github-token"))  # token pushed
-        token_file = (self.remote /
-                      "home/.local/state/factory/secrets/github-token")
+        token_file = self.remote / "home/.local/state/factory/secrets/github-token"
         self.assertEqual(token_file.read_text().strip(), "fake-install-token")
 
     def test_cap_allows_same_repo_concurrency(self):
@@ -40,9 +39,8 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(len(claims), 1)
         self.assertIn("admitted 1 of 2", claims[0])
         self.assertIn("issue-6", claims[0])
-        self.coord.tick()   # same blocked set -> no repeat log
-        self.assertEqual(
-            1, len([m for m in self.logs if m.startswith("claim:")]))
+        self.coord.tick()  # same blocked set -> no repeat log
+        self.assertEqual(1, len([m for m in self.logs if m.startswith("claim:")]))
         # A changed waiting set logs again — nothing admitted, slots full.
         self.set_issue()
         self.enqueue(url="https://github.com/o/r/issues/7")
@@ -60,8 +58,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         jobs = [self.enqueue()]
         self.set_issue()
         for n in (6, 7, 8):
-            jobs.append(
-                self.enqueue(url=f"https://github.com/o/r/issues/{n}"))
+            jobs.append(self.enqueue(url=f"https://github.com/o/r/issues/{n}"))
         self.assertEqual(self.coord.cfg.max_running, 3)
         self.coord.tick()
         for j in jobs[:3]:
@@ -81,14 +78,13 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(self.refresh(j2).state, State.RUNNING)
         pushes = len(self.ssh_calls("github-token"))
         self.coord.db.conn.execute(
-            "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z'")
+            "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z'"
+        )
         self.coord.db.conn.commit()
         self.coord.tick()
-        self.assertEqual(
-            len(self.ssh_calls("github-token")), pushes + 1)
+        self.assertEqual(len(self.ssh_calls("github-token")), pushes + 1)
         for j in (j1, j2):
-            self.assertNotEqual(
-                self.refresh(j).token_pushed_at, "2000-01-01T00:00:00Z")
+            self.assertNotEqual(self.refresh(j).token_pushed_at, "2000-01-01T00:00:00Z")
 
     def test_overlap_note_names_shared_paths(self):
         # Two same-repo PRs touching the same file: the second discovery's
@@ -101,15 +97,24 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         (self.remote_job(j2) / ".terminal").write_text("finished")
         self.set_pr_files(9, ["src/shared.py", "README.md"])
         self.set_pr_files(10, ["src/shared.py", "docs/x.md"])
-        self.set_graphql(prs=[{"number": 10,
-                               "url": "https://github.com/o/r/pull/10",
-                               "state": "OPEN",
-                               "headRefName": "factory/issue-6-a1"}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 10,
+                    "url": "https://github.com/o/r/pull/10",
+                    "state": "OPEN",
+                    "headRefName": "factory/issue-6-a1",
+                }
+            ]
+        )
         self.coord.tick()
         self.assertEqual(self.refresh(j2).state, State.AWAITING_REVIEW)
-        bodies = [r[0] for r in self.coord.db.conn.execute(
-            "SELECT comment_body FROM outbox WHERE job_id = ? ORDER BY id",
-            (j2.id,)).fetchall()]
+        bodies = [
+            r[0]
+            for r in self.coord.db.conn.execute(
+                "SELECT comment_body FROM outbox WHERE job_id = ? ORDER BY id", (j2.id,)
+            ).fetchall()
+        ]
         self.assertIn("overlaps #9", bodies[-1])
         self.assertIn("src/shared.py", bodies[-1])
         self.assertNotIn("docs/x.md", bodies[-1])
@@ -139,7 +144,8 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / "receipt.json").write_text(
-            '{"state":"submitting","submissionKey":"k"}')
+            '{"state":"submitting","submissionKey":"k"}'
+        )
         self.coord.tick()
         # `factory status` replayed the frozen argv0; the executor dedup made
         # the receipt active — exactly one run, exactly one `run` invocation.
@@ -153,7 +159,8 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.coord.tick()
         self.coord.db.conn.execute(
             "UPDATE jobs SET deadline_at = '2000-01-01T00:00:00Z' WHERE id = ?",
-            (job.id,))
+            (job.id,),
+        )
         self.coord.db.conn.commit()
         self.coord.tick()
         job = self.refresh(job)
@@ -162,8 +169,12 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(job.state, State.FAILED)
         self.assertIn("deadline", job.fail_reason)
         self.assertTrue(self.ssh_calls("factory stop"))
-        bodies = [r[0] for r in self.coord.db.conn.execute(
-            "SELECT comment_body FROM outbox").fetchall()]
+        bodies = [
+            r[0]
+            for r in self.coord.db.conn.execute(
+                "SELECT comment_body FROM outbox"
+            ).fetchall()
+        ]
         self.assertTrue(any("deadline" in b for b in bodies))
 
     def test_stop_unconfirmed_keeps_ownership(self):
@@ -177,7 +188,8 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.coord.tick()
         self.coord.db.conn.execute(
             "UPDATE jobs SET deadline_at = '2000-01-01T00:00:00Z' WHERE id = ?",
-            (job.id,))
+            (job.id,),
+        )
         self.coord.db.conn.commit()
         self.coord.tick()
         job = self.refresh(job)
@@ -196,7 +208,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.refresh(job)
         self.assertEqual(job.state, State.FAILED)
         self.assertIn("deadline", job.fail_reason)
-        self.coord.tick()   # freed slot -> the queued job claims and runs
+        self.coord.tick()  # freed slot -> the queued job claims and runs
         self.assertEqual(self.refresh(j2).state, State.RUNNING)
 
     def test_ssh_transport_drop_is_transient_not_failed(self):
@@ -218,13 +230,11 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.enqueue()
         self.coord.tick()
         job = self.refresh(job)
-        meta = json.loads(
-            (self.remote_job(job) / "meta.json").read_text())
+        meta = json.loads((self.remote_job(job) / "meta.json").read_text())
         self.assertEqual(meta["stopDeadlineMinutesFromSubmit"], 99)
         created = parse_iso(meta["createdAt"])
         deadline = parse_iso(job.deadline_at)
-        self.assertAlmostEqual(
-            (deadline - created).total_seconds(), 99 * 60, delta=5)
+        self.assertAlmostEqual((deadline - created).total_seconds(), 99 * 60, delta=5)
         self.assertTrue(self.ssh_calls("FACTORY_DEADLINE_MINUTES=99"))
 
     def test_meta_unreadable_defers_advance(self):
@@ -237,7 +247,8 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(job.state, State.RUNNING)
         (self.remote_job(job) / "meta.json").unlink()
         self.coord.db.conn.execute(
-            "UPDATE jobs SET state='preparing' WHERE id = ?", (job.id,))
+            "UPDATE jobs SET state='preparing' WHERE id = ?", (job.id,)
+        )
         self.coord.db.conn.commit()
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.PREPARING)
@@ -251,7 +262,8 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         # Simulate a run outliving the 40-minute refresh interval.
         self.coord.db.conn.execute(
             "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z' WHERE id = ?",
-            (job.id,))
+            (job.id,),
+        )
         self.coord.db.conn.commit()
         self.coord.tick()
         self.assertEqual(len(self.mint_log.read_text().splitlines()), 2)
@@ -273,31 +285,55 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         if not all(shutil.which(t) for t in ("openssl", "jq")):
             self.skipTest("openssl/jq not on PATH")
         key = self.fixtures / "app.private-key.pem"
-        subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"],
-                       check=True, capture_output=True)
+        subprocess.run(
+            ["openssl", "genrsa", "-out", str(key), "2048"],
+            check=True,
+            capture_output=True,
+        )
         curl_log = self.fixtures / "curl-body.log"
         curl_dir = Path(self.tmp.name) / "curlbin"
         curl_dir.mkdir()
         write_exe(
             curl_dir / "curl",
-            '#!/usr/bin/env bash\n'
+            "#!/usr/bin/env bash\n"
             'while [ $# -gt 0 ]; do [ "$1" = "-d" ] && printf "%s\\n" "$2"'
             f' >> "{curl_log}"; shift; done\n'
-            'echo \'{"token":"tok","expires_at":"x"}\'\n')
-        env = {**os.environ,
-               "PATH": f"{curl_dir}:{os.environ['PATH']}"}
+            'echo \'{"token":"tok","expires_at":"x"}\'\n',
+        )
+        env = {**os.environ, "PATH": f"{curl_dir}:{os.environ['PATH']}"}
         expected = {
-            "worker": {"contents": "write", "pull_requests": "write",
-                       "issues": "write", "checks": "read", "statuses": "read",
-                       "actions": "read", "administration": "read"},
+            "worker": {
+                "contents": "write",
+                "pull_requests": "write",
+                "issues": "write",
+                "checks": "read",
+                "statuses": "read",
+                "actions": "read",
+                "administration": "read",
+            },
             "control": {"issues": "write", "pull_requests": "read"},
         }
         for role, want in expected.items():
             curl_log.write_text("")
             out = subprocess.run(
-                ["bash", str(script), "--app-id", "1", "--installation-id", "2",
-                 "--key", str(key), "--repos", "o/r", "--role", role],
-                capture_output=True, text=True, env=env)
+                [
+                    "bash",
+                    str(script),
+                    "--app-id",
+                    "1",
+                    "--installation-id",
+                    "2",
+                    "--key",
+                    str(key),
+                    "--repos",
+                    "o/r",
+                    "--role",
+                    role,
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
             self.assertEqual(out.returncode, 0, f"{role}: {out.stderr}")
             body = json.loads(curl_log.read_text().strip())
             self.assertEqual(body["permissions"], want, role)
@@ -316,8 +352,13 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         # reconcile end-to-end — one status contract, both sides.
         job = self.enqueue()
         self.coord.tick()
-        fixture = (Path(__file__).parent.parent
-                   / "tests" / "fixtures" / "status" / "terminal-stopped.json")
+        fixture = (
+            Path(__file__).parent.parent
+            / "tests"
+            / "fixtures"
+            / "status"
+            / "terminal-stopped.json"
+        )
         shutil.copy(fixture, self.remote_job(job) / ".status")
         self.coord.tick()
         job = self.refresh(job)
@@ -331,20 +372,28 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.enqueue()
         self.coord.tick()
         self.coord.log = logs.append
-        fixture = (Path(__file__).parent.parent
-                   / "tests" / "fixtures" / "status" / "malformed.txt")
+        fixture = (
+            Path(__file__).parent.parent
+            / "tests"
+            / "fixtures"
+            / "status"
+            / "malformed.txt"
+        )
         shutil.copy(fixture, self.remote_job(job) / ".status")
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.RUNNING)
-        self.assertTrue(any("observation-failed" in l for l in logs),
-                        f"expected observation-failed in logs: {logs}")
+        self.assertTrue(
+            any("observation-failed" in l for l in logs),
+            f"expected observation-failed in logs: {logs}",
+        )
 
     def test_aborted_receipt_marks_cancelled(self):
         job = self.enqueue()
         self.coord.tick()
         (self.remote_job(job) / "receipt.json").write_text(
-            '{"state":"aborted","note":"no run for key"}')
+            '{"state":"aborted","note":"no run for key"}'
+        )
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.CANCELLED)
 
@@ -353,8 +402,16 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.coord.tick()
         coord2 = Coordinator(self.coord.cfg, log=lambda *_: None)
         (self.remote_job(job) / ".terminal").write_text("finished")
-        self.set_graphql(prs=[{"number": 9, "url": "https://github.com/o/r/pull/9",
-                               "state": "MERGED", "headRefName": HEAD_42}])
+        self.set_graphql(
+            prs=[
+                {
+                    "number": 9,
+                    "url": "https://github.com/o/r/pull/9",
+                    "state": "MERGED",
+                    "headRefName": HEAD_42,
+                }
+            ]
+        )
         self.set_pr("MERGED")
         coord2.tick()
         job2 = coord2.db.jobs_in(State.MERGED)[0]
@@ -363,4 +420,6 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
 
 
 if __name__ == "__main__":
-    raise SystemExit("Run the full suite with: python3 -m unittest discover -s coordinator -q")
+    raise SystemExit(
+        "Run the full suite with: python3 -m unittest discover -s coordinator -q"
+    )

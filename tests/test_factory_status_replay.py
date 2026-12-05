@@ -6,22 +6,17 @@ receipt/meta files at the same paths bin/factory uses, and `factory` verbs that
 write the same receipt states. $STUB_FAIL injects failures; $SSH_LOG/$GH_LOG
 record every invocation argv for assertions.
 """
+
 import json
 import os
 import shutil
-import stat
 import subprocess
-import sys
-import tarfile
 import tempfile
 import unittest
-from datetime import timedelta
 from pathlib import Path
 
-from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
-                         delivery_head_branch, parse_iso)
+from test_support import *
 
-from test_support import *  # noqa: F403
 
 class FactoryStatusReplayTest(unittest.TestCase):
     """bin/factory status against a real script + dedup-emulating stub
@@ -60,18 +55,24 @@ class FactoryStatusReplayTest(unittest.TestCase):
         j = self.state / "jobs" / name
         j.mkdir(parents=True)
         (j / "receipt.json").write_text(
-            json.dumps({"state": state, "submissionKey": name}))
-        (j / "meta.json").write_text(json.dumps(
-            {"issue": {"url": "u"}, "baseSha": "abc", "featureBranch": "b"}))
+            json.dumps({"state": state, "submissionKey": name})
+        )
+        (j / "meta.json").write_text(
+            json.dumps({"issue": {"url": "u"}, "baseSha": "abc", "featureBranch": "b"})
+        )
         if argv:
             (j / "zeroshot.argv0").write_bytes(
-                b"run\0--title\0x\0--submission-key\0" + name.encode() + b"\0")
+                b"run\0--title\0x\0--submission-key\0" + name.encode() + b"\0"
+            )
         return j
 
     def _status(self, job_dir: Path) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", str(self.factory), "status", str(job_dir)],
-            capture_output=True, text=True, env=self.env)
+            capture_output=True,
+            text=True,
+            env=self.env,
+        )
 
     def test_replay_starts_run_when_submit_never_landed(self):
         job = self._job("o-r-issue-5-a1", "submitting")
@@ -101,8 +102,7 @@ class FactoryStatusReplayTest(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "submitting")
-        self.assertNotIn("11111111-2222-3333-4444-555555555555",
-                         json.dumps(receipt))
+        self.assertNotIn("11111111-2222-3333-4444-555555555555", json.dumps(receipt))
 
     def test_replay_failure_with_uuid_does_not_bind(self):
         # Any failed replay leaves the receipt untouched — no run id may be
@@ -164,8 +164,9 @@ class FactoryStatusReplayTest(unittest.TestCase):
     def test_replay_budget_env_override(self):
         job = self._job("o-r-issue-5-a8", "submitting")
         for expected in ("submitting", "failed"):
-            p = self._verb("status", job, ZS_RUN_MODE="failuuid",
-                           FACTORY_REPLAY_BUDGET="2")
+            p = self._verb(
+                "status", job, ZS_RUN_MODE="failuuid", FACTORY_REPLAY_BUDGET="2"
+            )
             receipt = json.loads((job / "receipt.json").read_text())
             self.assertEqual(receipt["state"], expected)
 
@@ -187,8 +188,12 @@ class FactoryStatusReplayTest(unittest.TestCase):
         # interrogate, so every replay failed before admission — forever.
         # load_config must now refuse the configuration before any verb runs.
         job = self._job("o-r-issue-5-a6", "submitting")
-        p = self._verb("status", job, GH_HOST="github.int.example.com",
-                       FACTORY_CONFIG=str(Path(self.tmp.name) / "no-config"))
+        p = self._verb(
+            "status",
+            job,
+            GH_HOST="github.int.example.com",
+            FACTORY_CONFIG=str(Path(self.tmp.name) / "no-config"),
+        )
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("unsupported", p.stderr)
         self.assertIn("github.int.example.com", p.stderr)
@@ -206,16 +211,19 @@ class FactoryStatusReplayTest(unittest.TestCase):
 
     def _active_job(self, name: str, run_id: str) -> Path:
         job = self._job(name, "active")
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "active", "runId": run_id, "submissionKey": name}))
+        (job / "receipt.json").write_text(
+            json.dumps({"state": "active", "runId": run_id, "submissionKey": name})
+        )
         return job
 
-    def _verb(self, verb: str, job_dir: Path, *flags: str,
-              **extra_env: str):
+    def _verb(self, verb: str, job_dir: Path, *flags: str, **extra_env: str):
         env = {**self.env, **extra_env}
         return subprocess.run(
             ["bash", str(self.factory), verb, str(job_dir), *flags],
-            capture_output=True, text=True, env=env)
+            capture_output=True,
+            text=True,
+            env=env,
+        )
 
     def test_terminal_persists_without_lock(self):
         # A positively observed terminal run lands on the receipt even when
@@ -240,8 +248,14 @@ class FactoryStatusReplayTest(unittest.TestCase):
         # reports it stopped): stop must NOT return 0 — a caller treating 0
         # as "stopped" would release a still-spending run.
         job = self._active_job("o-r-issue-8-a1", "run-8")
-        p = self._verb("stop", job, ZS_STATUS="live", ZS_STOP_LANDS="0",
-                       FACTORY_STOP_POLL_TRIES="2", FACTORY_STOP_POLL_SECONDS="0.1")
+        p = self._verb(
+            "stop",
+            job,
+            ZS_STATUS="live",
+            ZS_STOP_LANDS="0",
+            FACTORY_STOP_POLL_TRIES="2",
+            FACTORY_STOP_POLL_SECONDS="0.1",
+        )
         self.assertEqual(p.returncode, 2)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "active")
@@ -270,13 +284,20 @@ class FactoryStatusReplayTest(unittest.TestCase):
 
     def _done_job(self, name: str, run_id: str, branch: str) -> Path:
         job = self._active_job(name, run_id)
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "terminal", "runId": run_id, "submissionKey": name}))
+        (job / "receipt.json").write_text(
+            json.dumps({"state": "terminal", "runId": run_id, "submissionKey": name})
+        )
         # No deliveryHead: exercises the executor-version fallback exactly as
         # a receipt written before the field existed would.
-        (job / "meta.json").write_text(json.dumps(
-            {"repository": "o/r", "issue": {"number": 7, "url": "u"},
-             "featureBranch": branch}))
+        (job / "meta.json").write_text(
+            json.dumps(
+                {
+                    "repository": "o/r",
+                    "issue": {"number": 7, "url": "u"},
+                    "featureBranch": branch,
+                }
+            )
+        )
         return job
 
     def test_done_v16_binds_working_branch_head(self):
@@ -285,9 +306,16 @@ class FactoryStatusReplayTest(unittest.TestCase):
         # on that head as ours — proving the binding by hitting the OPEN-PR
         # refusal (a non-match would read as "no delivered PR" and sweep).
         job = self._done_job("o-r-issue-7-a5", "run-x", "factory/issue-7-a5")
-        p = self._verb("done", job, "--dry-run", "--no-archive",
-                       ZS_STATUS="terminal", FAKE_ZS_VERSION="16.0.0",
-                       GH_PR_HEAD="factory/issue-7-a5", GH_PR_STATE="OPEN")
+        p = self._verb(
+            "done",
+            job,
+            "--dry-run",
+            "--no-archive",
+            ZS_STATUS="terminal",
+            FAKE_ZS_VERSION="16.0.0",
+            GH_PR_HEAD="factory/issue-7-a5",
+            GH_PR_STATE="OPEN",
+        )
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("still open", p.stderr + p.stdout)
         self.assertTrue((job / "receipt.json").exists())
@@ -297,9 +325,16 @@ class FactoryStatusReplayTest(unittest.TestCase):
         # the working branch is not this run's delivery and must neither
         # authorize nor block the sweep.
         job = self._done_job("o-r-issue-7-a5", "run-x", "factory/issue-7-a5")
-        p = self._verb("done", job, "--dry-run", "--no-archive",
-                       ZS_STATUS="terminal", FAKE_ZS_VERSION="11.1.0",
-                       GH_PR_HEAD="factory/issue-7-a5", GH_PR_STATE="OPEN")
+        p = self._verb(
+            "done",
+            job,
+            "--dry-run",
+            "--no-archive",
+            ZS_STATUS="terminal",
+            FAKE_ZS_VERSION="11.1.0",
+            GH_PR_HEAD="factory/issue-7-a5",
+            GH_PR_STATE="OPEN",
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn("none is this run's", p.stderr + p.stdout)
 
@@ -310,17 +345,29 @@ class FactoryStatusReplayTest(unittest.TestCase):
         meta = json.loads((job / "meta.json").read_text())
         meta["deliveryHead"] = "factory/issue-7-a5"
         (job / "meta.json").write_text(json.dumps(meta))
-        p = self._verb("done", job, "--dry-run", "--no-archive",
-                       ZS_STATUS="terminal", FAKE_ZS_VERSION="11.1.0",
-                       GH_PR_HEAD="factory/issue-7-a5", GH_PR_STATE="OPEN")
+        p = self._verb(
+            "done",
+            job,
+            "--dry-run",
+            "--no-archive",
+            ZS_STATUS="terminal",
+            FAKE_ZS_VERSION="11.1.0",
+            GH_PR_HEAD="factory/issue-7-a5",
+            GH_PR_STATE="OPEN",
+        )
         # Even under an 11.x binary the recorded head binds: OPEN -> refuse.
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("still open", p.stderr + p.stdout)
 
     def test_stop_confirmed_terminal_returns_zero(self):
         job = self._active_job("o-r-issue-9-a1", "run-9")
-        p = self._verb("stop", job, ZS_STATUS="terminal",
-                       FACTORY_STOP_POLL_TRIES="2", FACTORY_STOP_POLL_SECONDS="0.1")
+        p = self._verb(
+            "stop",
+            job,
+            ZS_STATUS="terminal",
+            FACTORY_STOP_POLL_TRIES="2",
+            FACTORY_STOP_POLL_SECONDS="0.1",
+        )
         self.assertEqual(p.returncode, 0, p.stderr)
         receipt = json.loads((job / "receipt.json").read_text())
         self.assertEqual(receipt["state"], "terminal")

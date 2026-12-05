@@ -1,20 +1,34 @@
-from dashboard_test_support import *  # noqa: F403
 import sqlite3
 import subprocess
 
+from dashboard_test_support import *
+
+
 class DashboardReadViewsTest(DashboardHarness):
     def test_dashboard_modules_import_from_repo_root(self):
-        modules = ("actions", "assets", "job_view",
-                   "render", "views",
-                   "worker_reads", "dashboard")
-        code = ("import sys; before = list(sys.path); "
-                + "; ".join(f"import factory.dashboard.{name}" for name in modules)
-                + "; assert sys.path == before, (before, sys.path)")
+        modules = (
+            "actions",
+            "assets",
+            "job_view",
+            "render",
+            "views",
+            "worker_reads",
+            "dashboard",
+        )
+        code = (
+            "import sys; before = list(sys.path); "
+            + "; ".join(f"import factory.dashboard.{name}" for name in modules)
+            + "; assert sys.path == before, (before, sys.path)"
+        )
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
-        result = subprocess.run([sys.executable, "-c", code],
-                                cwd=Path(__file__).resolve().parent.parent,
-                                env=env, capture_output=True, text=True)
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=Path(__file__).resolve().parent.parent,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_module_starts_from_another_directory(self):
@@ -25,37 +39,73 @@ class DashboardReadViewsTest(DashboardHarness):
         with tempfile.TemporaryDirectory() as tmp:
             env = os.environ.copy()
             env["PYTHONPATH"] = str(package_parent)
-            env.update(FACTORY_DASHBOARD_HOST="127.0.0.1",
-                       FACTORY_DASHBOARD_PORT="0",
-                       FACTORY_CONTROL_ENV=str(Path(tmp) / "no-env"))
+            env.update(
+                FACTORY_DASHBOARD_HOST="127.0.0.1",
+                FACTORY_DASHBOARD_PORT="0",
+                FACTORY_CONTROL_ENV=str(Path(tmp) / "no-env"),
+            )
             with self.assertRaises(subprocess.TimeoutExpired) as stopped:
-                subprocess.run([sys.executable, "-u", "-m", "factory.dashboard.dashboard"],
-                               cwd=tmp,
-                               env=env, capture_output=True, timeout=2)
-            self.assertIn(b"factory dashboard on http://127.0.0.1:0",
-                          stopped.exception.stdout or b"")
+                subprocess.run(
+                    [sys.executable, "-u", "-m", "factory.dashboard.dashboard"],
+                    cwd=tmp,
+                    env=env,
+                    capture_output=True,
+                    timeout=2,
+                )
+            self.assertIn(
+                b"factory dashboard on http://127.0.0.1:0",
+                stopped.exception.stdout or b"",
+            )
 
     def test_overview_does_not_read_worker_after_invalid_token_timestamp(self):
         calls = []
         jobs = [{"state": "running", "token_pushed_at": "2026-01-01T00:00:00"}]
         with self.assertRaises(TypeError):
-            dashboard.overview(jobs, "unit", "probe", lambda: calls.append("outbox"),
-                               lambda: calls.append("runs"), "db", 2400,
-                               {"running"}, lambda: [])
+            dashboard.overview(
+                jobs,
+                "unit",
+                "probe",
+                lambda: calls.append("outbox"),
+                lambda: calls.append("runs"),
+                "db",
+                2400,
+                {"running"},
+                lambda: [],
+            )
         self.assertEqual(calls, [])
 
     def test_overview_token_indicator_counts_claimed_jobs(self):
         """CLAIMED is in-flight: the token is pushed during claim, so a job
         parked there still yields a fresh stamp — not `n/a`."""
         now = dashboard.utcnow()
-        jobs = [{"id": 1, "state": "claimed", "token_pushed_at": now,
-                 "submission_key": "k", "issue_url": "https://x/1",
-                 "issue_number": 1, "attempt": 1, "pr_url": "",
-                 "pr_number": None, "run_id": None, "deadline_at": None,
-                 "fail_reason": None, "updated_at": now}]
-        body = dashboard.overview(jobs, "unit", "probe", lambda: 0,
-                                  lambda: {"runs": []}, "db", 2400,
-                                  dashboard.IN_FLIGHT, lambda: [])
+        jobs = [
+            {
+                "id": 1,
+                "state": "claimed",
+                "token_pushed_at": now,
+                "submission_key": "k",
+                "issue_url": "https://x/1",
+                "issue_number": 1,
+                "attempt": 1,
+                "pr_url": "",
+                "pr_number": None,
+                "run_id": None,
+                "deadline_at": None,
+                "fail_reason": None,
+                "updated_at": now,
+            }
+        ]
+        body = dashboard.overview(
+            jobs,
+            "unit",
+            "probe",
+            lambda: 0,
+            lambda: {"runs": []},
+            "db",
+            2400,
+            dashboard.IN_FLIGHT,
+            lambda: [],
+        )
         self.assertIn("fresh", body)
         self.assertNotIn("worker token</b> n/a", body)
 
@@ -82,10 +132,14 @@ class DashboardReadViewsTest(DashboardHarness):
         conn.execute("DELETE FROM events")
         conn.executemany(
             "INSERT INTO events (at, line) VALUES (?,?)",
-            [("2026-01-01T00:00:00Z",
-              "claim: nothing admitted — 3/3 slots in use; waiting: k1")]
-            + [("2026-01-01T00:01:00Z",
-                "intake: no labeled issues")] * 250)
+            [
+                (
+                    "2026-01-01T00:00:00Z",
+                    "claim: nothing admitted — 3/3 slots in use; waiting: k1",
+                )
+            ]
+            + [("2026-01-01T00:01:00Z", "intake: no labeled issues")] * 250,
+        )
         conn.commit()
         try:
             code, body = self.srv.get("/")
@@ -94,8 +148,7 @@ class DashboardReadViewsTest(DashboardHarness):
             self.assertIn("×250", body)
         finally:
             conn.execute("DELETE FROM events")
-            conn.executemany(
-                "INSERT INTO events (at, line) VALUES (?,?)", saved)
+            conn.executemany("INSERT INTO events (at, line) VALUES (?,?)", saved)
             conn.commit()
             conn.close()
 
@@ -115,27 +168,25 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertEqual(code, 200)
         self.assertIn("worker snapshot", body)
         self.assertIn("receipt.runId", body)
-        self.assertIn("factory/issue-7-a1", body)   # meta featureBranch
+        self.assertIn("factory/issue-7-a1", body)  # meta featureBranch
         self.assertIn("run-42", body)
-        self.assertIn("running", body)              # zeroshot status phase
-        self.assertIn("cp-1", body)                 # checkpoint select
+        self.assertIn("running", body)  # zeroshot status phase
+        self.assertIn("cp-1", body)  # checkpoint select
         self.assertIn("cp-2", body)
         self.assertIn("Resume from checkpoint", body)
         code, body = self.srv.get("/job/2")
-        self.assertIn("pull/13", body)              # pr link from db row
+        self.assertIn("pull/13", body)  # pr link from db row
 
     def test_job_detail_reads_worker_calls_in_order(self):
         """The page reads the snapshot first — it decides the run id —
         then the run's status, then its checkpoints."""
         before = self.ssh_log()
-        code, _ = self.srv.get("/job/1?refresh=1")   # fresh: read the snapshot
+        code, _ = self.srv.get("/job/1?refresh=1")  # fresh: read the snapshot
         self.assertEqual(code, 200)
-        lines = self.ssh_log()[len(before):].splitlines()
+        lines = self.ssh_log()[len(before) :].splitlines()
         snap = next(i for i, l in enumerate(lines) if "receipt.json" in l)
-        status = next(i for i, l in enumerate(lines)
-                      if "zeroshot status run-42" in l)
-        cps = next(i for i, l in enumerate(lines)
-                   if "zeroshot checkpoints run-42" in l)
+        status = next(i for i, l in enumerate(lines) if "zeroshot status run-42" in l)
+        cps = next(i for i, l in enumerate(lines) if "zeroshot checkpoints run-42" in l)
         self.assertLess(snap, status)
         self.assertLess(status, cps)
 
@@ -146,7 +197,7 @@ class DashboardReadViewsTest(DashboardHarness):
             before = self.ssh_log()
             code, body = self.srv.get(f"/job/{job_id}")
             self.assertEqual(code, 200)
-            new = self.ssh_log()[len(before):]
+            new = self.ssh_log()[len(before) :]
             self.assertNotIn("zeroshot status", new)
             self.assertNotIn("zeroshot checkpoints", new)
             self.assertNotIn("run <span", body)
@@ -212,23 +263,30 @@ class DashboardReadViewsTest(DashboardHarness):
         `factory observe` (a reconcile that can replay submissions)
         having been removed from GET paths."""
         before = self.ssh_log()
-        for path in ("/", "/job/1", "/job/1/log?run=run-42", "/job/2",
-                     "/job/5", "/job/5/log?run=run-bb",
-                     "/job/5/log?run=run-aa", "/actions", "/enqueue"):
+        for path in (
+            "/",
+            "/job/1",
+            "/job/1/log?run=run-42",
+            "/job/2",
+            "/job/5",
+            "/job/5/log?run=run-bb",
+            "/job/5/log?run=run-aa",
+            "/actions",
+            "/enqueue",
+        ):
             code, _ = self.srv.get(path)
             self.assertEqual(code, 200, path)
-        new = self.ssh_log()[len(before):]
-        self.assertNotRegex(
-            new, r"factory (observe|stop|done|run|rework|stage|doctor)")
+        new = self.ssh_log()[len(before) :]
+        self.assertNotRegex(new, r"factory (observe|stop|done|run|rework|stage|doctor)")
         self.assertNotIn("resume", new)
 
     def test_refresh_busts_snapshot_cache(self):
-        self.srv.get("/job/1")                     # warm the cache
+        self.srv.get("/job/1")  # warm the cache
         before = self.ssh_log()
-        self.srv.get("/job/1")                     # cached — no new read
-        self.assertNotIn("receipt.json", self.ssh_log()[len(before):])
-        self.srv.get("/job/1?refresh=1")           # forced re-read
-        self.assertIn("receipt.json", self.ssh_log()[len(before):])
+        self.srv.get("/job/1")  # cached — no new read
+        self.assertNotIn("receipt.json", self.ssh_log()[len(before) :])
+        self.srv.get("/job/1?refresh=1")  # forced re-read
+        self.assertIn("receipt.json", self.ssh_log()[len(before) :])
 
     def test_job_log_tail(self):
         code, body = self.srv.get("/job/1/log?run=run-42")
@@ -236,8 +294,7 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertIn("Summary: all good", body)
         # `zeroshot logs` follows the live stream — the remote command
         # must be bounded by `timeout` so a live run still yields a tail.
-        self.assertRegex(self.ssh_log(),
-                         r"timeout -k 2s \d+s .*zeroshot logs run-42")
+        self.assertRegex(self.ssh_log(), r"timeout -k 2s \d+s .*zeroshot logs run-42")
 
     def test_log_tail_preserves_unicode_separators(self):
         """A \\u2028 inside a JSON string is valid unescaped NDJSON;
@@ -261,7 +318,7 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertIn("id='logfilters'", body)
         for lv in ("error", "warn", "info", "debug", "trace"):
             self.assertIn(f"data-lv='{lv}'", body)
-        self.assertIn("logRow", body)            # inline NDJSON renderer
+        self.assertIn("logRow", body)  # inline NDJSON renderer
         self.assertIn("/job/1/log?run=run-42", body)
         self.assertNotIn(".textContent=t", body)  # old <pre> fill is gone
 
@@ -296,8 +353,8 @@ class DashboardReadViewsTest(DashboardHarness):
         code, body = self.srv.get("/job/5")
         self.assertEqual(code, 200)
         self.assertIn("run id drift", body)
-        self.assertIn("run-bb", body)          # receipt run wins the page
-        self.assertIn("run-aa", body)          # coordinator value shown too
+        self.assertIn("run-bb", body)  # receipt run wins the page
+        self.assertIn("run-aa", body)  # coordinator value shown too
         self.assertIn("resume disabled", body)
         # every worker call used the SAME resolved id (the receipt's)
         log = self.ssh_log()
@@ -307,8 +364,13 @@ class DashboardReadViewsTest(DashboardHarness):
         self.assertIn("zeroshot logs run-bb", self.ssh_log())
         # and resume is refused server-side, not just hidden in the UI
         code, body = self.srv.post(
-            {"action": "resume", "job_id": "5", "checkpoint": "cp-1",
-             "nonce": self.srv.dash.nonce})
+            {
+                "action": "resume",
+                "job_id": "5",
+                "checkpoint": "cp-1",
+                "nonce": self.srv.dash.nonce,
+            }
+        )
         self.assertEqual(code, 400)
         self.assertIn("drift", body)
 
@@ -316,10 +378,13 @@ class DashboardReadViewsTest(DashboardHarness):
         # link(): only http(s) earns an href; anything else is plain text.
         out = dashboard.link("javascript:alert(1)")
         self.assertNotIn("<a", out)
-        self.assertIn("javascript:alert(1)", out)      # escaped, visible
-        self.assertIn('href="https://github.com/x"',
-                      dashboard.link("https://github.com/x"))
+        self.assertIn("javascript:alert(1)", out)  # escaped, visible
+        self.assertIn(
+            'href="https://github.com/x"', dashboard.link("https://github.com/x")
+        )
 
 
 if __name__ == "__main__":
-    raise SystemExit("Run the full suite with: python3 -m unittest discover -s dashboard -q")
+    raise SystemExit(
+        "Run the full suite with: python3 -m unittest discover -s dashboard -q"
+    )

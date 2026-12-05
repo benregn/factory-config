@@ -57,7 +57,6 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import re
 import secrets
 import sqlite3
@@ -67,21 +66,33 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
-from .actions import (ACTION_LIMIT, Action, ActionQueue, ConfirmationStore,
-                      build_action, peek_run_id, resolved_run_id)
-from . import worker_reads
-from .assets import LOG_JS
-from .views import overview
-from .job_view import job_detail
-from .render import (utcnow, parse_iso, iso_z, ago, deadline_cell,
-                     esc, link, badge, page, confirm_page)
-
+from factory.control.coordinator import (
+    EVENT_KEEP,
+    IN_FLIGHT_STATES,
+    Config,
+    FactoryError,
+    Runner,
+    TransientError,
+)
 from factory.worker.job import extract_run_id
-from factory.control.coordinator import (IN_FLIGHT_STATES, ISSUE_URL_RE, Config,
-                                         EVENT_KEEP, FactoryError, Runner,
-                                         TransientError)
+
+from . import worker_reads
+from .actions import (
+    Action,
+    ActionQueue,
+    ConfirmationStore,
+    build_action,
+)
+from .job_view import job_detail
+from .render import (
+    badge,
+    confirm_page,
+    esc,
+    page,
+)
+from .views import overview
 
 # Directory containing the factory package — put on the control-verb
 # subprocess's PYTHONPATH so `-m factory.control.coordinator` imports no
@@ -191,8 +202,8 @@ class Dash:
                 return [
                     dict(r)
                     for r in c.execute(
-                        "SELECT at, line FROM events ORDER BY id DESC"
-                        " LIMIT ?", (limit,)).fetchall()
+                        "SELECT at, line FROM events ORDER BY id DESC LIMIT ?", (limit,)
+                    ).fetchall()
                 ]
         except sqlite3.Error:
             return []
@@ -211,23 +222,24 @@ class Dash:
     # mutate. observe() below stays an explicit action.
     def job_snapshot(self, job_dir: str, fresh: bool = False) -> dict:
         return worker_reads.job_snapshot(
-            self.runner, self.cache, OBSERVE_TTL, job_dir, fresh)
+            self.runner, self.cache, OBSERVE_TTL, job_dir, fresh
+        )
 
     # -- one job page's worth of worker reads: the snapshot first, then
     # the run it binds (status, then checkpoints). The page renders what
     # comes back; it never reads on its own.
-    def job_detail_reads(
-        self, j: dict, fresh: bool = False
-    ) -> worker_reads.JobDetail:
+    def job_detail_reads(self, j: dict, fresh: bool = False) -> worker_reads.JobDetail:
         return worker_reads.job_detail(
-            self.runner, self.cache, OBSERVE_TTL, self.ztool, j, fresh)
+            self.runner, self.cache, OBSERVE_TTL, self.ztool, j, fresh
+        )
 
     def observe(self, job_dir: str) -> str:
         return self.runner.factory(self.cfg.driver_dir, "observe", job_dir, timeout=60)
 
     def logs_tail(self, run_id: str, lines: int = LOG_TAIL) -> str:
         return worker_reads.logs_tail(
-            self.runner, self.cfg, self.log_timeout, run_id, lines)
+            self.runner, self.cfg, self.log_timeout, run_id, lines
+        )
 
     def guarded_remote(self, job_dir: str, expected_run: str, exec_cmd: str) -> str:
         """One ssh round trip: refuse unless the worker receipt still
@@ -263,7 +275,7 @@ class Dash:
         try:
             data = json.loads(self.ztool("list"))
             table = data if isinstance(data, dict) else None
-        except (FactoryError, TransientError, json.JSONDecodeError):
+        except FactoryError, TransientError, json.JSONDecodeError:
             table = None
         self.cache.put("zs:list", table)
         return table
@@ -291,7 +303,7 @@ class Dash:
                 timeout=10,
             )
             return p.stdout.strip() or f"rc={p.returncode}"
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError, subprocess.TimeoutExpired:
             return "n/a"
 
     # -- control-side verbs: the real coordinator.py, same as the CLI.
@@ -304,7 +316,8 @@ class Dash:
             cmd = [sys.executable, "-m", "factory.control.coordinator", verb, *args]
             env = dict(os.environ)
             env["PYTHONPATH"] = str(_PACKAGE_PARENT) + (
-                os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+                os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+            )
         p = subprocess.run(
             cmd,
             capture_output=True,
@@ -376,9 +389,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _overview(self) -> None:
         d = self.d
-        body = overview(d.jobs(), d.coordinator_unit(), d.worker_probe(),
-                        d.outbox_pending, d.run_table, d.cfg.db_path,
-                        d.cfg.token_refresh_seconds, IN_FLIGHT, d.events)
+        body = overview(
+            d.jobs(),
+            d.coordinator_unit(),
+            d.worker_probe(),
+            d.outbox_pending,
+            d.run_table,
+            d.cfg.db_path,
+            d.cfg.token_refresh_seconds,
+            IN_FLIGHT,
+            d.events,
+        )
         self._html("overview", body, refresh=d.refresh_seconds)
 
     def _job(self, job_id: int, fresh: bool = False) -> None:

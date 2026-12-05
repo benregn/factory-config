@@ -22,29 +22,34 @@ Worker contracts this file relies on (bin/factory + factory.worker.job):
   `stage` prints a "PASS staged" block; `run` a "PASS submitted" block;
   `stop` is nonzero until terminal is confirmed; `done` is self-gating.
 """
+
 from __future__ import annotations
 
-from .config import Config
-from .models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
-                             PLANNING_STAGES, PRE_IMPLEMENTATION,
-                             Job, utcnow, iso, parse_iso)
-from .storage import Database, EVENT_KEEP
-from .transport import FactoryError, TransientError, Runner
 import argparse
 import hashlib
 import json
-import os
 import re
-import shlex
 import sqlite3
-import subprocess
 import sys
 import time
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from enum import StrEnum
-from pathlib import Path
+from datetime import timedelta
 from typing import Any
+
+from .config import Config
+from .models import (
+    IN_FLIGHT_STATES,
+    JOB_CONTRACT,
+    PLANNING_STAGES,
+    PRE_IMPLEMENTATION,
+    TERMINAL_STATES,
+    Job,
+    State,
+    iso,
+    parse_iso,
+    utcnow,
+)
+from .storage import EVENT_KEEP, Database
+from .transport import FactoryError, Runner, TransientError
 
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
 GRAPHQL_LINKED_PRS = """\
@@ -91,7 +96,9 @@ def delivery_head_branch(run_id: str) -> str:
 def parse_issue_url(url: str) -> tuple[str, str, int]:
     m = ISSUE_URL_RE.match(url.strip())
     if not m:
-        raise ValueError(f"unsupported issue URL (want https://github.com/OWNER/REPO/issues/N): {url}")
+        raise ValueError(
+            f"unsupported issue URL (want https://github.com/OWNER/REPO/issues/N): {url}"
+        )
     return m.group(1), m.group(2), int(m.group(3))
 
 
@@ -116,12 +123,13 @@ class Coordinator:
         self._sink(line)
         try:
             self.db.conn.execute(
-                "INSERT INTO events (at, line) VALUES (?,?)",
-                (iso(utcnow()), line))
+                "INSERT INTO events (at, line) VALUES (?,?)", (iso(utcnow()), line)
+            )
             self.db.conn.execute(
                 "DELETE FROM events WHERE id NOT IN"
                 " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
-                (EVENT_KEEP,))
+                (EVENT_KEEP,),
+            )
             self.db.conn.commit()
         except sqlite3.Error:
             self.db.conn.rollback()
@@ -132,28 +140,46 @@ class Coordinator:
         repo = f"{owner}/{repo_name}"
         if self.cfg.allowed_repo and repo != self.cfg.allowed_repo:
             raise ValueError(f"repo {repo} not allowlisted ({self.cfg.allowed_repo})")
-        info = json.loads(self.runner.gh(
-            "issue", "view", issue_url, "--json", "id,title,body"))
+        info = json.loads(
+            self.runner.gh("issue", "view", issue_url, "--json", "id,title,body")
+        )
         job = self._create_job(
-            owner=owner, repo_name=repo_name, number=number, url=issue_url,
-            node_id=info.get("id"), title=info.get("title", ""),
-            body=info.get("body") or "", attempt=attempt)
+            owner=owner,
+            repo_name=repo_name,
+            number=number,
+            url=issue_url,
+            node_id=info.get("id"),
+            title=info.get("title", ""),
+            body=info.get("body") or "",
+            attempt=attempt,
+        )
         self.queue_comment(
             job.id,
-            f"factory: queued — attempt {job.attempt} · key `{job.submission_key}`")
+            f"factory: queued — attempt {job.attempt} · key `{job.submission_key}`",
+        )
         return job
 
-    def _create_job(self, *, owner: str, repo_name: str, number: int,
-                    url: str, node_id: str | None, title: str, body: str,
-                    attempt: int | None = None,
-                    state: State = State.QUEUED) -> Job:
+    def _create_job(
+        self,
+        *,
+        owner: str,
+        repo_name: str,
+        number: int,
+        url: str,
+        node_id: str | None,
+        title: str,
+        body: str,
+        attempt: int | None = None,
+        state: State = State.QUEUED,
+    ) -> Job:
         repo = f"{owner}/{repo_name}"
         digest = hashlib.sha256(f"{title}\n{body}".encode()).hexdigest()
         if attempt is None:
             row = self.db.conn.execute(
                 "SELECT COALESCE(MAX(attempt), 0) + 1 AS a"
                 " FROM jobs WHERE repo = ? AND issue_number = ?",
-                (repo, number)).fetchone()
+                (repo, number),
+            ).fetchone()
             attempt = row["a"]
         job_name = f"{owner}-{repo_name}-issue-{number}-a{attempt}"
         now = iso(utcnow())
@@ -162,10 +188,21 @@ class Coordinator:
                content_digest, attempt, submission_key, state, workspace,
                branch, job_dir, created_at, updated_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (node_id, repo, number, url, digest, attempt, job_name,
-             str(state), f"{self.cfg.work_root}/{repo_name}-issue-{number}-a{attempt}",
-             f"factory/issue-{number}-a{attempt}",
-             f"{self.cfg.worker_state}/jobs/{job_name}", now, now),
+            (
+                node_id,
+                repo,
+                number,
+                url,
+                digest,
+                attempt,
+                job_name,
+                str(state),
+                f"{self.cfg.work_root}/{repo_name}-issue-{number}-a{attempt}",
+                f"factory/issue-{number}-a{attempt}",
+                f"{self.cfg.worker_state}/jobs/{job_name}",
+                now,
+                now,
+            ),
         )
         self.db.conn.commit()
         return self.db.get(cur.lastrowid)
@@ -173,7 +210,9 @@ class Coordinator:
     def _job_for_issue(self, repo: str, number: int) -> Job | None:
         row = self.db.conn.execute(
             "SELECT * FROM jobs WHERE repo = ? AND issue_number = ?"
-            " ORDER BY attempt DESC LIMIT 1", (repo, number)).fetchone()
+            " ORDER BY attempt DESC LIMIT 1",
+            (repo, number),
+        ).fetchone()
         return Job.from_row(row) if row else None
 
     def poll_intake(self, force: bool = False) -> None:
@@ -197,15 +236,28 @@ class Coordinator:
             # detected even though each list query is single-label.
             seen: dict[int, dict[str, Any]] = {}
             for label in self._stage_labels():
-                issues = json.loads(self.runner.gh(
-                    "issue", "list", "--repo", self.cfg.allowed_repo,
-                    "--label", label, "--state", "open",
-                    "--json", "number,id,title,body,url,labels", "--limit", "100"))
+                issues = json.loads(
+                    self.runner.gh(
+                        "issue",
+                        "list",
+                        "--repo",
+                        self.cfg.allowed_repo,
+                        "--label",
+                        label,
+                        "--state",
+                        "open",
+                        "--json",
+                        "number,id,title,body,url,labels",
+                        "--limit",
+                        "100",
+                    )
+                )
                 for iss in issues:
                     entry = seen.setdefault(iss["number"], {"iss": iss, "sls": set()})
                     names = self._label_names(iss)
-                    entry["sls"] |= ({l for l in names if l in self._stage_labels()}
-                                     or {label})
+                    entry["sls"] |= {l for l in names if l in self._stage_labels()} or {
+                        label
+                    }
             # Tracked pre-implementation rows whose issue vanished from every
             # list: unlabeled (park) or closed (cancel) — one direct fetch
             # decides, and the fetched labels re-evaluate like a seen entry.
@@ -215,8 +267,11 @@ class Coordinator:
                 entry = self._vanished_entry(job)
                 if entry is not None:
                     seen[job.issue_number] = entry
-            ready_ids = [e["iss"]["id"] for e in seen.values()
-                         if e["sls"] == {self.cfg.ready_label} and e["iss"].get("id")]
+            ready_ids = [
+                e["iss"]["id"]
+                for e in seen.values()
+                if e["sls"] == {self.cfg.ready_label} and e["iss"].get("id")
+            ]
             open_deps = self._open_blockers(ready_ids)
         except (TransientError, json.JSONDecodeError) as e:
             self.log(f"intake poll deferred ({e})")
@@ -227,9 +282,10 @@ class Coordinator:
         labeled = {n for n, e in seen.items() if e["sls"] == {self.cfg.ready_label}}
         for n, deps in open_deps.items():
             if n not in prev:
-                self.log(f"intake: #{n} blocked by "
-                         + ", ".join("#?" if d == -1 else f"#{d}"
-                                     for d in deps))
+                self.log(
+                    f"intake: #{n} blocked by "
+                    + ", ".join("#?" if d == -1 else f"#{d}" for d in deps)
+                )
         for n in prev:
             if n not in open_deps and n in labeled:
                 self.log(f"intake: #{n} unblocked")
@@ -238,8 +294,8 @@ class Coordinator:
         for number, entry in sorted(seen.items()):
             try:
                 outcome = self._intake_entry(
-                    number, entry["iss"], entry["sls"],
-                    open_deps.get(number, []))
+                    number, entry["iss"], entry["sls"], open_deps.get(number, [])
+                )
             except (FactoryError, TransientError, KeyError) as e:
                 outcome = "deferred"
                 self.log(f"intake #{number}: deferred ({e})")
@@ -248,18 +304,31 @@ class Coordinator:
             self.log("intake: no labeled issues")
             return
         counts = ", ".join(
-            f"{outcomes[k]} {k}" for k in
-            ("queued", "scoping", "planning", "recovered", "needs-decision",
-             "blocked", "conflict", "parked", "cancelled", "tracked",
-             "deferred")
-            if outcomes.get(k))
+            f"{outcomes[k]} {k}"
+            for k in (
+                "queued",
+                "scoping",
+                "planning",
+                "recovered",
+                "needs-decision",
+                "blocked",
+                "conflict",
+                "parked",
+                "cancelled",
+                "tracked",
+                "deferred",
+            )
+            if outcomes.get(k)
+        )
         self.log(f"intake: {len(seen)} labeled — {counts}")
 
     def _stage_labels(self) -> dict[str, str]:
         """label -> stage name for the whole control surface."""
-        return {self.cfg.scope_label: "scoping",
-                self.cfg.plan_label: "planning",
-                self.cfg.ready_label: "ready"}
+        return {
+            self.cfg.scope_label: "scoping",
+            self.cfg.plan_label: "planning",
+            self.cfg.ready_label: "ready",
+        }
 
     @staticmethod
     def _label_names(iss: dict) -> set[str]:
@@ -276,8 +345,13 @@ class Coordinator:
     def _pre_implementation_rows(self) -> list[Job]:
         rows = self.db.conn.execute(
             "SELECT * FROM jobs WHERE repo = ? AND state IN (?, ?, ?) ORDER BY id",
-            (self.cfg.allowed_repo, str(State.SCOPING), str(State.PLANNING),
-             str(State.PARKED))).fetchall()
+            (
+                self.cfg.allowed_repo,
+                str(State.SCOPING),
+                str(State.PLANNING),
+                str(State.PARKED),
+            ),
+        ).fetchall()
         return [Job.from_row(r) for r in rows]
 
     def _vanished_entry(self, job: Job) -> dict[str, Any] | None:
@@ -285,9 +359,17 @@ class Coordinator:
         list — unlabeled (park) or closed (cancel). One direct fetch decides;
         the fetched labels re-evaluate exactly like a list-seen entry."""
         try:
-            v = json.loads(self.runner.gh(
-                "issue", "view", str(job.issue_number), "--repo", job.repo,
-                "--json", "number,id,title,body,url,labels,state"))
+            v = json.loads(
+                self.runner.gh(
+                    "issue",
+                    "view",
+                    str(job.issue_number),
+                    "--repo",
+                    job.repo,
+                    "--json",
+                    "number,id,title,body,url,labels,state",
+                )
+            )
         except (TransientError, json.JSONDecodeError) as e:
             self.log(f"intake: #{job.issue_number} state probe deferred ({e})")
             return None
@@ -296,8 +378,10 @@ class Coordinator:
             if state != "CLOSED":
                 # Never cancel on absent/malformed data — only a positive
                 # CLOSED verdict ends a job.
-                self.log(f"intake: #{job.issue_number} state probe inconclusive "
-                         f"(state {state or 'missing'}) — deferring")
+                self.log(
+                    f"intake: #{job.issue_number} state probe inconclusive "
+                    f"(state {state or 'missing'}) — deferring"
+                )
                 return None
             # Issue closed — the job cancels. An in-flight turn retires:
             # its bookkeeping stays on the cancelled row until the run is
@@ -305,31 +389,34 @@ class Coordinator:
             # finish behind the factory's back and leak its slot forever.
             if job.turn_key:
                 self._retire_turn(job, "issue closed")
-            self.db.transition(
-                job, State.CANCELLED, fail_reason="issue closed")
-            self.log(f"intake: #{job.issue_number} closed — "
-                     f"{job.state} job cancelled")
+            self.db.transition(job, State.CANCELLED, fail_reason="issue closed")
+            self.log(f"intake: #{job.issue_number} closed — {job.state} job cancelled")
             return None
         sls = {l for l in self._label_names(v) if l in self._stage_labels()}
         return {"iss": v, "sls": sls}
 
-    def _intake_entry(self, number: int, iss: dict, sls: set[str],
-                      open_deps: list[int]) -> str:
+    def _intake_entry(
+        self, number: int, iss: dict, sls: set[str], open_deps: list[int]
+    ) -> str:
         """One labeled issue's intake decision. Labels are the only control
         surface and exactly one stage label is valid: zero parks, several
         park + conflict-track, one evaluates its stage."""
         owner, repo_name = self.cfg.allowed_repo.split("/", 1)
         body = iss.get("body") or ""
-        digest = hashlib.sha256(
-            f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
+        digest = hashlib.sha256(f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
         existing = self._job_for_issue(self.cfg.allowed_repo, number)
 
         if len(sls) != 1:
             if existing is not None and existing.state in PLANNING_STAGES:
                 self._park_row(existing)
-                self.log(f"intake: #{number} parked — "
-                         + ("no stage label" if not sls else
-                            "ambiguous stage labels: " + ", ".join(sorted(sls))))
+                self.log(
+                    f"intake: #{number} parked — "
+                    + (
+                        "no stage label"
+                        if not sls
+                        else "ambiguous stage labels: " + ", ".join(sorted(sls))
+                    )
+                )
             if len(sls) > 1:
                 # The conflict is a property of the issue, not of a stage —
                 # track it on whatever row exists (implementation rows keep
@@ -337,12 +424,19 @@ class Coordinator:
                 # row for the durable comment bookkeeping.
                 if existing is None:
                     existing = self._create_job(
-                        owner=owner, repo_name=repo_name, number=number,
-                        url=iss["url"], node_id=iss.get("id"),
-                        title=iss.get("title", ""), body=body,
-                        state=State.PARKED)
-                    self.log(f"intake: #{number} parked on first sighting — "
-                             "ambiguous stage labels")
+                        owner=owner,
+                        repo_name=repo_name,
+                        number=number,
+                        url=iss["url"],
+                        node_id=iss.get("id"),
+                        title=iss.get("title", ""),
+                        body=body,
+                        state=State.PARKED,
+                    )
+                    self.log(
+                        f"intake: #{number} parked on first sighting — "
+                        "ambiguous stage labels"
+                    )
                 self._track_conflict(existing, sls)
                 return "conflict"
             self._clear_conflict(existing)
@@ -354,8 +448,9 @@ class Coordinator:
             return self._intake_ready(iss, existing, open_deps, digest)
         return self._intake_stage(iss, existing, stage, digest)
 
-    def _intake_stage(self, iss: dict, existing: Job | None, stage: str,
-                      digest: str) -> str:
+    def _intake_stage(
+        self, iss: dict, existing: Job | None, stage: str, digest: str
+    ) -> str:
         """scoping/planning intake: cheap conversation, so the label is the
         whole truth — blockers never apply, empty bodies are fine (scoping
         exists to build one), and a terminal row behind a still-labeled
@@ -373,15 +468,24 @@ class Coordinator:
             # hole the person just dug it out of.
             if digest == existing.content_digest:
                 return "tracked"
-            done = [s for s in (existing.turn_stages_done or "").split(",")
-                    if s and s != stage]
+            done = [
+                s
+                for s in (existing.turn_stages_done or "").split(",")
+                if s and s != stage
+            ]
             self.db.transition(
-                existing, target, content_digest=digest, issue_url=iss["url"],
-                turn_stages_done=",".join(done), turn_failures=0)
+                existing,
+                target,
+                content_digest=digest,
+                issue_url=iss["url"],
+                turn_stages_done=",".join(done),
+                turn_failures=0,
+            )
             self.queue_comment(
                 existing.id,
                 f"factory: {stage} — issue updated after needs-decision"
-                f" · key `{existing.submission_key}`")
+                f" · key `{existing.submission_key}`",
+            )
             self.log(f"intake: #{number} recovered to {stage} after edit")
             return "recovered"
 
@@ -394,16 +498,22 @@ class Coordinator:
 
         if existing is None:
             job = self._create_job(
-                owner=owner, repo_name=repo_name, number=number,
-                url=iss["url"], node_id=iss.get("id"),
-                title=iss.get("title", ""), body=iss.get("body") or "",
-                state=target)
+                owner=owner,
+                repo_name=repo_name,
+                number=number,
+                url=iss["url"],
+                node_id=iss.get("id"),
+                title=iss.get("title", ""),
+                body=iss.get("body") or "",
+                state=target,
+            )
             self.queue_comment(
                 job.id,
                 f"factory: {stage} — the {stage} agent works in turns here: "
                 "answer its questions in comments. Advance by swapping this "
                 "label for the next stage's when its comment says the stage "
-                f"looks settled · key `{job.submission_key}`")
+                f"looks settled · key `{job.submission_key}`",
+            )
             self.log(f"intake: {stage} {job.submission_key}")
             return stage
 
@@ -416,17 +526,20 @@ class Coordinator:
         # planning labels no longer move it.
         return "tracked"
 
-    def _intake_ready(self, iss: dict, existing: Job | None,
-                      open_deps: list[int], digest: str) -> str:
+    def _intake_ready(
+        self, iss: dict, existing: Job | None, open_deps: list[int], digest: str
+    ) -> str:
         """The factory:ready path — the pre-existing implementation intake,
         plus advancement: a row still in a planning stage transitions the
         same row to queued and the ladder runs untouched."""
         owner, repo_name = self.cfg.allowed_repo.split("/", 1)
         number, body = iss["number"], iss.get("body") or ""
 
-        if open_deps and (existing is None or existing.state in
-                          (State.CLOSED, State.NEEDS_DECISION) or
-                          existing.state in PRE_IMPLEMENTATION):
+        if open_deps and (
+            existing is None
+            or existing.state in (State.CLOSED, State.NEEDS_DECISION)
+            or existing.state in PRE_IMPLEMENTATION
+        ):
             # Open blockers hold NEW work only — first sightings, closed-PR
             # retries, needs-decision recoveries, and advancements out of
             # the planning stages all wait for their blockers. A live job
@@ -447,40 +560,46 @@ class Coordinator:
             if existing.turn_key:
                 self._retire_turn(existing, "advanced to implementation")
             if not body.strip():
-                self.db.transition(existing, State.NEEDS_DECISION,
-                                   content_digest=digest)
+                self.db.transition(
+                    existing, State.NEEDS_DECISION, content_digest=digest
+                )
                 self.queue_comment(
                     existing.id,
                     "factory: needs-decision — the issue body is empty. "
                     "Add a task description; the label stays but nothing "
-                    "runs until the issue describes the work.")
+                    "runs until the issue describes the work.",
+                )
                 self.log(f"intake: needs-decision #{number} (empty body)")
                 return "needs-decision"
             self.db.transition(
-                existing, State.QUEUED, content_digest=digest,
-                issue_url=iss["url"])
+                existing, State.QUEUED, content_digest=digest, issue_url=iss["url"]
+            )
             self.queue_comment(
                 existing.id,
                 f"factory: queued — advanced to implementation"
-                f" · key `{existing.submission_key}`")
+                f" · key `{existing.submission_key}`",
+            )
             self.log(f"intake: #{number} advanced to queued")
             return "queued"
 
         if existing is not None and existing.state != State.CLOSED:
-            if (existing.state != State.NEEDS_DECISION
-                    or digest == existing.content_digest):
+            if (
+                existing.state != State.NEEDS_DECISION
+                or digest == existing.content_digest
+            ):
                 return "tracked"  # handled, or declined for this exact content
             # A needs-decision issue whose content changed gets ONE re-evaluation:
             # now eligible -> queued (the single comment PATCHes in place); still
             # empty -> stay declined without new comment traffic.
             if body.strip():
                 self.db.transition(
-                    existing, State.QUEUED, content_digest=digest,
-                    issue_url=iss["url"])
+                    existing, State.QUEUED, content_digest=digest, issue_url=iss["url"]
+                )
                 self.queue_comment(
                     existing.id,
                     "factory: queued — issue updated after needs-decision"
-                    f" · key `{existing.submission_key}`")
+                    f" · key `{existing.submission_key}`",
+                )
                 self.log(f"intake: #{number} recovered to queued after edit")
                 return "recovered"
             return "tracked"
@@ -499,31 +618,47 @@ class Coordinator:
             # close so an unlabel/close-issue "stop" can still land.
             closed_at = parse_iso(existing.updated_at)
             if closed_at and utcnow() - closed_at < timedelta(
-                    seconds=self.cfg.poll_seconds):
+                seconds=self.cfg.poll_seconds
+            ):
                 return "tracked"
-        why = (f" · retry — PR #{existing.pr_number} closed without merge"
-               if existing and existing.pr_number else "")
+        why = (
+            f" · retry — PR #{existing.pr_number} closed without merge"
+            if existing and existing.pr_number
+            else ""
+        )
         if body.strip():
             job = self._create_job(
-                owner=owner, repo_name=repo_name, number=number,
-                url=iss["url"], node_id=iss.get("id"),
-                title=iss.get("title", ""), body=body)
+                owner=owner,
+                repo_name=repo_name,
+                number=number,
+                url=iss["url"],
+                node_id=iss.get("id"),
+                title=iss.get("title", ""),
+                body=body,
+            )
             self.queue_comment(
                 job.id,
                 f"factory: queued — attempt {job.attempt}"
-                f" · key `{job.submission_key}`{why}")
+                f" · key `{job.submission_key}`{why}",
+            )
             self.log(f"intake: queued {job.submission_key}")
             return "queued"
         job = self._create_job(
-            owner=owner, repo_name=repo_name, number=number,
-            url=iss["url"], node_id=iss.get("id"),
-            title=iss.get("title", ""), body=body,
-            state=State.NEEDS_DECISION)
+            owner=owner,
+            repo_name=repo_name,
+            number=number,
+            url=iss["url"],
+            node_id=iss.get("id"),
+            title=iss.get("title", ""),
+            body=body,
+            state=State.NEEDS_DECISION,
+        )
         self.queue_comment(
             job.id,
             "factory: needs-decision — the issue body is empty. "
             "Add a task description; the label stays but nothing "
-            "runs until the issue describes the work.")
+            "runs until the issue describes the work.",
+        )
         self.log(f"intake: needs-decision #{number} (empty body)")
         return "needs-decision"
 
@@ -544,15 +679,19 @@ class Coordinator:
         for seconds and must never produce one."""
         key = json.dumps(sorted(sls))
         if job.stage_conflict != key:
-            self.db.update(job, stage_conflict=key,
-                           stage_conflict_at=iso(utcnow()),
-                           stage_conflict_posted=0)
+            self.db.update(
+                job,
+                stage_conflict=key,
+                stage_conflict_at=iso(utcnow()),
+                stage_conflict_posted=0,
+            )
             return
         if job.stage_conflict_posted:
             return
         since = parse_iso(job.stage_conflict_at)
         if not since or utcnow() - since < timedelta(
-                seconds=self.cfg.stage_conflict_seconds):
+            seconds=self.cfg.stage_conflict_seconds
+        ):
             return
         labels = "`, `".join(sorted(sls))
         self.queue_comment(
@@ -561,14 +700,19 @@ class Coordinator:
             f"(`{labels}`); exactly one of `{self.cfg.scope_label}`, "
             f"`{self.cfg.plan_label}`, `{self.cfg.ready_label}` may be "
             "present. Remove all but one and the job resumes; remove them "
-            "all and it waits parked.")
+            "all and it waits parked.",
+        )
         self.db.update(job, stage_conflict_posted=1)
         self.log(f"intake: #{job.issue_number} ambiguous labels — conflict commented")
 
     def _clear_conflict(self, existing: Job | None) -> None:
         if existing is not None and existing.stage_conflict:
-            self.db.update(existing, stage_conflict=None,
-                           stage_conflict_at=None, stage_conflict_posted=0)
+            self.db.update(
+                existing,
+                stage_conflict=None,
+                stage_conflict_at=None,
+                stage_conflict_posted=0,
+            )
 
     def _open_blockers(self, issue_ids: list[str]) -> dict[int, list[int]]:
         """issue number -> [numbers of its OPEN blockers], in one batched
@@ -579,24 +723,34 @@ class Coordinator:
             return {}
         ids = ",".join(f'"{i}"' for i in issue_ids)
         try:
-            data = json.loads(self.runner.gh(
-                "api", "graphql", "-f",
-                "query={ nodes(ids: [" + ids + "]) { ... on Issue { number "
-                "blockedBy(first: 50) { nodes { number state } "
-                "pageInfo { hasNextPage } } } } }"))
+            data = json.loads(
+                self.runner.gh(
+                    "api",
+                    "graphql",
+                    "-f",
+                    "query={ nodes(ids: [" + ids + "]) { ... on Issue { number "
+                    "blockedBy(first: 50) { nodes { number state } "
+                    "pageInfo { hasNextPage } } } } }",
+                )
+            )
             nodes = data["data"]["nodes"]
             deps: dict[int, list[int]] = {}
             for node in nodes:
-                if (not isinstance(node, dict) or "number" not in node
-                        or not isinstance(node.get("blockedBy"), dict)):
+                if (
+                    not isinstance(node, dict)
+                    or "number" not in node
+                    or not isinstance(node.get("blockedBy"), dict)
+                ):
                     # A listed issue whose node is missing, null or shorn
                     # of its connection can't be cleared — the same class
                     # as a bad response, not an unblocked verdict.
                     raise TypeError(f"bad issue node: {node!r:.120}")
                 conn = node["blockedBy"]
                 blockers = [
-                    b["number"] for b in conn.get("nodes") or []
-                    if b.get("state") == "OPEN"]
+                    b["number"]
+                    for b in conn.get("nodes") or []
+                    if b.get("state") == "OPEN"
+                ]
                 if (conn.get("pageInfo") or {}).get("hasNextPage"):
                     # GitHub caps dependencies below this page size, so a
                     # truncated page is future-proofing rather than a live
@@ -617,7 +771,7 @@ class Coordinator:
     # --------------------------------------------------------------- tick --
     def tick(self) -> None:
         self.poll_intake()
-        self.advance_turns()     # turns admit ahead of queued implementation
+        self.advance_turns()  # turns admit ahead of queued implementation
         self.claim_queued()
         self.advance()
         self.refresh_worker_tokens()
@@ -628,7 +782,9 @@ class Coordinator:
         self.flush_outbox()
 
     def loop(self) -> None:
-        self.log(f"coordinator: tick every {self.cfg.tick_seconds}s, db {self.cfg.db_path}")
+        self.log(
+            f"coordinator: tick every {self.cfg.tick_seconds}s, db {self.cfg.db_path}"
+        )
         last_tick = 0.0
         # Between full ticks the loop wakes on a short slice so hot planning
         # conversations get their 10s comment cadence; everything heavy stays
@@ -640,7 +796,9 @@ class Coordinator:
             if now - last_tick >= self.cfg.tick_seconds:
                 try:
                     self.tick()
-                except Exception as e:  # top-level guard: a tick bug must not kill the service
+                except (
+                    Exception
+                ) as e:  # top-level guard: a tick bug must not kill the service
                     self.log(f"tick error: {e}")
                 last_tick = time.time()
             else:
@@ -687,8 +845,7 @@ class Coordinator:
 
     def _turn_hot(self, job_id: int) -> bool:
         ts = self._turn_activity.get(job_id)
-        return (ts is not None
-                and time.time() - ts < self.cfg.turn_hot_seconds)
+        return ts is not None and time.time() - ts < self.cfg.turn_hot_seconds
 
     def _advance_turn_one(self, job: Job, fast: bool = False) -> None:
         if job.turn_key and job.turn_stopping:
@@ -701,7 +858,7 @@ class Coordinator:
             return
         if job.turn_key and not fast:
             self._observe_turn(job)
-            job = self.db.get(job.id)   # observe may have transitioned it
+            job = self.db.get(job.id)  # observe may have transitioned it
         if job.turn_key or job.state not in PLANNING_STAGES:
             return
         trigger = self._turn_trigger(job)
@@ -713,8 +870,10 @@ class Coordinator:
         # not starve behind implementations that take hours.
         if self._in_flight_count() >= self.cfg.max_running:
             if job.submission_key != self._turn_blocked:
-                self.log(f"job {job.submission_key}: turn waiting — "
-                         f"{self._in_flight_count()}/{self.cfg.max_running} slots in use")
+                self.log(
+                    f"job {job.submission_key}: turn waiting — "
+                    f"{self._in_flight_count()}/{self.cfg.max_running} slots in use"
+                )
                 self._turn_blocked = job.submission_key
             return
         self._turn_blocked = ""
@@ -756,16 +915,22 @@ class Coordinator:
             self._turn_activity[job.id] = latest
         hot = bool(latest) and (now - latest) < self.cfg.turn_hot_seconds
         self._turn_poll_due[job.id] = now + (
-            self.cfg.turn_fast_seconds if hot else self.cfg.tick_seconds)
+            self.cfg.turn_fast_seconds if hot else self.cfg.tick_seconds
+        )
 
     def _issue_comments(self, repo: str, number: int) -> list[dict]:
         """The issue's full comment thread, pages flattened. `--method GET`
         is load-bearing exactly as in the PR feedback fetch: a fielded call
         otherwise POSTs."""
         out = self.runner.gh(
-            "api", "--method", "GET",
+            "api",
+            "--method",
+            "GET",
             f"repos/{repo}/issues/{number}/comments",
-            "-f", "per_page=100", "--paginate")
+            "-f",
+            "per_page=100",
+            "--paginate",
+        )
         try:
             items = _parse_json_stream(out)
         except json.JSONDecodeError as e:
@@ -777,9 +942,17 @@ class Coordinator:
         pending record BEFORE the worker effect, then hand the freeze to the
         worker over ssh stdin — issue text never enters a command line."""
         stage = "scoping" if job.state == State.SCOPING else "planning"
-        issue = json.loads(self.runner.gh(
-            "issue", "view", str(job.issue_number), "--repo", job.repo,
-            "--json", "number,title,body,url"))
+        issue = json.loads(
+            self.runner.gh(
+                "issue",
+                "view",
+                str(job.issue_number),
+                "--repo",
+                job.repo,
+                "--json",
+                "number,title,body,url",
+            )
+        )
         comments = self._issue_comments(job.repo, job.issue_number)
         self._note_comment_activity(job, comments)
         cursor = max([c.get("id") or 0 for c in comments] + [0])
@@ -797,25 +970,35 @@ class Coordinator:
                 "body": issue.get("body") or "",
             },
             "comments": [
-                {"id": c.get("id"),
-                 "author": (c.get("user") or {}).get("login") or "?",
-                 "authorAssociation": c.get("author_association") or "",
-                 "createdAt": c.get("created_at") or "",
-                 "body": c.get("body") or ""}
+                {
+                    "id": c.get("id"),
+                    "author": (c.get("user") or {}).get("login") or "?",
+                    "authorAssociation": c.get("author_association") or "",
+                    "createdAt": c.get("created_at") or "",
+                    "body": c.get("body") or "",
+                }
                 for c in comments
             ],
             # The batch is always the cursor-based truth — comments newer
             # than the last commit. A stage's first turn after another stage
             # can therefore carry an empty batch: the digest target is the
             # whole thread in the NEW stage's light, which firstTurn frames.
-            "newCommentIds": [c.get("id") for c in comments
-                              if (c.get("id") or 0) > (job.plan_cursor or 0)],
+            "newCommentIds": [
+                c.get("id")
+                for c in comments
+                if (c.get("id") or 0) > (job.plan_cursor or 0)
+            ],
             "firstTurn": first,
         }
         raw = json.dumps(payload)
-        self.db.update(job, turn_key=key, turn_pending_cursor=cursor,
-                       turn_input=raw, turn_seq=seq,
-                       turn_dispatched_at=iso(utcnow()))
+        self.db.update(
+            job,
+            turn_key=key,
+            turn_pending_cursor=cursor,
+            turn_input=raw,
+            turn_seq=seq,
+            turn_dispatched_at=iso(utcnow()),
+        )
         self._invoke_turn(job, raw)
         self.log(f"job {job.submission_key}: {stage} turn {seq} dispatched ({trigger})")
 
@@ -833,18 +1016,20 @@ class Coordinator:
             if self.cfg.app_id:  # the checkout fetch may have sat idle for days
                 self.runner.install_token(self.runner.mint())
             self.runner.factory(
-                self.cfg.driver_dir, "turn",
-                timeout=self.cfg.ssh_timeout, stdin=raw)
+                self.cfg.driver_dir, "turn", timeout=self.cfg.ssh_timeout, stdin=raw
+            )
         except TransientError:
-            raise   # outcome unknown — the observe loop owns it from here
+            raise  # outcome unknown — the observe loop owns it from here
         except FactoryError as e:
             if self._turn_receipt_confirms_refusal(job):
                 self._turn_strike(job, f"dispatch refused: {e}")
             else:
-                self.log(f"job {job.submission_key}: dispatch exited nonzero "
-                         "but the receipt does not confirm a pre-submission "
-                         "refusal — leaving the pending record to the observe "
-                         "loop's reconciliation")
+                self.log(
+                    f"job {job.submission_key}: dispatch exited nonzero "
+                    "but the receipt does not confirm a pre-submission "
+                    "refusal — leaving the pending record to the observe "
+                    "loop's reconciliation"
+                )
 
     def _turn_receipt_confirms_refusal(self, job: Job) -> bool:
         """Probe the worker receipt once after a nonzero dispatch. True only
@@ -855,8 +1040,11 @@ class Coordinator:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
         try:
             out = self.runner.factory(
-                self.cfg.driver_dir, "turn-observe", turn_dir,
-                timeout=self.cfg.api_timeout + 60)
+                self.cfg.driver_dir,
+                "turn-observe",
+                turn_dir,
+                timeout=self.cfg.api_timeout + 60,
+            )
             obs = json.loads(out)
         except (FactoryError, TransientError, json.JSONDecodeError) as e:
             self.log(f"job {job.submission_key}: post-dispatch probe deferred ({e})")
@@ -865,15 +1053,18 @@ class Coordinator:
         if phase == "absent":
             return True
         if phase == "failed" and not obs.get("runId"):
-            return True   # validation-level failure — nothing ever admitted
+            return True  # validation-level failure — nothing ever admitted
         return False
 
     def _observe_turn(self, job: Job) -> None:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
         try:
             out = self.runner.factory(
-                self.cfg.driver_dir, "turn-observe", turn_dir,
-                timeout=self.cfg.api_timeout + 60)
+                self.cfg.driver_dir,
+                "turn-observe",
+                turn_dir,
+                timeout=self.cfg.api_timeout + 60,
+            )
         except FactoryError as e:
             # The observe verb itself failing is observation trouble, not a
             # turn failure — defer, never strike.
@@ -894,16 +1085,23 @@ class Coordinator:
         if phase in ("submitting", "active", "unknown"):
             dispatched = parse_iso(job.turn_dispatched_at)
             if dispatched and utcnow() - dispatched > timedelta(
-                    minutes=self.cfg.turn_deadline_minutes):
+                minutes=self.cfg.turn_deadline_minutes
+            ):
                 # The deadline strike retires rather than forgets: the run
                 # may still be live, and only a confirmed terminal frees the
                 # slot and lets the batch redetect.
                 self._turn_strike(
-                    job, f"turn exceeded the {self.cfg.turn_deadline_minutes}m deadline",
-                    retire=True)
+                    job,
+                    f"turn exceeded the {self.cfg.turn_deadline_minutes}m deadline",
+                    retire=True,
+                )
             return
         if phase == "failed":
-            term = (obs.get("terminal") or {}).get("status") or obs.get("note") or "run failed"
+            term = (
+                (obs.get("terminal") or {}).get("status")
+                or obs.get("note")
+                or "run failed"
+            )
             self._turn_strike(job, f"turn run failed — {term}")
             return
         if phase == "terminal":
@@ -923,7 +1121,7 @@ class Coordinator:
             return
         self._invoke_turn(job, job.turn_input)
         job = self.db.get(job.id)
-        if job.turn_key:   # still pending (no strike landed): note the retry clock
+        if job.turn_key:  # still pending (no strike landed): note the retry clock
             self.db.update(job, turn_dispatched_at=iso(utcnow()))
         self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
 
@@ -946,8 +1144,11 @@ class Coordinator:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
         try:
             self.runner.factory(
-                self.cfg.driver_dir, "turn-stop", turn_dir,
-                timeout=self.cfg.api_timeout + 60)
+                self.cfg.driver_dir,
+                "turn-stop",
+                turn_dir,
+                timeout=self.cfg.api_timeout + 60,
+            )
         except (FactoryError, TransientError) as e:
             self.log(f"job {job.submission_key}: turn-stop deferred ({e})")
 
@@ -962,8 +1163,11 @@ class Coordinator:
         turn_dir = f"{self.cfg.worker_state}/turns/{job.turn_key}"
         try:
             out = self.runner.factory(
-                self.cfg.driver_dir, "turn-observe", turn_dir,
-                timeout=self.cfg.api_timeout + 60)
+                self.cfg.driver_dir,
+                "turn-observe",
+                turn_dir,
+                timeout=self.cfg.api_timeout + 60,
+            )
             obs = json.loads(out)
         except FactoryError as e:
             self.log(f"job {job.submission_key}: retirement observe deferred ({e})")
@@ -972,15 +1176,23 @@ class Coordinator:
             raise TransientError(f"retirement observe unparsable: {e}") from e
         phase = obs.get("phase") or ""
         if phase in ("terminal", "failed", "absent"):
-            self.db.update(job, turn_key=None, turn_input=None,
-                           turn_pending_cursor=None, turn_stopping=0)
-            self.log(f"job {job.submission_key}: turn retirement confirmed "
-                     f"({phase}) — slot released")
+            self.db.update(
+                job,
+                turn_key=None,
+                turn_input=None,
+                turn_pending_cursor=None,
+                turn_stopping=0,
+            )
+            self.log(
+                f"job {job.submission_key}: turn retirement confirmed "
+                f"({phase}) — slot released"
+            )
             return
         self._issue_turn_stop(job)
 
-    def _turn_strike(self, job: Job, reason: str, clear: bool = True,
-                     retire: bool = False) -> None:
+    def _turn_strike(
+        self, job: Job, reason: str, clear: bool = True, retire: bool = False
+    ) -> None:
         """One consecutive failure. Below the bound the pending record
         clears (or stays, for application retries) and the batch redetects
         next pass; at the bound the row lands in needs-decision with one
@@ -1003,30 +1215,39 @@ class Coordinator:
                     frozen = json.loads(job.turn_input)
                     digest = hashlib.sha256(
                         f"{frozen['issue'].get('title', '')}\n"
-                        f"{frozen['issue'].get('body', '')}".encode()).hexdigest()
-                except (json.JSONDecodeError, KeyError, TypeError):
+                        f"{frozen['issue'].get('body', '')}".encode()
+                    ).hexdigest()
+                except json.JSONDecodeError, KeyError, TypeError:
                     pass
             nd_fields: dict[str, Any] = dict(
-                turn_failures=n, content_digest=digest,
-                fail_reason=f"{n} consecutive turn failures — last: {reason}")
+                turn_failures=n,
+                content_digest=digest,
+                fail_reason=f"{n} consecutive turn failures — last: {reason}",
+            )
             if not retire:
                 # A retiring turn keeps its key/input until the run is
                 # confirmed terminal — the observe loop's retirement path,
                 # not this transition, releases them.
-                nd_fields.update(turn_key=None, turn_input=None,
-                                 turn_pending_cursor=None)
+                nd_fields.update(
+                    turn_key=None, turn_input=None, turn_pending_cursor=None
+                )
             self.db.transition(job, State.NEEDS_DECISION, **nd_fields)
             self.queue_comment(
                 job.id,
                 f"factory: needs-decision — {n} consecutive turns failed "
-                f"(last: {reason}); edit the issue to re-evaluate.")
-            self.log(f"job {job.submission_key}: {n} consecutive turn failures — needs-decision")
+                f"(last: {reason}); edit the issue to re-evaluate.",
+            )
+            self.log(
+                f"job {job.submission_key}: {n} consecutive turn failures — needs-decision"
+            )
             return
         fields: dict[str, Any] = {"turn_failures": n}
         if clear and not retire:
             fields.update(turn_key=None, turn_input=None, turn_pending_cursor=None)
         self.db.update(job, **fields)
-        self.log(f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}")
+        self.log(
+            f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}"
+        )
 
     def _apply_turn(self, job: Job, output: dict[str, Any]) -> None:
         """Control-side application: validate against the frozen input, PATCH
@@ -1054,20 +1275,29 @@ class Coordinator:
             # application hiccup — reject BEFORE any side effect and count
             # the turn failed so a fresh one redigests instead of retrying
             # the same bad output forever.
-            rest = body[len(frozen_body):] if body.startswith(frozen_body) else body
-            if not (body.startswith(frozen_body)
-                    and re.match(r"^\s*## Implementation plan", rest)):
+            rest = body[len(frozen_body) :] if body.startswith(frozen_body) else body
+            if not (
+                body.startswith(frozen_body)
+                and re.match(r"^\s*## Implementation plan", rest)
+            ):
                 self._turn_strike(
-                    job, "planning output altered the scoped body — the part "
-                         "above '## Implementation plan' must survive byte-for-byte")
+                    job,
+                    "planning output altered the scoped body — the part "
+                    "above '## Implementation plan' must survive byte-for-byte",
+                )
                 return
         revise = bool(body.strip())
         try:
             if revise:
                 self.runner.gh(
-                    "api", "-X", "PATCH",
+                    "api",
+                    "-X",
+                    "PATCH",
                     f"repos/{job.repo}/issues/{job.issue_number}",
-                    "--input", "-", stdin=json.dumps({"body": body}))
+                    "--input",
+                    "-",
+                    stdin=json.dumps({"body": body}),
+                )
             if comment:
                 self._queue_turn_comment(job, comment)
         except TransientError as e:
@@ -1080,13 +1310,19 @@ class Coordinator:
         if stage and stage not in done:
             done.append(stage)
         self.db.update(
-            job, plan_cursor=job.turn_pending_cursor,
-            turn_key=None, turn_pending_cursor=None, turn_input=None,
-            turn_failures=0, turn_stages_done=",".join(done))
+            job,
+            plan_cursor=job.turn_pending_cursor,
+            turn_key=None,
+            turn_pending_cursor=None,
+            turn_input=None,
+            turn_failures=0,
+            turn_stages_done=",".join(done),
+        )
         self.log(
             f"job {job.submission_key}: turn applied — "
             f"body {'revised' if revise else 'unchanged'}, "
-            f"comment {'posted' if comment else 'none'}")
+            f"comment {'posted' if comment else 'none'}"
+        )
 
     def _turn_frozen_context(self, job: Job) -> tuple[str, str]:
         """The turn's own truth from its frozen input — the stage it was
@@ -1095,9 +1331,11 @@ class Coordinator:
         ran, and the output must validate against what the agent was asked."""
         try:
             frozen = json.loads(job.turn_input or "")
-            return (frozen.get("stage") or "",
-                    (frozen.get("issue") or {}).get("body") or "")
-        except (json.JSONDecodeError, AttributeError):
+            return (
+                frozen.get("stage") or "",
+                (frozen.get("issue") or {}).get("body") or "",
+            )
+        except json.JSONDecodeError, AttributeError:
             return "", ""
 
     def _turn_frozen_context(self, job: Job) -> tuple[str, str]:
@@ -1111,9 +1349,11 @@ class Coordinator:
             return "", ""
         try:
             frozen = json.loads(job.turn_input)
-            return (frozen.get("stage") or "",
-                    (frozen.get("issue") or {}).get("body") or "")
-        except (json.JSONDecodeError, TypeError):
+            return (
+                frozen.get("stage") or "",
+                (frozen.get("issue") or {}).get("body") or "",
+            )
+        except json.JSONDecodeError, TypeError:
             return "", ""
 
     def _queue_turn_comment(self, job: Job, body: str) -> None:
@@ -1125,14 +1365,16 @@ class Coordinator:
         body marker can prove a remote copy is THIS turn's."""
         exists = self.db.conn.execute(
             "SELECT 1 FROM outbox WHERE job_id = ? AND turn_key = ?",
-            (job.id, job.turn_key)).fetchone()
+            (job.id, job.turn_key),
+        ).fetchone()
         if exists:
             return
         marked = f"<!-- factory-turn:{job.turn_key} -->\n" + body
         self.db.conn.execute(
             "INSERT INTO outbox (job_id, comment_body, kind, turn_key)"
             " VALUES (?,?,?,?)",
-            (job.id, marked, "turn", job.turn_key))
+            (job.id, marked, "turn", job.turn_key),
+        )
         self.db.conn.commit()
 
     def _in_flight_count(self) -> int:
@@ -1168,13 +1410,18 @@ class Coordinator:
         blocked = [j.submission_key for j in queued if j not in admitted]
         slots = f"{in_flight + len(admitted)}/{self.cfg.max_running}"
         if admitted:
-            verdict = (f"admitted {len(admitted)} of {len(queued)} queued"
-                       if blocked else f"admitted all {len(admitted)} queued")
+            verdict = (
+                f"admitted {len(admitted)} of {len(queued)} queued"
+                if blocked
+                else f"admitted all {len(admitted)} queued"
+            )
             waiting = f"; waiting: {', '.join(blocked)}" if blocked else ""
             self.log(f"claim: {verdict} — {slots} slots in use{waiting}")
         elif blocked != self._last_blocked:
-            self.log(f"claim: nothing admitted — {slots} slots in use"
-                     f"; waiting: {', '.join(blocked)}")
+            self.log(
+                f"claim: nothing admitted — {slots} slots in use"
+                f"; waiting: {', '.join(blocked)}"
+            )
         self._last_blocked = blocked
 
     # ------------------------------------------------------------- advance --
@@ -1186,8 +1433,7 @@ class Coordinator:
                 self.log(f"job {job.submission_key}: transient ({e}); retry next tick")
             except (FactoryError, ValueError, KeyError, json.JSONDecodeError) as e:
                 self.db.transition(job, State.FAILED, fail_reason=f"advance: {e}")
-                self.queue_comment(
-                    job.id, f"factory: failed during preparation — {e}")
+                self.queue_comment(job.id, f"factory: failed during preparation — {e}")
                 self.log(f"job {job.submission_key}: FAILED in advance: {e}")
 
     def _advance_one(self, job: Job) -> None:
@@ -1198,9 +1444,13 @@ class Coordinator:
                 self.db.update(job, token_pushed_at=iso(utcnow()))
                 self.log(f"job {job.submission_key}: token pushed")
             self.runner.factory(
-                self.cfg.driver_dir, "stage", job.issue_url,
-                "--attempt", str(job.attempt),
-                timeout=self.cfg.ssh_timeout)
+                self.cfg.driver_dir,
+                "stage",
+                job.issue_url,
+                "--attempt",
+                str(job.attempt),
+                timeout=self.cfg.ssh_timeout,
+            )
             # stage is rerunnable; reaching PREPARING means it completed once.
             self.db.transition(job, State.PREPARING)
             self.log(f"job {job.submission_key}: staged at {job.workspace}")
@@ -1217,42 +1467,51 @@ class Coordinator:
                 # env so the worker freezes THIS value into meta.json rather
                 # than its own FACTORY_DEADLINE_MINUTES default.
                 self.runner.factory(
-                    job.workspace or "", "run", job.issue_url,
-                    "--attempt", str(job.attempt),
+                    job.workspace or "",
+                    "run",
+                    job.issue_url,
+                    "--attempt",
+                    str(job.attempt),
                     timeout=self.cfg.ssh_timeout,
-                    env={"FACTORY_DEADLINE_MINUTES":
-                         str(self.cfg.deadline_minutes)})
-            except (TransientError, FactoryError):
+                    env={"FACTORY_DEADLINE_MINUTES": str(self.cfg.deadline_minutes)},
+                )
+            except TransientError, FactoryError:
                 if not self._receipt_exists(job):
                     raise  # genuinely never started; PREPARING retries submit
         obs = self._observe(job)
-        if any(u.get("kind") == "meta-unreadable"
-               for u in obs.get("uncertainty") or []):
+        if any(
+            u.get("kind") == "meta-unreadable" for u in obs.get("uncertainty") or []
+        ):
             # A receipt exists but meta.json is unreadable: defer the RUNNING
             # transition rather than invent workspace/deadline fallbacks.
             raise TransientError("meta unreadable on worker")
         run_id = obs.get("runId") or None
-        deadline = (obs.get("deadline")
-                    or iso(utcnow()
-                           + timedelta(minutes=self.cfg.deadline_minutes)))
+        deadline = obs.get("deadline") or iso(
+            utcnow() + timedelta(minutes=self.cfg.deadline_minutes)
+        )
         self.db.transition(
-            job, State.RUNNING, run_id=run_id,
+            job,
+            State.RUNNING,
+            run_id=run_id,
             workspace=obs.get("workspace") or job.workspace,
             branch=obs.get("featureBranch") or job.branch,
             delivery_head=obs.get("deliveryHead") or job.delivery_head,
             base_sha=obs.get("baseSha"),
-            deadline_at=deadline)
+            deadline_at=deadline,
+        )
         self.queue_comment(
             job.id,
             f"factory: running — attempt {job.attempt} · run {run_id or 'reconciling'} "
-            f"· deadline {deadline[:16]}Z")
+            f"· deadline {deadline[:16]}Z",
+        )
         self.log(f"job {job.submission_key}: submitted, run {run_id or '(submitting)'}")
 
     def _receipt_exists(self, job: Job) -> bool:
         """Remote probe: True if the job's receipt.json exists on the worker.
         Transport trouble raises TransientError — callers then change nothing."""
         p = self.runner._ssh_remote(
-            f"test -f {Runner._rp(job.job_dir + '/receipt.json')}")
+            f"test -f {Runner._rp(job.job_dir + '/receipt.json')}"
+        )
         if p.returncode == 0:
             return True
         if p.returncode == 1:
@@ -1272,8 +1531,11 @@ class Coordinator:
             raise TransientError("no job dir recorded")
         try:
             out = self.runner.factory(
-                self.cfg.driver_dir, "observe", job.job_dir,
-                timeout=self.cfg.api_timeout + 60)
+                self.cfg.driver_dir,
+                "observe",
+                job.job_dir,
+                timeout=self.cfg.api_timeout + 60,
+            )
         except FactoryError as e:
             raise TransientError(f"observe failed: {e}") from e
         try:
@@ -1282,17 +1544,22 @@ class Coordinator:
             raise TransientError(f"observe unparsable: {e}") from e
         if obs.get("contract") != JOB_CONTRACT:
             raise TransientError(
-                f"observe: unexpected contract {obs.get('contract')!r}")
+                f"observe: unexpected contract {obs.get('contract')!r}"
+            )
         return obs
 
     def _persist_obs(self, job: Job, obs: dict[str, Any]) -> None:
         """Worker truth lands on the row — fields the contract resolved
         (delivery head, deadline) win over anything derived control-side."""
         fields: dict[str, Any] = {}
-        for col, key in (("run_id", "runId"), ("delivery_head", "deliveryHead"),
-                         ("workspace", "workspace"),
-                         ("branch", "featureBranch"), ("base_sha", "baseSha"),
-                         ("deadline_at", "deadline")):
+        for col, key in (
+            ("run_id", "runId"),
+            ("delivery_head", "deliveryHead"),
+            ("workspace", "workspace"),
+            ("branch", "featureBranch"),
+            ("base_sha", "baseSha"),
+            ("deadline_at", "deadline"),
+        ):
             v = obs.get(key)
             if v and v != getattr(job, col):
                 fields[col] = v
@@ -1316,10 +1583,10 @@ class Coordinator:
         jobs = self.db.jobs_in(*IN_FLIGHT_STATES)
         if not jobs:
             return
-        stamps = [parse_iso(j.token_pushed_at)
-                  for j in jobs if j.token_pushed_at]
+        stamps = [parse_iso(j.token_pushed_at) for j in jobs if j.token_pushed_at]
         if stamps and utcnow() - max(stamps) < timedelta(
-                seconds=self.cfg.token_refresh_seconds):
+            seconds=self.cfg.token_refresh_seconds
+        ):
             return
         try:
             self.runner.install_token(self.runner.mint())
@@ -1332,8 +1599,9 @@ class Coordinator:
 
     # ----------------------------------------------------------- reconcile --
     def reconcile(self) -> None:
-        for job in self.db.jobs_in(State.RUNNING, State.STOPPING,
-                                   State.VERIFIED, State.PUBLISHING):
+        for job in self.db.jobs_in(
+            State.RUNNING, State.STOPPING, State.VERIFIED, State.PUBLISHING
+        ):
             try:
                 self._reconcile_one(job)
             except TransientError as e:
@@ -1349,29 +1617,43 @@ class Coordinator:
         phase = obs.get("phase") or ""
         note = obs.get("note") or ""
         terminal = obs.get("terminal")
-        inconclusive = [u for u in (obs.get("uncertainty") or [])
-                        if u.get("kind") != "submit-outcome-unknown"]
+        inconclusive = [
+            u
+            for u in (obs.get("uncertainty") or [])
+            if u.get("kind") != "submit-outcome-unknown"
+        ]
         if inconclusive:
-            self.log(f"job {job.submission_key}: "
-                     + "; ".join(f"{u.get('kind')}: {u.get('message')}"
-                                 for u in inconclusive))
+            self.log(
+                f"job {job.submission_key}: "
+                + "; ".join(
+                    f"{u.get('kind')}: {u.get('message')}" for u in inconclusive
+                )
+            )
 
         if phase == "submitting":
             # Submission outcome unknown: reconcile by key only. Never
             # resubmit — the RUNNING row still occupies its slot.
-            self.log(f"job {job.submission_key}: receipt 'submitting' — waiting on key reconciliation")
+            self.log(
+                f"job {job.submission_key}: receipt 'submitting' — waiting on key reconciliation"
+            )
             return
         if phase == "aborted":
-            self.db.transition(job, State.CANCELLED, fail_reason=note or "aborted by operator")
+            self.db.transition(
+                job, State.CANCELLED, fail_reason=note or "aborted by operator"
+            )
             return
         if phase == "failed" or (
-                phase == "terminal" and terminal is not None
-                and not terminal.get("ok", True)):
+            phase == "terminal"
+            and terminal is not None
+            and not terminal.get("ok", True)
+        ):
             reason = note or "run failed"
             if job.state == State.STOPPING and job.fail_reason:
                 reason = f"{job.fail_reason} → {reason}"
             self.db.transition(job, State.FAILED, fail_reason=reason)
-            self.queue_comment(job.id, f"factory: run failed — {note or 'see job receipt'}")
+            self.queue_comment(
+                job.id, f"factory: run failed — {note or 'see job receipt'}"
+            )
             return
         if phase == "terminal":
             # Graph terminal-success. A successful graph is not a PR — even a
@@ -1392,22 +1674,32 @@ class Coordinator:
                 self._svc_assert[job.submission_key] = time.time()
                 try:
                     self.runner.factory(
-                        self.cfg.driver_dir, "ensure-services", job.workspace,
-                        timeout=self.cfg.ssh_timeout)
+                        self.cfg.driver_dir,
+                        "ensure-services",
+                        job.workspace,
+                        timeout=self.cfg.ssh_timeout,
+                    )
                 except (FactoryError, TransientError) as e:
-                    self.log(f"job {job.submission_key}: service keepalive deferred ({e})")
+                    self.log(
+                        f"job {job.submission_key}: service keepalive deferred ({e})"
+                    )
         # A STOPPING job gets its stop re-issued on a throttle — force-stop
         # is asynchronous and the first request may not have landed; the
         # slot stays occupied either way.
         if job.state == State.STOPPING:
-            requested = (parse_iso(job.stop_requested_at)
-                         if job.stop_requested_at else None)
+            requested = (
+                parse_iso(job.stop_requested_at) if job.stop_requested_at else None
+            )
             if not requested or utcnow() - requested > timedelta(
-                    seconds=self.cfg.stop_retry_seconds):
+                seconds=self.cfg.stop_retry_seconds
+            ):
                 try:
                     self.runner.factory(
-                        self.cfg.driver_dir, "stop", job.job_dir or "",
-                        timeout=self.cfg.api_timeout)
+                        self.cfg.driver_dir,
+                        "stop",
+                        job.job_dir or "",
+                        timeout=self.cfg.api_timeout,
+                    )
                     self.db.update(job, stop_requested_at=iso(utcnow()))
                 except (FactoryError, TransientError) as e:
                     self.log(f"job {job.submission_key}: stop re-issue deferred ({e})")
@@ -1418,12 +1710,20 @@ class Coordinator:
         owner, name = job.repo.split("/", 1)
         try:
             out = self.runner.gh(
-                "api", "graphql", "-f", f"query={GRAPHQL_LINKED_PRS}",
-                "-f", f"owner={owner}", "-f", f"name={name}",
-                "-F", f"number={job.issue_number}")
-            nodes = (json.loads(out)
-                     ["data"]["repository"]["issue"]
-                     ["closedByPullRequestsReferences"]["nodes"])
+                "api",
+                "graphql",
+                "-f",
+                f"query={GRAPHQL_LINKED_PRS}",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"name={name}",
+                "-F",
+                f"number={job.issue_number}",
+            )
+            nodes = json.loads(out)["data"]["repository"]["issue"][
+                "closedByPullRequestsReferences"
+            ]["nodes"]
         except (TransientError, json.JSONDecodeError, KeyError, TypeError) as e:
             self.log(f"job {job.submission_key}: PR discovery deferred ({e})")
             return
@@ -1437,21 +1737,24 @@ class Coordinator:
         # back to the managed `zeroshot/v2-<sha256(run_id)[:20]>` formula.
         # With neither there is no nameable delivery — absence proves nothing.
         expected = job.delivery_head or (
-            delivery_head_branch(job.run_id) if job.run_id else "")
+            delivery_head_branch(job.run_id) if job.run_id else ""
+        )
         if not expected:
             self.log(
                 f"job {job.submission_key}: linked PRs exist but no delivery "
-                "head recorded — cannot verify delivery ownership")
+                "head recorded — cannot verify delivery ownership"
+            )
             return
-        node = next(
-            (n for n in nodes if n.get("headRefName") == expected), None)
+        node = next((n for n in nodes if n.get("headRefName") == expected), None)
         if node is None:
             self.log(
                 f"job {job.submission_key}: linked PRs exist but none on "
-                f"{expected}; waiting for this run's delivery")
+                f"{expected}; waiting for this run's delivery"
+            )
             return
         self.db.transition(
-            job, State.PUBLISHING, pr_url=node["url"], pr_number=node["number"])
+            job, State.PUBLISHING, pr_url=node["url"], pr_number=node["number"]
+        )
         self.log(f"job {job.submission_key}: delivered {node['url']}")
 
     # ------------------------------------------------------------ deadline --
@@ -1467,24 +1770,32 @@ class Coordinator:
                 continue
             try:
                 self.runner.factory(
-                    self.cfg.driver_dir, "stop", job.job_dir or "",
-                    timeout=self.cfg.api_timeout)
+                    self.cfg.driver_dir,
+                    "stop",
+                    job.job_dir or "",
+                    timeout=self.cfg.api_timeout,
+                )
             except TransientError as e:
-                self.log(f"job {job.submission_key}: stop unreachable ({e}); retry next tick")
+                self.log(
+                    f"job {job.submission_key}: stop unreachable ({e}); retry next tick"
+                )
                 continue
             except FactoryError as e:
                 # The verb ran and reported unconfirmed/failed — that is
                 # exactly what STOPPING exists to keep reconciling.
                 self.log(f"job {job.submission_key}: stop unconfirmed ({e})")
             self.db.transition(
-                job, State.STOPPING,
+                job,
+                State.STOPPING,
                 stop_requested_at=iso(utcnow()),
-                fail_reason=f"deadline exceeded ({job.deadline_at}); stop confirmation pending")
+                fail_reason=f"deadline exceeded ({job.deadline_at}); stop confirmation pending",
+            )
             self.queue_comment(
                 job.id,
                 f"factory: deadline {job.deadline_at[:16]}Z exceeded — stop "
                 "requested; awaiting terminal confirmation. The job's slot "
-                "stays held; manual inspection needed before any new attempt.")
+                "stays held; manual inspection needed before any new attempt.",
+            )
             self.log(f"job {job.submission_key}: deadline exceeded, stop requested")
 
     # -------------------------------------------------------------- review --
@@ -1499,8 +1810,8 @@ class Coordinator:
         if not job.pr_number:
             return
         out = self.runner.gh(
-            "pr", "view", str(job.pr_number), "--repo", job.repo,
-            "--json", "state")
+            "pr", "view", str(job.pr_number), "--repo", job.repo, "--json", "state"
+        )
         state = (json.loads(out).get("state") or "").upper()
         if state == "OPEN":
             if job.state != State.AWAITING_REVIEW:
@@ -1508,7 +1819,8 @@ class Coordinator:
                 self.queue_comment(
                     job.id,
                     f"factory: awaiting review — {job.pr_url}"
-                    + self._overlap_note(job))
+                    + self._overlap_note(job),
+                )
             else:
                 self._maybe_rework(job)
             return
@@ -1521,20 +1833,25 @@ class Coordinator:
             if self.cfg.app_id:
                 self.runner.install_token(self.runner.mint())
             self.runner.factory(
-                self.cfg.driver_dir, "done", job.job_dir or "",
-                timeout=self.cfg.ssh_timeout)
+                self.cfg.driver_dir,
+                "done",
+                job.job_dir or "",
+                timeout=self.cfg.ssh_timeout,
+            )
         except FactoryError as e:
             self.log(f"job {job.submission_key}: done deferred ({e})")
             return
         self.db.transition(job, State.MERGED if state == "MERGED" else State.CLOSED)
         self.queue_comment(
-            job.id, f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}")
+            job.id,
+            f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}",
+        )
         self.log(f"job {job.submission_key}: PR {state}, swept")
 
     def _pr_paths(self, repo: str, pr_number: int) -> set[str]:
         out = self.runner.gh(
-            "pr", "view", str(pr_number), "--repo", repo,
-            "--json", "files")
+            "pr", "view", str(pr_number), "--repo", repo, "--json", "files"
+        )
         return {f["path"] for f in json.loads(out).get("files") or []}
 
     def _overlap_note(self, job: Job) -> str:
@@ -1548,8 +1865,7 @@ class Coordinator:
                 "SELECT pr_number FROM jobs"
                 " WHERE repo = ? AND id != ? AND pr_number IS NOT NULL"
                 "   AND state IN (?, ?)",
-                (job.repo, job.id,
-                 str(State.PUBLISHING), str(State.AWAITING_REVIEW)),
+                (job.repo, job.id, str(State.PUBLISHING), str(State.AWAITING_REVIEW)),
             ).fetchall()
             if not siblings:
                 return ""
@@ -1562,11 +1878,11 @@ class Coordinator:
             if not hits:
                 return ""
             parts = "; ".join(
-                f"#{n}: " + ", ".join(paths[:5])
-                + ("…" if len(paths) > 5 else "")
-                for n, paths in hits)
+                f"#{n}: " + ", ".join(paths[:5]) + ("…" if len(paths) > 5 else "")
+                for n, paths in hits
+            )
             return f" — overlaps {parts}; merge order matters"
-        except (TransientError, json.JSONDecodeError, KeyError, TypeError):
+        except TransientError, json.JSONDecodeError, KeyError, TypeError:
             return ""
 
     # -------------------------------------------------------------- rework --
@@ -1584,22 +1900,26 @@ class Coordinator:
         exceeding one page of feedback is already beyond automatic rework."""
         out = []
         for endpoint in (
-                f"repos/{job.repo}/pulls/{job.pr_number}/reviews",
-                f"repos/{job.repo}/pulls/{job.pr_number}/comments",
-                f"repos/{job.repo}/issues/{job.pr_number}/comments"):
+            f"repos/{job.repo}/pulls/{job.pr_number}/reviews",
+            f"repos/{job.repo}/pulls/{job.pr_number}/comments",
+            f"repos/{job.repo}/issues/{job.pr_number}/comments",
+        ):
             try:
                 # `--method GET` is load-bearing: `gh api` defaults to POST
                 # whenever -f/-F fields are passed, so a bare `-f per_page`
                 # would POST these read endpoints (a mutation attempt, not a
                 # fetch) and the read would fail — or worse, create.
-                payload = json.loads(self.runner.gh(
-                    "api", "--method", "GET", endpoint, "-f", "per_page=100"))
+                payload = json.loads(
+                    self.runner.gh(
+                        "api", "--method", "GET", endpoint, "-f", "per_page=100"
+                    )
+                )
             except json.JSONDecodeError as e:
                 raise TransientError(
-                    f"feedback fetch unparsable ({endpoint}): {e}") from e
+                    f"feedback fetch unparsable ({endpoint}): {e}"
+                ) from e
             if not isinstance(payload, list):
-                raise TransientError(
-                    f"feedback fetch returned non-list ({endpoint})")
+                raise TransientError(f"feedback fetch returned non-list ({endpoint})")
             out.append(payload)
         return out[0], out[1], out[2]
 
@@ -1608,8 +1928,7 @@ class Coordinator:
         u = item.get("user") or {}
         if (u.get("type") == "Bot") or str(u.get("login") or "").endswith("[bot]"):
             return False
-        return (item.get("author_association") or "") in \
-            Coordinator._FEEDBACK_OK_ASSOC
+        return (item.get("author_association") or "") in Coordinator._FEEDBACK_OK_ASSOC
 
     def _new_feedback(self, job: Job) -> tuple[str, dict[str, list[int]]]:
         """(cursor_json, batch): the committed watermark and, keyed by
@@ -1625,28 +1944,33 @@ class Coordinator:
         first = job.feedback_cursor is None
         batch = {
             "reviews": [
-                r["id"] for r in reviews
+                r["id"]
+                for r in reviews
                 if (r.get("id") or 0) > cur.get("reviews", 0)
-                and r.get("submitted_at")   # submitted review, not a draft
+                and r.get("submitted_at")  # submitted review, not a draft
                 and r.get("state") in ("CHANGES_REQUESTED", "COMMENTED")
-                and self._authorized(r)],
+                and self._authorized(r)
+            ],
             "pull": [
-                c["id"] for c in inline
-                if (c.get("id") or 0) > cur.get("pull", 0)
-                and self._authorized(c)],
+                c["id"]
+                for c in inline
+                if (c.get("id") or 0) > cur.get("pull", 0) and self._authorized(c)
+            ],
             "issue": [
-                c["id"] for c in convo
-                if (c.get("id") or 0) > cur.get("issue", 0)
-                and self._authorized(c)],
+                c["id"]
+                for c in convo
+                if (c.get("id") or 0) > cur.get("issue", 0) and self._authorized(c)
+            ],
         }
-        new_cur = json.dumps({
-            "reviews": max(
-                [cur.get("reviews", 0)] + [r.get("id") or 0 for r in reviews]),
-            "pull": max(
-                [cur.get("pull", 0)] + [c.get("id") or 0 for c in inline]),
-            "issue": max(
-                [cur.get("issue", 0)] + [c.get("id") or 0 for c in convo]),
-        })
+        new_cur = json.dumps(
+            {
+                "reviews": max(
+                    [cur.get("reviews", 0)] + [r.get("id") or 0 for r in reviews]
+                ),
+                "pull": max([cur.get("pull", 0)] + [c.get("id") or 0 for c in inline]),
+                "issue": max([cur.get("issue", 0)] + [c.get("id") or 0 for c in convo]),
+            }
+        )
         if first:
             batch = {"reviews": [], "pull": [], "issue": []}
         return new_cur, batch
@@ -1662,23 +1986,28 @@ class Coordinator:
             return
         if job.rework_count >= self.cfg.max_rework:
             self.db.transition(
-                job, State.NEEDS_DECISION,
-                fail_reason=f"authorized PR feedback but the {self.cfg.max_rework}-rework bound is reached — a human must resolve the review")
+                job,
+                State.NEEDS_DECISION,
+                fail_reason=f"authorized PR feedback but the {self.cfg.max_rework}-rework bound is reached — a human must resolve the review",
+            )
             self.queue_comment(
                 job.id,
-                f"factory: needs-decision — new authorized feedback on {job.pr_url} but all {self.cfg.max_rework} rework rounds are used; a human must resolve the review.")
+                f"factory: needs-decision — new authorized feedback on {job.pr_url} but all {self.cfg.max_rework} rework rounds are used; a human must resolve the review.",
+            )
             self.log(f"job {job.submission_key}: rework bound reached — needs-decision")
             return
         self._dispatch_rework(job, cursor, items, batch)
 
-    def _dispatch_rework(self, job: Job, cursor: str, items: int,
-                         batch: dict[str, list[int]]) -> None:
+    def _dispatch_rework(
+        self, job: Job, cursor: str, items: int, batch: dict[str, list[int]]
+    ) -> None:
         # Persist the in-flight batch cursor BEFORE the remote call: a crash
         # between worker submit and this transition must not lose which batch
         # went out. It commits to feedback_cursor only when the new run id
         # is observed binding (advance_reworks / the refusal probe below).
-        self.db.update(job, rework_pending_cursor=cursor,
-                       rework_started_at=iso(utcnow()))
+        self.db.update(
+            job, rework_pending_cursor=cursor, rework_started_at=iso(utcnow())
+        )
         try:
             if self.cfg.app_id:  # the PR may have sat for days — fresh token
                 self.runner.install_token(self.runner.mint())
@@ -1686,11 +2015,14 @@ class Coordinator:
             # full feedback fetch as evidence but digests only this
             # authorized set into the agent's instructions.
             self.runner.factory(
-                self.cfg.driver_dir, "rework", job.job_dir or "",
+                self.cfg.driver_dir,
+                "rework",
+                job.job_dir or "",
                 timeout=self.cfg.ssh_timeout,
-                env={"FACTORY_REWORK_FEEDBACK": json.dumps(batch)})
+                env={"FACTORY_REWORK_FEEDBACK": json.dumps(batch)},
+            )
         except TransientError:
-            raise   # outcome unknown — next tick re-detects the same batch
+            raise  # outcome unknown — next tick re-detects the same batch
         except FactoryError as e:
             # The verb refused. Two cases: a run already owns the job
             # (dispatch raced a prior submit — the refusal IS the dedup), or
@@ -1704,14 +2036,19 @@ class Coordinator:
             self.db.update(job, retry_count=n)
             if n >= 5:
                 self.db.transition(
-                    job, State.NEEDS_DECISION,
-                    fail_reason=f"rework refused {n} times — last: {e}")
+                    job,
+                    State.NEEDS_DECISION,
+                    fail_reason=f"rework refused {n} times — last: {e}",
+                )
                 self.queue_comment(
                     job.id,
                     f"factory: needs-decision — rework on {job.pr_url} keeps "
                     f"being refused ({e}); manual inspection needed on the "
-                    "worker.")
-                self.log(f"job {job.submission_key}: rework refused {n} times — needs-decision")
+                    "worker.",
+                )
+                self.log(
+                    f"job {job.submission_key}: rework refused {n} times — needs-decision"
+                )
             else:
                 self.log(f"job {job.submission_key}: rework deferred ({e})")
             return
@@ -1719,28 +2056,39 @@ class Coordinator:
         self.queue_comment(
             job.id,
             f"factory: authorized review feedback on {job.pr_url} — rework "
-            f"round {job.rework_count + 1} submitted ({items} item(s))")
-        self.log(f"job {job.submission_key}: rework round {job.rework_count + 1} dispatched ({items} item(s))")
+            f"round {job.rework_count + 1} submitted ({items} item(s))",
+        )
+        self.log(
+            f"job {job.submission_key}: rework round {job.rework_count + 1} dispatched ({items} item(s))"
+        )
 
     def _bind_rework(self, job: Job, obs: dict[str, Any]) -> None:
         """A NEW run id in the receipt = the rework round is live: commit the
         pending cursor, charge the round, and hand the job back to the normal
         running reconcile ladder (VERIFIED -> PUBLISHING -> AWAITING_REVIEW)."""
         new_rid = obs["runId"]
-        deadline = (obs.get("deadline")
-                    or iso(utcnow() + timedelta(minutes=self.cfg.deadline_minutes)))
+        deadline = obs.get("deadline") or iso(
+            utcnow() + timedelta(minutes=self.cfg.deadline_minutes)
+        )
         self.db.transition(
-            job, State.RUNNING, run_id=new_rid, deadline_at=deadline,
+            job,
+            State.RUNNING,
+            run_id=new_rid,
+            deadline_at=deadline,
             feedback_cursor=job.rework_pending_cursor or job.feedback_cursor,
             rework_pending_cursor=None,
             rework_count=job.rework_count + 1,
-            retry_count=0)
+            retry_count=0,
+        )
         self._persist_obs(job, obs)
         self.queue_comment(
             job.id,
             f"factory: rework round {job.rework_count} — run `{new_rid}` · "
-            f"deadline {deadline[:16]}Z")
-        self.log(f"job {job.submission_key}: rework round {job.rework_count} running ({new_rid})")
+            f"deadline {deadline[:16]}Z",
+        )
+        self.log(
+            f"job {job.submission_key}: rework round {job.rework_count} running ({new_rid})"
+        )
 
     def advance_reworks(self) -> None:
         """REWORKING = a rework submit was issued; the run binds when a NEW
@@ -1758,21 +2106,27 @@ class Coordinator:
                 continue
             started = parse_iso(job.rework_started_at)
             if started and utcnow() - started > timedelta(
-                    seconds=self.cfg.rework_submit_seconds):
+                seconds=self.cfg.rework_submit_seconds
+            ):
                 self.db.transition(
-                    job, State.NEEDS_DECISION,
-                    fail_reason=f"rework submitted but no new run bound after {self.cfg.rework_submit_seconds}s — inspect the job on the worker")
+                    job,
+                    State.NEEDS_DECISION,
+                    fail_reason=f"rework submitted but no new run bound after {self.cfg.rework_submit_seconds}s — inspect the job on the worker",
+                )
                 self.queue_comment(
                     job.id,
                     f"factory: needs-decision — rework on {job.pr_url} never "
-                    "bound a run id; manual inspection needed on the worker.")
-                self.log(f"job {job.submission_key}: rework bind timeout — needs-decision")
+                    "bound a run id; manual inspection needed on the worker.",
+                )
+                self.log(
+                    f"job {job.submission_key}: rework bind timeout — needs-decision"
+                )
 
     # -------------------------------------------------------------- outbox --
     def queue_comment(self, job_id: int, body: str) -> None:
         self.db.conn.execute(
-            "INSERT INTO outbox (job_id, comment_body) VALUES (?,?)",
-            (job_id, body))
+            "INSERT INTO outbox (job_id, comment_body) VALUES (?,?)", (job_id, body)
+        )
         self.db.conn.commit()
 
     def flush_outbox(self) -> None:
@@ -1783,7 +2137,8 @@ class Coordinator:
         blocked_jobs: set[int] = set()
         turn_rows = self.db.conn.execute(
             "SELECT id, job_id, comment_body, turn_key FROM outbox"
-            " WHERE posted_at IS NULL AND kind = 'turn' ORDER BY id").fetchall()
+            " WHERE posted_at IS NULL AND kind = 'turn' ORDER BY id"
+        ).fetchall()
         for row in turn_rows:
             if row["job_id"] in blocked_jobs:
                 continue
@@ -1796,29 +2151,40 @@ class Coordinator:
                 # remote copy findable; without this pass the retry would
                 # double-post the turn's conversation entry.
                 if row["turn_key"] and self._turn_comment_posted_remote(
-                        job, row["turn_key"]):
+                    job, row["turn_key"]
+                ):
                     self.db.conn.execute(
                         "UPDATE outbox SET posted_at = ? WHERE id = ?",
-                        (iso(utcnow()), row["id"]))
+                        (iso(utcnow()), row["id"]),
+                    )
                     self.db.conn.commit()
-                    self.log(f"turn comment for job {job.submission_key} already "
-                             "remote — reconciled without reposting")
+                    self.log(
+                        f"turn comment for job {job.submission_key} already "
+                        "remote — reconciled without reposting"
+                    )
                     continue
                 self.runner.gh(
-                    "api", "-X", "POST",
+                    "api",
+                    "-X",
+                    "POST",
                     f"repos/{job.repo}/issues/{job.issue_number}/comments",
-                    "--input", "-", stdin=json.dumps({"body": row["comment_body"]}))
+                    "--input",
+                    "-",
+                    stdin=json.dumps({"body": row["comment_body"]}),
+                )
             except (TransientError, FactoryError) as e:
                 self.db.conn.execute(
                     "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
-                    (row["id"],))
+                    (row["id"],),
+                )
                 self.db.conn.commit()
                 blocked_jobs.add(row["job_id"])
                 self.log(f"turn comment for job {job.submission_key} deferred ({e})")
                 continue
             self.db.conn.execute(
                 "UPDATE outbox SET posted_at = ? WHERE id = ?",
-                (iso(utcnow()), row["id"]))
+                (iso(utcnow()), row["id"]),
+            )
             self.db.conn.commit()
 
         # One updatable comment per job: pending rows collapse to the LATEST
@@ -1826,12 +2192,15 @@ class Coordinator:
         # transitions in one tick can therefore never duplicate comments.
         rows = self.db.conn.execute(
             "SELECT job_id, MAX(id) AS oid FROM outbox WHERE posted_at IS NULL"
-            " AND kind = 'status' GROUP BY job_id ORDER BY oid").fetchall()
+            " AND kind = 'status' GROUP BY job_id ORDER BY oid"
+        ).fetchall()
         for row in rows:
-            job = self.db.get(row["job_id"])  # fresh: comment id may have been set this pass
+            job = self.db.get(
+                row["job_id"]
+            )  # fresh: comment id may have been set this pass
             body = self.db.conn.execute(
-                "SELECT comment_body FROM outbox WHERE id = ?",
-                (row["oid"],)).fetchone()["comment_body"]
+                "SELECT comment_body FROM outbox WHERE id = ?", (row["oid"],)
+            ).fetchone()["comment_body"]
             try:
                 self._post_comment(job, body)
             except (TransientError, FactoryError) as e:
@@ -1841,14 +2210,16 @@ class Coordinator:
                 self.db.conn.execute(
                     "UPDATE outbox SET attempts = attempts + 1"
                     " WHERE job_id = ? AND posted_at IS NULL AND kind = 'status'",
-                    (job.id,))
+                    (job.id,),
+                )
                 self.db.conn.commit()
                 self.log(f"comment for job {job.submission_key} deferred ({e})")
                 continue
             self.db.conn.execute(
                 "UPDATE outbox SET posted_at = ? WHERE job_id = ?"
                 " AND posted_at IS NULL AND kind = 'status'",
-                (iso(utcnow()), job.id))
+                (iso(utcnow()), job.id),
+            )
             self.db.conn.commit()
 
     def _turn_comment_posted_remote(self, job: Job, turn_key: str) -> bool:
@@ -1857,37 +2228,50 @@ class Coordinator:
         embeds. A read failure raises TransientError like any poll, so the
         poster defers instead of risking the double-post."""
         marker = f"<!-- factory-turn:{turn_key} -->"
-        return any(marker in (c.get("body") or "")
-                   for c in self._issue_comments(job.repo, job.issue_number))
+        return any(
+            marker in (c.get("body") or "")
+            for c in self._issue_comments(job.repo, job.issue_number)
+        )
 
     def _post_comment(self, job: Job, body: str) -> None:
         """Upsert the job's single status comment: PATCH by stored comment id,
         POST exactly once. Caller marks the outbox rows posted."""
         if job.status_comment_id:
             self.runner.gh(
-                "api", "-X", "PATCH",
+                "api",
+                "-X",
+                "PATCH",
                 f"repos/{job.repo}/issues/comments/{job.status_comment_id}",
-                "-f", f"body={body}")
+                "-f",
+                f"body={body}",
+            )
         else:
             out = self.runner.gh(
-                "api", "-X", "POST",
+                "api",
+                "-X",
+                "POST",
                 f"repos/{job.repo}/issues/{job.issue_number}/comments",
-                "-f", f"body={body}")
+                "-f",
+                f"body={body}",
+            )
             self.db.update(job, status_comment_id=json.loads(out)["id"])
 
     # -------------------------------------------------------------- report --
     def list_jobs(self) -> str:
         rows = self.db.conn.execute(
             "SELECT submission_key, state, run_id, pr_number, updated_at, fail_reason"
-            " FROM jobs ORDER BY id").fetchall()
+            " FROM jobs ORDER BY id"
+        ).fetchall()
         if not rows:
             return "no jobs"
         lines = []
         for r in rows:
             extra = f" pr#{r['pr_number']}" if r["pr_number"] else ""
             fail = f" ({r['fail_reason'][:60]})" if r["fail_reason"] else ""
-            lines.append(f"{r['submission_key']:<44} {r['state']:<16} "
-                         f"{r['run_id'] or '-':<10}{extra} {r['updated_at']}{fail}")
+            lines.append(
+                f"{r['submission_key']:<44} {r['state']:<16} "
+                f"{r['run_id'] or '-':<10}{extra} {r['updated_at']}{fail}"
+            )
         return "\n".join(lines)
 
 
@@ -1895,7 +2279,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="coordinator")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init", help="create the state dir and schema")
-    enq = sub.add_parser("enqueue", help="freeze an issue into a queued job (manual intake)")
+    enq = sub.add_parser(
+        "enqueue", help="freeze an issue into a queued job (manual intake)"
+    )
     enq.add_argument("issue_url")
     enq.add_argument("--attempt", type=int, default=None)
     sub.add_parser("tick", help="one reconciliation+advance pass")

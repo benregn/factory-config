@@ -6,21 +6,13 @@ receipt/meta files at the same paths bin/factory uses, and `factory` verbs that
 write the same receipt states. $STUB_FAIL injects failures; $SSH_LOG/$GH_LOG
 record every invocation argv for assertions.
 """
-import json
-import os
-import shutil
+
 import stat
-import subprocess
-import sys
-import tarfile
-import tempfile
-import unittest
-from datetime import timedelta
 from pathlib import Path
 
-from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
-from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
-                         delivery_head_branch, parse_iso)
+from factory.control.coordinator import (
+    delivery_head_branch,
+)
 
 # The fake worker always admits run id "run-42"; its delivery head is the
 # pinned native-v2 contract `zeroshot/v2-<sha256(run_id)[:20]>`.
@@ -338,6 +330,7 @@ esac
 """
 
 FAKE_VERSION = '#!/usr/bin/env bash\necho "$0 1.0.0"\n'
+
 
 def write_exe(path: Path, body: str) -> str:
     path.write_text(body)

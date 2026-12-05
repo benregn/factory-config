@@ -1,5 +1,6 @@
-from factory_job_test_support import *  # noqa: F403
+from factory_job_test_support import *
 from factory_job_test_support import _run_entry
+
 
 class FactoryJobDoneTest(unittest.TestCase):
     """`factory done` sweeps resumed jobs by proving the whole resume
@@ -39,41 +40,59 @@ class FactoryJobDoneTest(unittest.TestCase):
     def _job(self, name: str = "o-r-issue-5-a1") -> Path:
         job = self.state / "jobs" / name
         job.mkdir(parents=True)
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "terminal", "submissionKey": name,
-             "runId": "run-7", "note": "terminal: succeeded"}))
+        (job / "receipt.json").write_text(
+            json.dumps(
+                {
+                    "state": "terminal",
+                    "submissionKey": name,
+                    "runId": "run-7",
+                    "note": "terminal: succeeded",
+                }
+            )
+        )
         ws = self.work / "r-issue-5-a1"
         ws.mkdir(parents=True)
-        (job / "meta.json").write_text(json.dumps({
-            "repository": "o/r",
-            "issue": {"number": 5,
-                      "url": "https://github.com/o/r/issues/5",
-                      "title": "t"},
-            "attempt": 1,
-            "featureBranch": "factory/issue-5-a1",
-            "deliveryHead": "factory/issue-5-a1",
-            "baseBranch": "main",
-            "baseSha": "deadbeef",
-            "workspace": str(ws),
-            "submissionKey": name,
-            "createdAt": "2024-06-01T12:00:00Z",
-            "stopDeadlineMinutesFromSubmit": 45}))
+        (job / "meta.json").write_text(
+            json.dumps(
+                {
+                    "repository": "o/r",
+                    "issue": {
+                        "number": 5,
+                        "url": "https://github.com/o/r/issues/5",
+                        "title": "t",
+                    },
+                    "attempt": 1,
+                    "featureBranch": "factory/issue-5-a1",
+                    "deliveryHead": "factory/issue-5-a1",
+                    "baseBranch": "main",
+                    "baseSha": "deadbeef",
+                    "workspace": str(ws),
+                    "submissionKey": name,
+                    "createdAt": "2024-06-01T12:00:00Z",
+                    "stopDeadlineMinutesFromSubmit": 45,
+                }
+            )
+        )
         return job
 
-    def _done(self, job: Path, *args: str,
-              **extra_env: str) -> subprocess.CompletedProcess:
+    def _done(
+        self, job: Path, *args: str, **extra_env: str
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, "-m", IMPL, "done", str(job), *args],
-            capture_output=True, text=True,
-            env={**self.env, **extra_env})
+            capture_output=True,
+            text=True,
+            env={**self.env, **extra_env},
+        )
 
-    def _done_args(self, *args: str,
-                   **extra_env: str) -> subprocess.CompletedProcess:
+    def _done_args(self, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
         """`factory done` without a job dir — the CLI's own selection."""
         return subprocess.run(
             [sys.executable, "-m", IMPL, "done", *args],
-            capture_output=True, text=True,
-            env={**self.env, **extra_env})
+            capture_output=True,
+            text=True,
+            env={**self.env, **extra_env},
+        )
 
     def _list_file(self, *runs: dict) -> str:
         f = Path(self.tmp.name) / "zs-list.json"
@@ -91,7 +110,9 @@ class FactoryJobDoneTest(unittest.TestCase):
             ZS_STATUS_FILE=str(fixture("resumed-from.json")),
             ZS_LIST_FILE=self._list_file(
                 _run_entry("orig-run-1", successorRunId="run-7"),
-                _run_entry("run-7", resumedFrom="orig-run-1")))
+                _run_entry("run-7", resumedFrom="orig-run-1"),
+            ),
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn("resume lineage terminal", p.stdout + p.stderr)
         self.assertFalse(job.exists())
@@ -99,18 +120,25 @@ class FactoryJobDoneTest(unittest.TestCase):
         archives = list((self.state / "archive").glob("*.tgz"))
         self.assertEqual(len(archives), 1)
         import tarfile
+
         names = tarfile.open(archives[0]).getnames()
         self.assertIn("o-r-issue-5-a1/done/lineage.json", names)
-        logs = (tarfile.open(archives[0])
-                .extractfile("o-r-issue-5-a1/done/zeroshot-logs.txt")
-                .read().decode())
+        logs = (
+            tarfile.open(archives[0])
+            .extractfile("o-r-issue-5-a1/done/zeroshot-logs.txt")
+            .read()
+            .decode()
+        )
         self.assertIn("===== run orig-run-1 =====", logs)
         self.assertIn("===== run run-7 =====", logs)
 
     def test_done_expect_run_mismatch_refuses(self):
         job = self._job()
-        p = self._done(job, "--expect-run=run-OTHER",
-                       ZS_STATUS_FILE=str(fixture("resumed-from.json")))
+        p = self._done(
+            job,
+            "--expect-run=run-OTHER",
+            ZS_STATUS_FILE=str(fixture("resumed-from.json")),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("refusing", p.stderr)
         self.assertTrue((job / "receipt.json").exists())
@@ -118,11 +146,15 @@ class FactoryJobDoneTest(unittest.TestCase):
     def test_done_expect_run_match_sweeps(self):
         job = self._job()
         p = self._done(
-            job, "--expect-run=run-7", "--dry-run",
+            job,
+            "--expect-run=run-7",
+            "--dry-run",
             ZS_STATUS_FILE=str(fixture("resumed-from.json")),
             ZS_LIST_FILE=self._list_file(
                 _run_entry("orig-run-1", successorRunId="run-7"),
-                _run_entry("run-7", resumedFrom="orig-run-1")))
+                _run_entry("run-7", resumedFrom="orig-run-1"),
+            ),
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertNotIn("refusing", p.stderr)
         self.assertTrue((job / "receipt.json").exists())  # dry-run
@@ -142,8 +174,11 @@ class FactoryJobDoneTest(unittest.TestCase):
             ZS_STATUS_FILE=str(fixture("has-successor.json")),
             ZS_LIST_FILE=self._list_file(
                 _run_entry("run-7", successorRunId="run-child-1"),
-                _run_entry("run-child-1", phase="running",
-                           terminal=None, resumedFrom="run-7")))
+                _run_entry(
+                    "run-child-1", phase="running", terminal=None, resumedFrom="run-7"
+                ),
+            ),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("run-child-1", p.stderr)
         self.assertIn("non-terminal", p.stderr)
@@ -158,7 +193,9 @@ class FactoryJobDoneTest(unittest.TestCase):
             job,
             ZS_STATUS_FILE=str(fixture("has-successor.json")),
             ZS_LIST_FILE=self._list_file(
-                _run_entry("run-7", successorRunId="run-child-1")))
+                _run_entry("run-7", successorRunId="run-child-1")
+            ),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("run-child-1", p.stderr)
         self.assertIn("missing", p.stderr)
@@ -170,9 +207,9 @@ class FactoryJobDoneTest(unittest.TestCase):
         job = self._job()
         bad = Path(self.tmp.name) / "bad-list.json"
         bad.write_text("{not json")
-        p = self._done(job,
-                       ZS_STATUS_FILE=str(fixture("resumed-from.json")),
-                       ZS_LIST_FILE=str(bad))
+        p = self._done(
+            job, ZS_STATUS_FILE=str(fixture("resumed-from.json")), ZS_LIST_FILE=str(bad)
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("unreadable", p.stderr)
         self.assertTrue((job / "receipt.json").exists())
@@ -180,12 +217,16 @@ class FactoryJobDoneTest(unittest.TestCase):
     def test_done_force_sweeps_live_sibling(self):
         job = self._job()
         p = self._done(
-            job, "--force",
+            job,
+            "--force",
             ZS_STATUS_FILE=str(fixture("has-successor.json")),
             ZS_LIST_FILE=self._list_file(
                 _run_entry("run-7", successorRunId="run-child-1"),
-                _run_entry("run-child-1", phase="running",
-                           terminal=None, resumedFrom="run-7")))
+                _run_entry(
+                    "run-child-1", phase="running", terminal=None, resumedFrom="run-7"
+                ),
+            ),
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn("--force proceeding", p.stderr)
         self.assertFalse(job.exists())
@@ -201,8 +242,11 @@ class FactoryJobDoneTest(unittest.TestCase):
             ZS_LIST_FILE=self._list_file(
                 _run_entry("orig-run-1", successorRunId="run-7"),
                 _run_entry("run-7", resumedFrom="orig-run-1"),
-                _run_entry("sib-run", phase="running", terminal=None,
-                           resumedFrom="orig-run-1")))
+                _run_entry(
+                    "sib-run", phase="running", terminal=None, resumedFrom="orig-run-1"
+                ),
+            ),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("sib-run", p.stderr)
         self.assertTrue((job / "receipt.json").exists())
@@ -211,8 +255,7 @@ class FactoryJobDoneTest(unittest.TestCase):
         # No lineage fields on the bound status: the run table is never
         # consulted and the plain sweep is unchanged.
         job = self._job()
-        p = self._done(
-            job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        p = self._done(job, ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertNotIn("resume lineage", p.stdout + p.stderr)
         self.assertFalse(job.exists())
@@ -224,14 +267,29 @@ class FactoryJobDoneTest(unittest.TestCase):
         in the runs ledger — the record `done` must consult."""
         job = self._job()
         meta = json.loads((job / "meta.json").read_text())
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "failed", "submissionKey": job.name + "-r1",
-             "note": "feedback fetch failed"}))
-        (job / "runs.jsonl").write_text(json.dumps({
-            "supersededAt": "2024-06-02T00:00:00Z",
-            "receipt": {"state": "terminal", "submissionKey": job.name,
-                        "runId": "run-7"},
-            "meta": meta}) + "\n")
+        (job / "receipt.json").write_text(
+            json.dumps(
+                {
+                    "state": "failed",
+                    "submissionKey": job.name + "-r1",
+                    "note": "feedback fetch failed",
+                }
+            )
+        )
+        (job / "runs.jsonl").write_text(
+            json.dumps(
+                {
+                    "supersededAt": "2024-06-02T00:00:00Z",
+                    "receipt": {
+                        "state": "terminal",
+                        "submissionKey": job.name,
+                        "runId": "run-7",
+                    },
+                    "meta": meta,
+                }
+            )
+            + "\n"
+        )
         return job
 
     def test_done_failed_rework_still_guards_open_pr(self):
@@ -240,8 +298,7 @@ class FactoryJobDoneTest(unittest.TestCase):
         # that only trusted the current receipt would remove the job while
         # the PR waits: refuse on the OPEN guard instead.
         job = self._rework_failed_job()
-        p = self._done(job, "--dry-run",
-                       ZS_STATUS="terminal", GH_PR_STATE="OPEN")
+        p = self._done(job, "--dry-run", ZS_STATUS="terminal", GH_PR_STATE="OPEN")
         self.assertEqual(p.returncode, 1)
         self.assertIn("still open", p.stderr)
         self.assertIn("run-7", p.stdout + p.stderr)
@@ -261,8 +318,9 @@ class FactoryJobDoneTest(unittest.TestCase):
         # Control: the same failed receipt with NO ledger entry really did
         # never submit — the dry-run sweep plans removal as before.
         job = self._job()
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "failed", "submissionKey": job.name + "-r1"}))
+        (job / "receipt.json").write_text(
+            json.dumps({"state": "failed", "submissionKey": job.name + "-r1"})
+        )
         p = self._done(job, "--dry-run", ZS_STATUS="terminal")
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn("never submitted", p.stdout + p.stderr)
@@ -273,12 +331,12 @@ class FactoryJobDoneTest(unittest.TestCase):
         # No job dir given: the CLI picks the one live job itself and
         # says so — the completion module never sees the ambiguity.
         job = self._job()
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "active", "submissionKey": job.name,
-             "runId": "run-7"}))
+        (job / "receipt.json").write_text(
+            json.dumps({"state": "active", "submissionKey": job.name, "runId": "run-7"})
+        )
         p = self._done_args(
-            "--dry-run",
-            ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+            "--dry-run", ZS_STATUS_FILE=str(fixture("terminal-succeeded.json"))
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn(f"defaulting to the one live job: {job}", p.stdout)
         self.assertIn("dry-run: would rm -rf", p.stdout)
@@ -297,8 +355,13 @@ class FactoryJobDoneTest(unittest.TestCase):
         p = self._done_args("--help")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("factory done JOB_DIR", p.stderr)
-        for flag in ("--force", "--no-archive", "--keep-checkout",
-                     "--dry-run", "--expect-run"):
+        for flag in (
+            "--force",
+            "--no-archive",
+            "--keep-checkout",
+            "--dry-run",
+            "--expect-run",
+        ):
             self.assertIn(flag, p.stderr)
 
     def test_done_rejects_a_directory_that_is_not_a_job(self):
@@ -313,8 +376,9 @@ class FactoryJobDoneTest(unittest.TestCase):
     def test_done_refuses_a_job_outside_the_jobs_root(self):
         outside = Path(self.tmp.name) / "elsewhere"
         outside.mkdir()
-        (outside / "receipt.json").write_text(json.dumps(
-            {"state": "terminal", "submissionKey": "x", "runId": "run-7"}))
+        (outside / "receipt.json").write_text(
+            json.dumps({"state": "terminal", "submissionKey": "x", "runId": "run-7"})
+        )
         p = self._done_args(str(outside))
         self.assertEqual(p.returncode, 1)
         self.assertIn("refusing to sweep outside", p.stderr)
@@ -332,8 +396,9 @@ class FactoryJobDoneTest(unittest.TestCase):
     def test_done_dry_run_keeps_job_and_checkout(self):
         job = self._job()
         ws = self.work / "r-issue-5-a1"
-        p = self._done(job, "--dry-run",
-                       ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        p = self._done(
+            job, "--dry-run", ZS_STATUS_FILE=str(fixture("terminal-succeeded.json"))
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertIn(f"dry-run: would rm -rf {job}", p.stdout)
         self.assertTrue(job.exists())
@@ -343,26 +408,33 @@ class FactoryJobDoneTest(unittest.TestCase):
         # A refusal inside the sweep must not leave the job locked —
         # the next `done` (or `stop`) has to be able to take it.
         job = self._job()
-        p = self._done(job, "--expect-run=run-OTHER",
-                       ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        p = self._done(
+            job,
+            "--expect-run=run-OTHER",
+            ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertFalse((job / "run.lock").exists())
         self.assertTrue((job / "receipt.json").exists())
 
     def test_done_releases_the_lock_after_a_dry_run(self):
         job = self._job()
-        p = self._done(job, "--dry-run",
-                       ZS_STATUS_FILE=str(fixture("terminal-succeeded.json")))
+        p = self._done(
+            job, "--dry-run", ZS_STATUS_FILE=str(fixture("terminal-succeeded.json"))
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         self.assertFalse((job / "run.lock").exists())
 
     # ----------------------------------------------------- lineage-check --
-    def _lc(self, job: Path, *args: str,
-            **extra_env: str) -> subprocess.CompletedProcess:
+    def _lc(
+        self, job: Path, *args: str, **extra_env: str
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, "-m", IMPL, "lineage-check", str(job), *args],
-            capture_output=True, text=True,
-            env={**self.env, **extra_env})
+            capture_output=True,
+            text=True,
+            env={**self.env, **extra_env},
+        )
 
     def test_lineage_check_refuses_live_successor(self):
         # The rework gate: the bound run is terminal but a resumed child
@@ -373,8 +445,11 @@ class FactoryJobDoneTest(unittest.TestCase):
             ZS_STATUS_FILE=str(fixture("has-successor.json")),
             ZS_LIST_FILE=self._list_file(
                 _run_entry("run-7", successorRunId="run-child-1"),
-                _run_entry("run-child-1", phase="running",
-                           terminal=None, resumedFrom="run-7")))
+                _run_entry(
+                    "run-child-1", phase="running", terminal=None, resumedFrom="run-7"
+                ),
+            ),
+        )
         self.assertEqual(p.returncode, 1)
         self.assertIn("run-child-1", p.stderr)
         self.assertIn("non-terminal", p.stderr)
@@ -386,7 +461,9 @@ class FactoryJobDoneTest(unittest.TestCase):
             ZS_STATUS_FILE=str(fixture("resumed-from.json")),
             ZS_LIST_FILE=self._list_file(
                 _run_entry("orig-run-1", successorRunId="run-7"),
-                _run_entry("run-7", resumedFrom="orig-run-1")))
+                _run_entry("run-7", resumedFrom="orig-run-1"),
+            ),
+        )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
 
     def test_lineage_check_passes_without_lineage(self):
@@ -396,7 +473,8 @@ class FactoryJobDoneTest(unittest.TestCase):
 
     def test_lineage_check_passes_unsubmitted(self):
         job = self._job()
-        (job / "receipt.json").write_text(json.dumps(
-            {"state": "failed", "submissionKey": job.name}))
+        (job / "receipt.json").write_text(
+            json.dumps({"state": "failed", "submissionKey": job.name})
+        )
         p = self._lc(job)
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
