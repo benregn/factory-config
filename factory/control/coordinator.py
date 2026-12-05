@@ -28,7 +28,7 @@ from .config import Config
 from .models import (State, TERMINAL_STATES, IN_FLIGHT_STATES, JOB_CONTRACT,
                              PLANNING_STAGES, PRE_IMPLEMENTATION,
                              Job, utcnow, iso, parse_iso)
-from .storage import SCHEMA, Database, EVENT_KEEP
+from .storage import Database, EVENT_KEEP
 from .transport import FactoryError, TransientError, Runner
 import argparse
 import hashlib

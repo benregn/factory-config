@@ -1,7 +1,6 @@
-if __package__:
-    from .dashboard_test_support import *  # noqa: F403
-else:
-    from dashboard_test_support import *  # noqa: F403
+import time
+
+from dashboard_test_support import *  # noqa: F403
 
 class DashboardActionsTest(DashboardHarness):
     def test_post_requires_nonce(self):
@@ -72,8 +71,7 @@ class DashboardActionsTest(DashboardHarness):
         code, body = self.srv.post(
             {"action": "stop", "job_id": "1", "nonce": nonce})
         token = self.confirm_token(body)
-        ts, fields = self.srv.dash._confirms[token]
-        self.srv.dash._confirms[token] = (ts - 9999, fields)
+        self.srv.dash._confirmations.clock = lambda: time.time() + 9999
         code, body = self.srv.post(
             {"nonce": nonce, "confirmed": "1", "confirm_id": token})
         self.assertEqual(code, 400)

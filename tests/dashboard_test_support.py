@@ -25,7 +25,8 @@ from pathlib import Path
 
 import factory.dashboard.dashboard as dashboard
 
-from factory.control.coordinator import SCHEMA, Config  # noqa: E402
+from factory.control.coordinator import Config  # noqa: E402
+from factory.control.storage import SCHEMA  # noqa: E402
 
 STUB_SSH = r"""#!/usr/bin/env bash
 set -uo pipefail

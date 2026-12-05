@@ -149,8 +149,6 @@ class Dash:
         # and resolved targets captured at preview time. Single-use —
         # confirm_take pops it whether or not the action proceeds.
         self._confirmations = ConfirmationStore(CONFIRM_SECONDS)
-        self._confirms = self._confirmations.items
-        self._confirms_lock = self._confirmations.lock
 
     def confirm_issue(self, pending: dict) -> str:
         return self._confirmations.issue(pending)
