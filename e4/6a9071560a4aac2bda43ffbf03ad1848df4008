@@ -1,0 +1,26 @@
+tests/test_dashboard_actions.py
+  s_e65cdab8096916::t_67a042910ec6a0 74
+  s_e65cdab8096916::t_69d43bfbaee5b3 1-3
+factory/dashboard/actions.py
+  s_e65cdab8096916::t_84073f217725f9 9,21,23,30,32,39
+factory/control/coordinator.py
+  s_e65cdab8096916::t_3b96dfd6e5ee4d 31
+tests/dashboard_test_support.py
+  s_e65cdab8096916::t_be2fbd06afcde6 28-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e46a9071560a4aac2bda43ffbf03ad1848df4008",
+  "prompts": {},
+  "sessions": {
+    "s_e65cdab8096916": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24250-d52d-7795-95f2-d403a0392219",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
