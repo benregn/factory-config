@@ -1,0 +1,61 @@
+[project]
+name = "factory-config"
+version = "0.0.0"
+description = "Factory configuration and control plane"
+requires-python = ">=3.14"
+# Runtime deps land here first (deptry watches this list), then get mirrored
+# into pkgs.python314.withPackages in nix/packages.nix — the packaged factory
+# runs a bare interpreter, so Nix is what actually supplies them.
+dependencies = []
+
+[tool.ruff]
+target-version = "py314"
+extend-exclude = ["scratch", "result"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "SIM",  # simplify
+    "C4",   # comprehension
+    "PERF", # performance
+    "RUF",  # ruff-native
+    "PLW",  # pylint warnings
+    "PTH",  # pathlib
+    "BLE",  # blind except
+]
+# The formatter owns line length; E501 would only fire on strings/comments
+# it can't split, which is noise, not signal.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test files star-import shared helpers (*_test_support); every use trips F405.
+"tests/**" = ["F403", "F405"]
+
+[tool.ty.src]
+exclude = ["scratch", "result"]
+
+[tool.importlinter]
+root_package = "factory"
+
+[[tool.importlinter.contracts]]
+name = "Dashboard on top; control and worker are independent siblings"
+type = "layers"
+layers = [
+    "factory.dashboard",
+    "factory.control | factory.worker",
+]
+# `|` siblings already can't import each other — a shared kernel for
+# control/worker (storage etc.) becomes a new bottom layer when it exists.
+
+[tool.deptry]
+extend_exclude = ["scratch", "result"]
+known_first_party = ["test_support", "worker_test_stubs", "factory_job_test_support"]
+
+[tool.vulture]
+paths = ["factory", "coordinator", "dashboard", "tests"]
+exclude = ["scratch", "result"]
+min_confidence = 80

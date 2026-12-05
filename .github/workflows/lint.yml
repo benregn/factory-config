@@ -1,0 +1,27 @@
+# Python quality gates. Mirrors .pre-commit-config.yaml; py-slop runs
+# advisory — it reports findings without failing the job.
+name: python-quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uvx ruff check
+      - run: uvx ruff format --check
+      - run: uvx ty check
+      - run: uvx vulture
+      - run: uvx --from import-linter lint-imports
+      - run: uvx deptry .
+      - name: py-slop (advisory)
+        continue-on-error: true
+        run: uvx --from py-slop py-slop check $(find factory coordinator dashboard tests -name '*.py')

@@ -1,0 +1,36 @@
+# Run via prek (Rust drop-in for pre-commit): `prek run --all-files`.
+# Every hook shells out to uvx so versions track PyPI, same as CI.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check --fix
+        entry: uvx ruff check --fix --force-exclude
+        language: system
+        types_or: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: uvx ruff format --force-exclude
+        language: system
+        types_or: [python]
+      - id: ty
+        name: ty check
+        entry: uvx ty check
+        language: system
+        pass_filenames: false
+      - id: vulture
+        name: vulture
+        entry: uvx vulture
+        language: system
+        pass_filenames: false
+      - id: import-linter
+        name: lint-imports
+        entry: uvx --from import-linter lint-imports
+        language: system
+        pass_filenames: false
+      - id: deptry
+        name: deptry
+        entry: uvx deptry .
+        language: system
+        pass_filenames: false
+      # py-slop is advisory: it reports in CI but doesn't block commits.
