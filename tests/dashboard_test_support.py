@@ -4,10 +4,9 @@
 A stub `ssh` binary pattern-matches the single remote command string the
 Runner builds and serves canned receipt/meta + zeroshot payloads; every
 invocation is logged to $SSH_LOG for assertions. Control-side verbs are
-stubbed by pointing dashboard.COORDINATOR_PY at a logging python script.
+stubbed by pointing FACTORY_DASHBOARD_COORDINATOR at a logging python script.
 The coordinator.db fixture uses the real SCHEMA so column drift fails here.
 """
-import importlib.util
 import json
 import os
 import re
@@ -24,14 +23,9 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-# Load dashboard.py by path: `dashboard` is also the package this test lives
-# in, so a plain `import dashboard` binds the package, not the module.
-_spec = importlib.util.spec_from_file_location(
-    "dashboard_app", Path(__file__).parent / "dashboard.py")
-dashboard = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(dashboard)
+import factory.dashboard.dashboard as dashboard
 
-from coordinator.coordinator import SCHEMA, Config  # noqa: E402
+from factory.control.coordinator import SCHEMA, Config  # noqa: E402
 
 STUB_SSH = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -196,8 +190,6 @@ class Server:
         self.coord_log = tmp / "coord.log"
         stub_coord = tmp / "coordinator.py"
         stub_coord.write_text(STUB_COORD)
-        self._old_coord_py = dashboard.COORDINATOR_PY
-        dashboard.COORDINATOR_PY = stub_coord
         seed_db(tmp / "coordinator.db")
         (tmp / "empty-env").write_text("")
 
@@ -210,6 +202,7 @@ class Server:
             "FACTORY_ALLOWED_REPO": "o/r",
             "SSH_LOG": str(self.ssh_log),
             "COORD_LOG": str(self.coord_log),
+            "FACTORY_DASHBOARD_COORDINATOR": str(stub_coord),
         }
         self._saved = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
@@ -249,7 +242,6 @@ class Server:
         return a
 
     def close(self) -> None:
-        dashboard.COORDINATOR_PY = self._old_coord_py
         self.srv.shutdown()
         for k, v in self._saved.items():
             if v is None:

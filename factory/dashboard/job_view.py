@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
-from libexec import factory_status as factory_job
-from .dashboard_assets import LOG_JS
-from .dashboard_render import badge, button, esc, hidden, link
+from factory.worker import status as worker_status
+from .assets import LOG_JS
+from .render import badge, button, esc, hidden, link
 
 
 def job_detail(j, job_id, detail, nonce):
@@ -83,9 +83,9 @@ def job_detail(j, job_id, detail, nonce):
             )
         else:
             st = detail.status
-            phase = factory_job.extract_phase(st)
-            term = factory_job.terminal_result(st)
-            urls = factory_job.collect_urls(st)
+            phase = worker_status.extract_phase(st)
+            term = worker_status.terminal_result(st)
+            urls = worker_status.collect_urls(st)
             run_html += (
                 f"<h2>run <span class='mut'>{esc(run_id)}</span>"
                 f"</h2><dl class='kv'>"
@@ -93,9 +93,9 @@ def job_detail(j, job_id, detail, nonce):
             )
             if term is not None:
                 run_html += (
-                    f"<dt>terminal</dt><dd>{esc(factory_job.term_text(term))}</dd>"
+                    f"<dt>terminal</dt><dd>{esc(worker_status.term_text(term))}</dd>"
                 )
-            lin = factory_job.get_lineage(st)
+            lin = worker_status.get_lineage(st)
             if lin.get("resumedFrom") or lin.get("successorRunId"):
                 run_html += (
                     f"<dt>lineage</dt><dd>"
@@ -201,10 +201,10 @@ def _run_outcome(st) -> str:
     """The terminal result decomposed: who rejected/accepted and why,
     which node crashes were recorded, cost, recoverability — the
     merit-vs-infrastructure answer `failed (review_failed)` hides."""
-    verdicts = factory_job.verifier_verdicts(st)
-    failures = factory_job.node_failures(st)
-    usage = factory_job.token_usage(st)
-    recov = factory_job.recoverable(st)
+    verdicts = worker_status.verifier_verdicts(st)
+    failures = worker_status.node_failures(st)
+    usage = worker_status.token_usage(st)
+    recov = worker_status.recoverable(st)
     if not (verdicts or failures or usage):
         return ""
     out = "<h2>run outcome</h2>"
@@ -230,7 +230,7 @@ def _run_outcome(st) -> str:
             f"tokens {_tokens(usage.get('inputTokens'))} in / "
             f"{_tokens(usage.get('outputTokens'))} out / "
             f"{_tokens(usage.get('cacheReadInputTokens'))} cache-read")
-    rev = factory_job.source_revision(st)
+    rev = worker_status.source_revision(st)
     if rev:
         meta.append(f"base <code>{esc(rev[:12])}</code>")
     if recov:

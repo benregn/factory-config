@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from coordinator.factory_transport import FactoryError, TransientError
+from factory.control.transport import FactoryError, TransientError
 
 
 @dataclass

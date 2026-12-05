@@ -18,8 +18,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
+from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
 from test_support import *  # noqa: F403
@@ -42,15 +41,13 @@ class CoordinatorHarness(unittest.TestCase):
         bins = root / "bin"
         bins.mkdir()
         # Worker-side tools: the fake ssh routes `factory status/observe/
-        # stop/done` through the REAL libexec/factory_job.py with these on
+        # stop/done` through the REAL factory.worker.job with these on
         # PATH — both sides consume the same code the fixtures exercise.
         stub_bins = root / "remote-bin"
         stub_bins.mkdir()
         write_exe(stub_bins / "zeroshot", FAKE_ZEROSHOT)
         write_exe(stub_bins / "gh", FAKE_GH_DONE)
         write_exe(stub_bins / "git", FAKE_GIT)
-        impl = Path(__file__).parent.parent / "libexec" / "factory_job.py"
-        turn_impl = Path(__file__).parent.parent / "libexec" / "factory_turn.py"
         factory_home = Path(__file__).parent.parent
         self.ssh_log = root / "ssh.log"
         self.gh_log = root / "gh.log"
@@ -66,9 +63,7 @@ class CoordinatorHarness(unittest.TestCase):
             gh_bin=write_exe(bins / "gh", FAKE_GH),
             ssh_bin=write_exe(
                 bins / "ssh",
-                FAKE_SSH.replace("@FACTORY_JOB@", str(impl))
-                        .replace("@FACTORY_TURN@", str(turn_impl))
-                        .replace("@FACTORY_HOME@", str(factory_home))
+                FAKE_SSH.replace("@FACTORY_HOME@", str(factory_home))
                         .replace("@STUB_BIN@", str(stub_bins))),
             mint_bin=write_exe(bins / "mint", FAKE_MINT),
             app_id="1", installation_id="2", app_key="/k",

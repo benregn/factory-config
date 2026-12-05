@@ -6,7 +6,7 @@ class FactoryJobContractTest(unittest.TestCase):
 
     def test_projection_compatibility_api(self):
         code = ("from pathlib import Path; "
-                "from libexec.factory_job import Ctx, build_observation; "
+                "from factory.worker.job import Ctx, build_observation; "
                 "p = Path('/nonexistent'); "
                 "print(build_observation(p, Ctx(p))['contract'])")
         result = subprocess.run([sys.executable, '-c', code], cwd=REPO,
@@ -30,6 +30,7 @@ class FactoryJobContractTest(unittest.TestCase):
         (self.state / "secrets" / "github-token").write_text("fake-token")
         self.env = {
             "PATH": f"{bins}:{os.environ['PATH']}",
+            "PYTHONPATH": str(REPO),
             "HOME": str(root / "nohome"),
             "FACTORY_STATE_DIR": str(self.state),
             "FACTORY_WORK_ROOT": str(self.work),
@@ -73,7 +74,7 @@ class FactoryJobContractTest(unittest.TestCase):
     def _verb(self, verb: str, *args: str,
               **extra_env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(IMPL), verb, *args],
+            [sys.executable, "-m", IMPL, verb, *args],
             capture_output=True, text=True,
             env={**self.env, **extra_env})
 

@@ -380,7 +380,7 @@ run_control python3 -c 'import sys
 for path in sys.argv[1:]:
     with open(path, "rb") as source:
         compile(source.read(), path, "exec")
-' coordinator/coordinator.py dashboard/dashboard.py \
+' factory/control/coordinator.py factory/dashboard/dashboard.py \
   || fail 'control profile or service entrypoint check failed; check the revision, Nix, and cache configuration'
 app_ready=0
 if [[ -n ${config[FACTORY_APP_ID]-} && -n ${config[FACTORY_APP_INSTALLATION_ID]-} && -r ${config[FACTORY_APP_KEY]:-} ]]; then
@@ -442,8 +442,8 @@ UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p -- "$UNIT_DIR"
 owned_file "$UNIT_DIR/$UNIT"
 owned_file "$UNIT_DIR/$DASH_UNIT"
-render_unit 'Factory coordinator (durable intake + reconciliation)' coordinator/coordinator.py loop > "$WORK/$UNIT"
-render_unit 'Factory dashboard (loopback web overview)' dashboard/dashboard.py > "$WORK/$DASH_UNIT"
+render_unit 'Factory coordinator (durable intake + reconciliation)' '-m factory.control.coordinator' loop > "$WORK/$UNIT"
+render_unit 'Factory dashboard (loopback web overview)' '-m factory.dashboard.dashboard' > "$WORK/$DASH_UNIT"
 write_file "$UNIT_DIR/$UNIT" 644 < "$WORK/$UNIT"
 write_file "$UNIT_DIR/$DASH_UNIT" 644 < "$WORK/$DASH_UNIT"
 

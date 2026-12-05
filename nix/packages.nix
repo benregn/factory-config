@@ -274,7 +274,7 @@ let
         ../bin/factory
         ../bin/factory-git-credential
         ../docs
-        (lib.fileset.fileFilter (file: file.hasExt "py") ../libexec)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ../factory)
         ../resources
         ../runtime
       ];
@@ -285,7 +285,7 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p $out/bin $out/share/factory
-      cp -R resources runtime docs libexec $out/share/factory/
+      cp -R resources runtime docs factory $out/share/factory/
       mkdir -p $out/share/factory/resources/extensions/pi-devin
       tar -xzf ${piDevinTarball} -C $out/share/factory/resources/extensions/pi-devin --strip-components=1
       cp README.md $out/share/factory/README.md
@@ -304,24 +304,27 @@ let
       test -f $out/share/factory/runtime/pi.json.in
       test -f $out/share/factory/resources/extensions/common.ts
       test -f $out/share/factory/resources/extensions/pi-devin/dist/index.js
-      test -f $out/share/factory/libexec/factory_job.py
-      test -f $out/share/factory/libexec/factory_resources.py
-      test -f $out/share/factory/libexec/factory_locks.py
-      test -f $out/share/factory/libexec/factory_files.py
-      test -f $out/share/factory/libexec/factory_status.py
-      test -f $out/share/factory/libexec/factory_observation.py
-      test -f $out/share/factory/libexec/factory_done.py
+      test -f $out/share/factory/factory/worker/job.py
+      test -f $out/share/factory/factory/worker/turn.py
+      test -f $out/share/factory/factory/worker/resources.py
+      test -f $out/share/factory/factory/worker/locks.py
+      test -f $out/share/factory/factory/worker/files.py
+      test -f $out/share/factory/factory/worker/status.py
+      test -f $out/share/factory/factory/worker/observation.py
+      test -f $out/share/factory/factory/worker/done.py
+      test -f $out/share/factory/factory/control/coordinator.py
+      test -f $out/share/factory/factory/dashboard/dashboard.py
       # Run from outside the source tree; a missing job is an expected error.
       mkdir -p "$TMPDIR/override" "$TMPDIR/elsewhere"
-      cp $out/share/factory/libexec/*.py "$TMPDIR/override/"
-      (cd "$TMPDIR/elsewhere" && unset FACTORY_JOB_IMPL && HOME="$TMPDIR" \
+      cp -R $out/share/factory/factory "$TMPDIR/override/factory"
+      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" \
         "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1 && exit 1
       grep -F 'is not a factory job directory' "$TMPDIR/worker.out" >/dev/null
-      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_JOB_IMPL="$TMPDIR/override/factory_job.py" \
+      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_IMPL="$TMPDIR/override" \
         "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1 && exit 1
       grep -F 'is not a factory job directory' "$TMPDIR/worker.out" >/dev/null
-      printf 'print("override-dispatched")\n' > "$TMPDIR/override/sentinel.py"
-      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_JOB_IMPL="$TMPDIR/override/sentinel.py" \
+      printf 'print("override-dispatched")\n' > "$TMPDIR/override/factory/worker/job.py"
+      (cd "$TMPDIR/elsewhere" && HOME="$TMPDIR" FACTORY_IMPL="$TMPDIR/override" \
         "$out/bin/factory" observe "$TMPDIR/no-such-job") >"$TMPDIR/worker.out" 2>&1
       grep -qx 'override-dispatched' "$TMPDIR/worker.out"
       ${pkgs.jq}/bin/jq -e . $out/share/factory/runtime/pi.json.in >/dev/null

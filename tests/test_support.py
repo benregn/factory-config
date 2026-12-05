@@ -18,9 +18,8 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
 from worker_test_stubs import FAKE_GH_DONE, FAKE_ZEROSHOT  # noqa: E402
-from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
+from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
 # The fake worker always admits run id "run-42"; its delivery head is the
@@ -137,7 +136,7 @@ EOF
     printf 'PASS rework submitted\n  run id:         %s\n' "$rid" ;;
 
   *factory\ turn*)
-    # The turn verbs run the REAL libexec/factory_turn.py against the fake
+    # The turn verbs run the REAL factory.worker.turn against the fake
     # remote FS — stdin (the freeze) flows straight through. Stub zeroshot
     # and git from $STUB_BIN keep the network and the executor out of it.
     # `.terminal`/`.status` sentinels in the turn dir steer the run verdict
@@ -164,6 +163,7 @@ EOF
       FACTORY_STATE_DIR="$R/home/.local/state/factory" \
       FACTORY_WORK_ROOT="$R/home/factory-work" \
       FACTORY_HOME="@FACTORY_HOME@" \
+      PYTHONPATH="@FACTORY_HOME@" \
       FACTORY_REPLAY_BUDGET=3 \
       FACTORY_TURN_STOP_TRIES=2 FACTORY_TURN_STOP_SECONDS=0.01 \
       ZS_RUN_MODE="${ZS_RUN_MODE:-}" \
@@ -172,10 +172,10 @@ EOF
       STUB_FAIL="${STUB_FAIL:-}" \
       GIT_LOG="${GIT_LOG:-$R/git.log}" \
       PI_PROVIDER="${PI_PROVIDER:-openai}" PI_MODEL="${PI_MODEL:-test-model}" \
-      python3 "@FACTORY_TURN@" "$verb" $t < "$stdin_file" ;;
+      python3 -m factory.worker.turn "$verb" $t < "$stdin_file" ;;
 
   *factory\ status*|*factory\ observe*|*factory\ stop*|*factory\ done*)
-    # The job-record verbs run the REAL implementation module against the
+    # The job-record verbs run the REAL implementation package against the
     # fake remote FS — the same file bin/factory delegates to — with the
     # stub zeroshot/gh from $STUB_BIN on PATH.
     verb="$(printf '%s' "$remote" \
@@ -194,10 +194,11 @@ EOF
     rid="$(grep -o '"runId": *"[^"]*"' "$j/receipt.json" 2>/dev/null | cut -d'"' -f4)"
     dh="$(grep -o '"deliveryHead": *"[^"]*"' "$j/meta.json" 2>/dev/null | cut -d'"' -f4)"
     if [ -z "$dh" ] && [ -n "$rid" ]; then
-      dh="$(python3 "@FACTORY_JOB@" delivery-head "$rid")"
+      dh="$(PYTHONPATH="@FACTORY_HOME@" python3 -m factory.worker.job delivery-head "$rid")"
     fi
     mkdir -p "$R/zsdb"
     env -i PATH="@STUB_BIN@:$PATH" \
+      PYTHONPATH="@FACTORY_HOME@" \
       FACTORY_STATE_DIR="$R/home/.local/state/factory" \
       FACTORY_WORK_ROOT="$R/home/factory-work" \
       FACTORY_STOP_POLL_TRIES=3 FACTORY_STOP_POLL_SECONDS=0.05 \
@@ -206,7 +207,7 @@ EOF
       ZS_STOP_LANDS="${ZS_STOP_LANDS:-1}" \
       GH_PR_STATE="${GH_PR_STATE:-MERGED}" GH_PR_HEAD="${GH_PR_HEAD:-$dh}" \
       GH_TOKEN="fake-token" \
-      python3 "@FACTORY_JOB@" "$verb" "$j" ;;
+      python3 -m factory.worker.job "$verb" "$j" ;;
 
   *) echo "fake-ssh: unhandled remote: $remote" >&2; exit 2 ;;
 esac

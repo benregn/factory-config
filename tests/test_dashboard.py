@@ -1,17 +1,14 @@
-if __package__:
-    from .dashboard_test_support import *  # noqa: F403
-else:
-    from dashboard_test_support import *  # noqa: F403
+from dashboard_test_support import *  # noqa: F403
 import sqlite3
 import subprocess
 
 class DashboardReadViewsTest(DashboardHarness):
     def test_dashboard_modules_import_from_repo_root(self):
-        modules = ("dashboard_actions", "dashboard_assets", "dashboard_job_view",
-                   "dashboard_render", "dashboard_views",
-                   "dashboard_worker_reads", "dashboard")
+        modules = ("actions", "assets", "job_view",
+                   "render", "views",
+                   "worker_reads", "dashboard")
         code = ("import sys; before = list(sys.path); "
-                + "; ".join(f"import dashboard.{name}" for name in modules)
+                + "; ".join(f"import factory.dashboard.{name}" for name in modules)
                 + "; assert sys.path == before, (before, sys.path)")
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
@@ -20,16 +17,20 @@ class DashboardReadViewsTest(DashboardHarness):
                                 env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_script_starts_from_another_directory(self):
-        script = Path(__file__).resolve().parent / "dashboard.py"
+    def test_module_starts_from_another_directory(self):
+        """The service entry point is `-m factory.dashboard.dashboard`: cwd-
+        independent as long as the package is importable (PYTHONPATH here;
+        the systemd unit's WorkingDirectory provides it in deployment)."""
+        package_parent = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as tmp:
             env = os.environ.copy()
-            env.pop("PYTHONPATH", None)
+            env["PYTHONPATH"] = str(package_parent)
             env.update(FACTORY_DASHBOARD_HOST="127.0.0.1",
                        FACTORY_DASHBOARD_PORT="0",
                        FACTORY_CONTROL_ENV=str(Path(tmp) / "no-env"))
             with self.assertRaises(subprocess.TimeoutExpired) as stopped:
-                subprocess.run([sys.executable, "-u", str(script)], cwd=tmp,
+                subprocess.run([sys.executable, "-u", "-m", "factory.dashboard.dashboard"],
+                               cwd=tmp,
                                env=env, capture_output=True, timeout=2)
             self.assertIn(b"factory dashboard on http://127.0.0.1:0",
                           stopped.exception.stdout or b"")

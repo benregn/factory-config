@@ -9,11 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-if __package__:
-    from .factory_files import _atomic_json, _json_file, utcnow
-else:
-    from factory_files import _atomic_json, _json_file, utcnow
-
+from .files import _atomic_json, _json_file, utcnow
 def _pid_alive(pid: Any) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False

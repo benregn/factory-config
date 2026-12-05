@@ -15,7 +15,7 @@ plus verb plumbing for bin/factory and tests:
 
     turn-render-input INPUT_JSON        -> graph input {stage, task} on stdout
 
-The receipt discipline mirrors libexec/factory_job.py in miniature: the
+The receipt discipline mirrors factory.worker.job in miniature: the
 submission is frozen into zeroshot.argv0 BEFORE submit, a lost submit reply
 leaves a 'submitting' receipt that observe reconciles by replaying the exact
 frozen argv (the executor dedups by submission key, so at most one run ever
@@ -27,15 +27,9 @@ stdlib only, same discipline as coordinator/coordinator.py.
 """
 from __future__ import annotations
 
-if __package__:
-    from .factory_files import _atomic_json, _json_file, _json_maybe, parse_iso, utcnow
-    from .factory_locks import lock_acquire, lock_release
-    from .factory_status import run_terminal, terminal_result, term_text
-else:
-    from factory_files import _atomic_json, _json_file, _json_maybe, parse_iso, utcnow
-    from factory_locks import lock_acquire, lock_release
-    from factory_status import run_terminal, terminal_result, term_text
-
+from .files import _atomic_json, _json_file, _json_maybe, parse_iso, utcnow
+from .locks import lock_acquire, lock_release
+from .status import run_terminal, terminal_result, term_text
 import json
 import os
 import re
