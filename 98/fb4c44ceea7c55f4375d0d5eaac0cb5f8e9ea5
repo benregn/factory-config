@@ -1,0 +1,20 @@
+docs/persistence-module-design.md
+  s_578fdc4ef9cbb2::t_661e1f5a4812f5 1-3,11-189
+  s_578fdc4ef9cbb2::t_e8fa5962d59dd9 4-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "98fb4c44ceea7c55f4375d0d5eaac0cb5f8e9ea5",
+  "prompts": {},
+  "sessions": {
+    "s_578fdc4ef9cbb2": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24662-05ba-75ab-862e-6fd0dcbb4419",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
