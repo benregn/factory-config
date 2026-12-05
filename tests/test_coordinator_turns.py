@@ -9,8 +9,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import State, iso, utcnow  # noqa: E402
+from factory.control.coordinator import State, iso, utcnow  # noqa: E402
 from coordinator_test_support import CoordinatorHarness  # noqa: E402
 
 

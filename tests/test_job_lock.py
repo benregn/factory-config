@@ -26,7 +26,7 @@ class JobLockTest(unittest.TestCase):
 
     def _verb(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(IMPL), *args],
+            [sys.executable, "-m", IMPL, *args],
             capture_output=True, text=True, env=self.env)
 
     def _job_lock(self, *args: str) -> subprocess.CompletedProcess:
@@ -65,7 +65,7 @@ class JobLockTest(unittest.TestCase):
             fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
             lock.mkdir()
             contender = subprocess.Popen(
-                [sys.executable, str(IMPL), "ws-lock", str(self.ws),
+                [sys.executable, "-m", IMPL, "ws-lock", str(self.ws),
                  "acquire", "--verb=stage", f"--pid={os.getpid()}"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 env=self.env)

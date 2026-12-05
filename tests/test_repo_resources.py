@@ -14,7 +14,7 @@ class RepoResourcesTest(unittest.TestCase):
 
     def _resolve(self):
         return subprocess.run(
-            [sys.executable, str(IMPL), "repo-resources", str(self.ws)],
+            [sys.executable, "-m", IMPL, "repo-resources", str(self.ws)],
             capture_output=True, text=True)
 
     def _skill(self, rel: str, frontmatter: str = "") -> Path:
@@ -253,7 +253,7 @@ class RepoResourcesTest(unittest.TestCase):
 
     def test_missing_workspace_fails(self):
         p = subprocess.run(
-            [sys.executable, str(IMPL), "repo-resources",
+            [sys.executable, "-m", IMPL, "repo-resources",
              str(self.ws / "gone")],
             capture_output=True, text=True)
         self.assertEqual(p.returncode, 1)

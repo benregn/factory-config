@@ -6,15 +6,9 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from .factory_files import _json_file, parse_iso, utcnow
-    from .factory_status import (_PR_URL_RE, collect_urls, delivery_head_branch,
-                                 extract_phase, get_lineage, terminal_result, term_text)
-else:
-    from factory_files import _json_file, parse_iso, utcnow
-    from factory_status import (_PR_URL_RE, collect_urls, delivery_head_branch,
-                                extract_phase, get_lineage, terminal_result, term_text)
-
+from .files import _json_file, parse_iso, utcnow
+from .status import (_PR_URL_RE, collect_urls, delivery_head_branch,
+                             extract_phase, get_lineage, terminal_result, term_text)
 CONTRACT = "factory.job/v1"
 _TERM_BAD = re.compile(r"(?i)fail|stop|cancel|abort|error")
 

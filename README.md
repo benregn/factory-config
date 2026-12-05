@@ -10,16 +10,17 @@ factory-config/
   devenv.nix / devenv.yaml / devenv.lock   # selects the factory or control environment
   profiles/factory/devenv.nix              # defines profiles.factory; importing does not activate it
   profiles/control/devenv.nix              # defines profiles.control (coordinator host: python314, gh, ssh, sqlite)
-  coordinator/coordinator.py               # durable intake + reconciliation service (control VM)
-  coordinator/test_*.py                    # stdlib unittest suites, stub worker/gh
-  dashboard/dashboard.py                   # loopback web overview + guarded actions (control VM)
+  factory/                                 # the one Python package, shipped whole to both VMs
+    worker/job.py                          # job-record verbs: status / observe / stop / done
+                                           # (+ the factory.job/v1 machine contract)
+    worker/turn.py                         # planning-turn verbs: turn / turn-observe / turn-stop
+                                           # (+ the factory.turn/v1 machine contract)
+    control/coordinator.py                 # durable intake + reconciliation service (control VM)
+    dashboard/dashboard.py                 # loopback web overview + guarded actions (control VM)
+  tests/                                   # stdlib unittest suites, stub worker/gh — one discovery root
   nix/packages.nix                         # pinned zeroshot 17.5.0, pi 1.7.0, tools 0.1.0, devin 3000.15.14, devin-2api 0.18.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
-  libexec/factory_job.py                   # job-record verbs: status / observe / stop / done
-                                           # (+ the factory.job/v1 machine contract)
-  libexec/factory_turn.py                  # planning-turn verbs: turn / turn-observe / turn-stop
-                                           # (+ the factory.turn/v1 machine contract)
   runtime/factory-turn.graph.json          # the single-agent-node scoping/planning turn graph
   runtime/pi-turn.json.in                  # turn runtime plan template (no checkpoints, no delivery)
   resources/skills/factory-scoping/        # the scoping stage skill (owns the issue body)
@@ -41,19 +42,15 @@ factory-config/
 
 ## Tests
 
-Run each discovery root explicitly; root-level unittest discovery finds only
-the dashboard suite:
+One discovery root, run from the repository root:
 
 ```sh
 python3 -m unittest discover -s tests -q
-python3 -m unittest discover -s dashboard -q
-python3 -m unittest discover -s coordinator -q
 ```
 
-The worker's `FACTORY_JOB_IMPL` override points to an entry script. When
-using an override from this version, deploy all accompanying `factory_*.py`
-modules alongside it; a copy of only `factory_job.py` is no longer a
-self-contained worker.
+The worker's `FACTORY_IMPL` override points to a directory containing the
+`factory` package. The package always ships whole — there is no partial
+worker copy to get wrong.
 
 ## Design invariants
 

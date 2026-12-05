@@ -77,7 +77,7 @@ points there — you can remove the home-dir original afterward.
    boot enablement unchanged. Watch `journalctl --user -fu factory-coordinator`.
    Reach the dashboard via `ssh -L 7878:localhost:7878 <control-vm>`
    (`docs/dashboard.md`).
-4. Smoke: run `coordinator.py list` inside the control profile (see below).
+4. Smoke: run `python3 -m factory.control.coordinator list` inside the control profile (see below).
 
 Bootstrap does not grant Nix daemon trust or edit system SSH configuration.
 If the control profile needs a binary cache, ask the VM administrator to
@@ -103,7 +103,7 @@ then delete its `~/.config/factory-control/clone-credential-helper` and expired
 
 |             | control VM (`factory-control`)                | worker VM (`factory-runner`)            |
 | ----------- | --------------------------------------------- | --------------------------------------- |
-| Runs        | `coordinator.py loop` (systemd user service)  | `factory` verbs, only when ssh'd        |
+| Runs        | `python3 -m factory.control.coordinator loop` (systemd user service)  | `factory` verbs, only when ssh'd        |
 | Holds       | coordinator DB, App **private key**, env file | minted hourly App tokens, job checkouts |
 | Never holds | job checkouts, run state                      | the App private key                     |
 
@@ -126,7 +126,7 @@ Job checkouts `~/factory-work/<REPO>-issue-N-aM` and receipts
 the coordinator reads them, never the reverse.
 
 The read channel is the versioned machine contract: the coordinator calls
-`factory observe <job-dir>` (implemented by `libexec/factory_job.py`, the
+`factory observe <job-dir>` (implemented by `factory.worker.job`, the
 same module `factory status|stop|done` delegate to — `bin/factory` keeps
 environment entry and bootstrap). `observe` performs the exact reconcile
 `status` does — a `submitting` receipt replays the frozen `zeroshot.argv0`,
@@ -151,7 +151,7 @@ journalctl  --user -fu  factory-coordinator.service
 ```
 
 The unit runs
-`devenv --profile control shell -- python3 coordinator/coordinator.py loop`
+`devenv --profile control shell -- python3 -m factory.control.coordinator loop`
 with `EnvironmentFile=~/.config/factory-control/env` and
 `Restart=always`. Linger (`loginctl show-user "$USER" -p Linger` → `yes`)
 keeps it alive across logout; bootstrap sets it.
@@ -268,9 +268,9 @@ Each poll also logs one summary line — `intake: N labeled — M queued,
 ```sh
 cd ~/factory-control/factory-config
 devenv --profile control shell -- \
-  python3 coordinator/coordinator.py enqueue https://github.com/OWNER/REPO/issues/N
+  python3 -m factory.control.coordinator enqueue https://github.com/OWNER/REPO/issues/N
 devenv --profile control shell -- \
-  python3 coordinator/coordinator.py enqueue <url> --attempt 2   # explicit retry
+  python3 -m factory.control.coordinator enqueue <url> --attempt 2   # explicit retry
 ```
 
 ## Operator commands
@@ -281,14 +281,16 @@ CLI verbs load `~/.config/factory-control/env` for unset variables, so
 manual commands see the same configuration as the service (real env
 wins; `FACTORY_CONTROL_ENV` overrides the file path):
 
+All verbs run as `python3 -m factory.control.coordinator <verb>` from the checkout.
+
 | Command                | Does                                                                                |
 | ---------------------- | ----------------------------------------------------------------------------------- |
-| `coordinator.py list`  | Job table: state, attempt, key, PR.                                                 |
-| `coordinator.py tick`  | One full reconciliation pass (poll→claim→advance→reconcile→deadlines→review→flush). |
-| `coordinator.py poll`  | One intake poll, ignoring the interval.                                             |
-| `coordinator.py flush` | Post pending outbox comments now.                                                   |
-| `coordinator.py loop`  | Tick forever — what the unit runs.                                                  |
-| `coordinator.py init`  | Create DB/schema (bootstrap's smoke does this implicitly).                          |
+| `list`  | Job table: state, attempt, key, PR.                                                 |
+| `tick`  | One full reconciliation pass (poll→claim→advance→reconcile→deadlines→review→flush). |
+| `poll`  | One intake poll, ignoring the interval.                                             |
+| `flush`  | Post pending outbox comments now.                                                   |
+| `loop`  | Tick forever — what the unit runs.                                                  |
+| `init`  | Create DB/schema (bootstrap's smoke does this implicitly).                          |
 
 Direct DB inspection: `sqlite3 ~/.local/state/factory-control/coordinator.db
 'select * from jobs;'` — the `sqlite3` CLI is in the control profile.
@@ -557,7 +559,7 @@ ssh -o BatchMode=yes <worker> 'cd ~/factory-work/_driver && \
   ~/.nix-profile/bin/devenv --profile factory shell factory doctor'
 
 # intake without a label (dry): manual enqueue of a closed issue, then
-devenv --profile control shell -- python3 coordinator/coordinator.py list
+devenv --profile control shell -- python3 -m factory.control.coordinator list
 ```
 
 ## Deliberately absent (phase fence)

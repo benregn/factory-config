@@ -18,8 +18,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
+from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
 from test_support import *  # noqa: F403
@@ -64,6 +63,7 @@ class FactoryRunEnvTest(unittest.TestCase):
         # nonexistent file so a developer's real worker config can't leak in.
         self.env = {
             "PATH": f"{bins}:{os.environ['PATH']}",
+            "PYTHONPATH": str(Path(__file__).parent.parent),
             "HOME": os.environ["HOME"],
             "FACTORY_STATE_DIR": str(self.state),
             "FACTORY_HOME": str(self.factory_home),
@@ -173,7 +173,7 @@ class FactoryRunEnvTest(unittest.TestCase):
         checkout.parent.mkdir()
         self.checkout.rename(checkout)
         subprocess.run(
-            [sys.executable, str(self.factory.parent.parent / "libexec/factory_job.py"),
+            [sys.executable, "-m", "factory.worker.job",
              "ws-lock", str(checkout), "acquire", "--verb=run", f"--pid={os.getpid()}"],
             check=True, capture_output=True, env=env)
         p = subprocess.run(

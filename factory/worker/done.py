@@ -1,6 +1,6 @@
 """Guarded completion, evidence archiving and cleanup for a worker job.
 
-The CLI owns the arguments and the target (libexec/factory_job.py's
+The CLI owns the arguments and the target (factory.worker.job's
 `cmd_done`); this module owns the sweep itself: the job lock, the receipt
 binding check, the run/lineage/delivery gates, and the archive + cleanup.
 The external operations it needs (running the executor, querying GitHub,
@@ -18,19 +18,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-if __package__:
-    from .factory_files import (_json_file, _json_maybe, _ledger_run_id,
-                                utcnow)
-    from .factory_locks import lock_acquire, lock_release
-    from .factory_status import (_PR_URL_RE, collect_urls, delivery_head_branch,
-                                 extract_phase, get_lineage, run_terminal)
-else:
-    from factory_files import (_json_file, _json_maybe, _ledger_run_id, utcnow)
-    from factory_locks import lock_acquire, lock_release
-    from factory_status import (_PR_URL_RE, collect_urls, delivery_head_branch,
-                                extract_phase, get_lineage, run_terminal)
-
-
+from .files import (_json_file, _json_maybe, _ledger_run_id,
+                            utcnow)
+from .locks import lock_acquire, lock_release
+from .status import (_PR_URL_RE, collect_urls, delivery_head_branch,
+                             extract_phase, get_lineage, run_terminal)
 def complete_job(job: Path, *, expect: str | None, force: bool, archive: bool,
                  keep_checkout: bool, dry_run: bool, out: Any,
                  lock_name: str, state_dir: Path, work_root: Path,

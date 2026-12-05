@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # factory — environment entry + bootstrap for the software factory. The
 # job-record verbs (status/observe/stop/done) delegate to the stdlib-Python
-# implementation module at $FACTORY_HOME/libexec/factory_job.py.
+# implementation package at $FACTORY_HOME/factory/.
 #
 #   factory doctor [--smoke]   check tools, checkout, state, auth, resources
 #   factory done JOB_DIR       archive + remove a terminal job's leftovers
@@ -242,20 +242,26 @@ factory_token() {
 
 # Job-record implementation: the durable contract — receipt writes, the
 # submission replay, run-status interpretation, the delivery-head contract,
-# and the post-review sweep — lives in the stdlib-Python module
-# libexec/factory_job.py (shipped under $FACTORY_HOME). Bash keeps
-# environment entry and bootstrap: config, doctor, stage, run.
+# and the post-review sweep — lives in the stdlib-Python package `factory`
+# (shipped whole under $FACTORY_HOME). Bash keeps environment entry and
+# bootstrap: config, doctor, stage, run.
 #   FACTORY_PYTHON overrides the interpreter (tests); @FACTORY_PYTHON@ is
-# substituted to the pinned interpreter at package time.
+#   substituted to the pinned interpreter at package time.
+#   FACTORY_IMPL overrides the package-parent directory — point it at a
+#   directory containing the factory package to iterate on a worker without
+#   rebuilding the nix package.
 FACTORY_PYTHON="${FACTORY_PYTHON:-@FACTORY_PYTHON@}"
 have "$FACTORY_PYTHON" || FACTORY_PYTHON=python3
-FACTORY_JOB="${FACTORY_JOB_IMPL:-$FACTORY_HOME/libexec/factory_job.py}"
-if [ ! -f "$FACTORY_JOB" ]; then
-  FACTORY_JOB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libexec/factory_job.py"
+FACTORY_IMPL="${FACTORY_IMPL:-$FACTORY_HOME}"
+if [ ! -d "$FACTORY_IMPL/factory" ]; then
+  FACTORY_IMPL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
+fimpl() {
+  [ -d "$FACTORY_IMPL/factory" ] || fail "implementation package not found under $FACTORY_IMPL"
+  PYTHONPATH="$FACTORY_IMPL${PYTHONPATH:+:$PYTHONPATH}" "$FACTORY_PYTHON" -m "factory.worker.$1" "${@:2}"
+}
 fjob() {
-  [ -f "$FACTORY_JOB" ] || fail "implementation module not found at $FACTORY_JOB"
-  "$FACTORY_PYTHON" "$FACTORY_JOB" "$@"
+  fimpl job "$@"
 }
 # Contract writers delegated to the module — one writer owns the record.
 receipt_state() { fjob receipt-state "$@"; }
@@ -263,15 +269,9 @@ record_delivery_head() { fjob record-delivery-head "$@"; }
 extract_run_id() { fjob extract-run-id "$1"; }
 
 # Turn-record implementation: the planning-turn primitives (dispatch,
-# observe, stop) live in libexec/factory_turn.py — same stdlib discipline,
-# shipped under $FACTORY_HOME.
-FACTORY_TURN="${FACTORY_TURN_IMPL:-$FACTORY_HOME/libexec/factory_turn.py}"
-if [ ! -f "$FACTORY_TURN" ]; then
-  FACTORY_TURN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libexec/factory_turn.py"
-fi
+# observe, stop) live in the same package — factory.worker.turn.
 fturn() {
-  [ -f "$FACTORY_TURN" ] || fail "turn implementation module not found at $FACTORY_TURN"
-  "$FACTORY_PYTHON" "$FACTORY_TURN" "$@"
+  fimpl turn "$@"
 }
 
 # Job-scoped locking (replaces the machine-wide `active` marker): the run
@@ -1617,7 +1617,7 @@ ensure_services() {
 
 # -------------------------------------------- status / stop / done ---------
 # The receipt/cleanup verbs are implemented by the job module — see
-# libexec/factory_job.py. `observe` is the machine-readable observation
+# factory.worker.job. `observe` is the machine-readable observation
 # command (factory.job/v1 JSON); `status` stays the operator render,
 # `status --json` is an observe alias. All three share one reconcile.
 

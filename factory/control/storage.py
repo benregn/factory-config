@@ -8,11 +8,7 @@ from typing import Any
 EVENT_KEEP = 2000  # events rows retained; also the dashboard's read bound,
                    # so its collapse sees the whole retained history
 
-if __package__:
-    from .factory_models import Job, State, iso, utcnow
-else:
-    from factory_models import Job, State, iso, utcnow
-
+from .models import Job, State, iso, utcnow
 SCHEMA = """\
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;

@@ -5,7 +5,7 @@ read-only worker snapshot plus zeroshot run detail behind it, and the
 operator actions (`stop`, `done`, `observe`, `zeroshot resume`,
 `enqueue`) as confirm-then-run buttons.
 
-`dashboard/dashboard.py` and its support modules use only the Python standard
+`factory/dashboard/` and its support modules use only the Python standard
 library. It reads `coordinator.db` **read-only**,
 reaches the worker through the same one-ssh-argv path the coordinator
 uses, and never writes the DB, never puts issue text on a command line.
@@ -14,7 +14,7 @@ uses, and never writes the DB, never puts issue text on a command line.
 
 ```sh
 cd ~/factory-control/factory-config
-devenv --profile control shell -- python3 dashboard/dashboard.py
+devenv --profile control shell -- python3 -m factory.dashboard.dashboard
 # factory dashboard on http://127.0.0.1:7878 (db ..., worker ...)
 
 # from your laptop:
@@ -107,7 +107,7 @@ the verb's stdout/stderr.
 | Resume   | `zeroshot resume RUN --from-checkpoint CP --discard-workspace-changes`  |
 | Stop     | `factory stop JOB_DIR --expect-run=RUN` (worker)                        |
 | Observe  | `factory observe JOB_DIR` (worker — reconciles, may replay)             |
-| Enqueue  | `coordinator.py enqueue ISSUE_URL` (allowlisted repo only)              |
+| Enqueue  | `python3 -m factory.control.coordinator enqueue ISSUE_URL` (allowlisted repo only) |
 
 Guarded stop (`--expect-run`) also judges the result by the stopped run's
 own `zeroshot status` and **skips the receipt reconcile** — a receipt the
@@ -154,4 +154,4 @@ fills unset vars), plus:
 | `FACTORY_DASHBOARD_PORT`     | `7878`      | bind port                  |
 | `FACTORY_DASHBOARD_REFRESH`  | `15`        | overview auto-refresh (s)  |
 | `FACTORY_DASHBOARD_LOG_TIMEOUT` | `10`     | `zeroshot logs` window (s) |
-| `FACTORY_DASHBOARD_COORDINATOR` | `coordinator/coordinator.py` beside `dashboard/` | script run for `enqueue` |
+| `FACTORY_DASHBOARD_COORDINATOR` | unset — verbs run as `-m factory.control.coordinator` | script override run for `enqueue` |

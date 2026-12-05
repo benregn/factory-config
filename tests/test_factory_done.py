@@ -22,6 +22,7 @@ class FactoryJobDoneTest(unittest.TestCase):
         (self.state / "secrets" / "github-token").write_text("fake-token")
         self.env = {
             "PATH": f"{bins}:{os.environ['PATH']}",
+            "PYTHONPATH": str(REPO),
             "HOME": str(root / "nohome"),
             "FACTORY_STATE_DIR": str(self.state),
             "FACTORY_WORK_ROOT": str(self.work),
@@ -62,7 +63,7 @@ class FactoryJobDoneTest(unittest.TestCase):
     def _done(self, job: Path, *args: str,
               **extra_env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(IMPL), "done", str(job), *args],
+            [sys.executable, "-m", IMPL, "done", str(job), *args],
             capture_output=True, text=True,
             env={**self.env, **extra_env})
 
@@ -70,7 +71,7 @@ class FactoryJobDoneTest(unittest.TestCase):
                    **extra_env: str) -> subprocess.CompletedProcess:
         """`factory done` without a job dir — the CLI's own selection."""
         return subprocess.run(
-            [sys.executable, str(IMPL), "done", *args],
+            [sys.executable, "-m", IMPL, "done", *args],
             capture_output=True, text=True,
             env={**self.env, **extra_env})
 
@@ -359,7 +360,7 @@ class FactoryJobDoneTest(unittest.TestCase):
     def _lc(self, job: Path, *args: str,
             **extra_env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(IMPL), "lineage-check", str(job), *args],
+            [sys.executable, "-m", IMPL, "lineage-check", str(job), *args],
             capture_output=True, text=True,
             env={**self.env, **extra_env})
 

@@ -18,8 +18,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
+from factory.control.coordinator import (Config, Coordinator, State, iso, utcnow,  # noqa: E402
                          delivery_head_branch, parse_iso)
 
 from test_support import *  # noqa: F403
@@ -46,6 +45,7 @@ class FactoryStatusReplayTest(unittest.TestCase):
         (self.state / "secrets/github-token").write_text("fake-token")
         self.env = {
             "PATH": f"{bins}:{os.environ['PATH']}",
+            "PYTHONPATH": str(Path(__file__).parent.parent),
             "HOME": os.environ["HOME"],
             "FACTORY_STATE_DIR": str(self.state),
             "FACTORY_HOME": str(root / "home"),

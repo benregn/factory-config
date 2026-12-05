@@ -67,25 +67,14 @@ whose truth is merely unclear. `status --json` is an alias.
 """
 from __future__ import annotations
 
-if __package__:
-    from .factory_done import complete_job
-    from .factory_observation import CONTRACT, build_observation as _build_observation
-    from .factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
-                                 run_terminal, terminal_result, term_text)
-    from .factory_resources import cmd_repo_resources
-    from .factory_files import (_atomic_json, _json_file, _json_maybe,
-                                _ledger_run_id, parse_iso, utcnow)
-    from .factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
-else:
-    from factory_done import complete_job
-    from factory_observation import CONTRACT, build_observation as _build_observation
-    from factory_status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
-                                run_terminal, terminal_result, term_text)
-    from factory_resources import cmd_repo_resources
-    from factory_files import (_atomic_json, _json_file, _json_maybe,
-                               _ledger_run_id, parse_iso, utcnow)
-    from factory_locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
-
+from .done import complete_job
+from .observation import CONTRACT, build_observation as _build_observation
+from .status import (_PR_URL_RE, delivery_head_branch, collect_urls, extract_phase, get_lineage,
+                             run_terminal, terminal_result, term_text)
+from .resources import cmd_repo_resources
+from .files import (_atomic_json, _json_file, _json_maybe,
+                            _ledger_run_id, parse_iso, utcnow)
+from .locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 import hashlib
 import json
 import os
