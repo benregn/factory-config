@@ -1,0 +1,117 @@
+factory/worker/locks.py
+  s_d6afb2a3974266::t_387b703e4979d3 9,42
+pyproject.toml
+  s_d6afb2a3974266::t_82956c8443ac4e 37-39
+  s_d6afb2a3974266::t_fe8d0694e86450 44-47
+tests/test_bootstrap_control.py
+  s_d6afb2a3974266::t_d3e718dc5ef39b 60-62
+  s_d6afb2a3974266::t_94604f908ec0ea 13-14,182
+factory/dashboard/dashboard.py
+  s_d6afb2a3974266::t_15786f3f29cff5 96-97
+  s_d6afb2a3974266::t_356b9750149375 58,98-99,283-287,313,316-319,340,358-359,364,401,565,571
+factory/worker/done.py
+  s_d6afb2a3974266::t_91d4b2215002b4 192-194
+tests/test_coordinator_review.py
+  s_d6afb2a3974266::t_e09717ddd202bd 433-435
+  s_d6afb2a3974266::t_83c736db171aa2 1-3,6-7,216,395
+tests/test_factory_done.py
+  s_d6afb2a3974266::t_98a11e19cd8e80 133-135,138
+  s_d6afb2a3974266::t_f14bdd4388d9b0 1-6,9,93,103,136-137,444
+tests/test_factory_job.py
+  s_d6afb2a3974266::t_7fbeae6dcf0ab5 130-131
+  s_d6afb2a3974266::t_0b8baf94869f0c 22-26,110
+  s_d6afb2a3974266::t_a9ec7ba22d7388 1-6,8,132-133
+factory/control/coordinator.py
+  s_d6afb2a3974266::t_f6462143cd185b 208,898,1521-1522,1597-1601,1810,1885
+  s_d6afb2a3974266::t_b7c3b9b7a322c6 800,806,1052-1053
+  s_d6afb2a3974266::t_a1c2206e9e963b 259-261,339-343,396,1216-1220,1222-1226,1338-1341,1359-1362,1484-1487,1900-1905
+factory/dashboard/views.py
+  s_d6afb2a3974266::t_e51c1da7fe7c8c 112,125
+tests/test_coordinator.py
+  s_d6afb2a3974266::t_7b80ae6449e5c4 243,280,343,382
+  s_d6afb2a3974266::t_bf55294976e56f 65-67
+  s_d6afb2a3974266::t_edeb400acbc89e 1-3,6-7,99,395
+factory/worker/observation.py
+  s_d6afb2a3974266::t_f05e0ca02064f7 71,136-137,140
+  s_d6afb2a3974266::t_24503610ceaa6e 65-68
+tests/test_dashboard_actions.py
+  s_d6afb2a3974266::t_aaf2ac0c7e1aa8 160
+  s_d6afb2a3974266::t_2b68896d9b15d0 83,87,145
+factory/worker/resources.py
+  s_d6afb2a3974266::t_82dd3bd504869b 38-39,89,225,289
+tests/test_devin_pilot.py
+  s_d6afb2a3974266::t_e0f2b7506355cd 112
+  s_d6afb2a3974266::t_5456addac04a43 81,85,120,129,140
+  s_d6afb2a3974266::t_98fc828dd790a5 33
+tests/test_dashboard.py
+  s_d6afb2a3974266::t_065b0a197f0d04 218
+  s_d6afb2a3974266::t_582b3a484fbd12 1,4,33,57,152,161,168,191-197,312
+contrib/devin-pilot.py
+  s_d6afb2a3974266::t_e25e2f5511d615 95-96
+  s_d6afb2a3974266::t_0164b75e947b44 191
+  s_d6afb2a3974266::t_49c1e7f9411ff4 107-110
+tests/test_repo_resources.py
+  s_d6afb2a3974266::t_fce600e388d2cf 231
+  s_d6afb2a3974266::t_7d4669086cf66a 1-7,27,286
+tests/factory_job_test_support.py
+  s_d6afb2a3974266::t_94ddd7e828fab9 18-19
+  s_d6afb2a3974266::t_13770ddbc0d5b3 16-17,20
+factory/dashboard/actions.py
+  s_d6afb2a3974266::t_ecbe8b7353791d 92
+factory/control/storage.py
+  s_d6afb2a3974266::t_10ac35abe56792 9-10,140
+factory/dashboard/job_view.py
+  s_d6afb2a3974266::t_4f2ff218d9fb40 31-35,44
+factory/control/transport.py
+  s_d6afb2a3974266::t_c34e45bbfd7cc3 63,159,188
+factory/dashboard/worker_reads.py
+  s_d6afb2a3974266::t_188425889f1f7a 83-87
+factory/worker/files.py
+  s_d6afb2a3974266::t_31bfcef908a27d 18-21
+factory/worker/job.py
+  s_d6afb2a3974266::t_db98834407137e 169,869,1075
+factory/worker/turn.py
+  s_d6afb2a3974266::t_e5708122a38f65 105,410,505,737,865
+tests/coordinator_test_support.py
+  s_d6afb2a3974266::t_77c2ec4714f3fd 15,18,164,251,275,292
+tests/dashboard_test_support.py
+  s_d6afb2a3974266::t_9e55cae9a84862 293,317,359-361
+tests/test_bootstrap_vm.py
+  s_d6afb2a3974266::t_1801cf2a81b67b 12,25-35,111
+tests/test_coordinator_intake.py
+  s_d6afb2a3974266::t_60cadfc07d8eef 2,6-7,49-51,87,216,263,285-289,293-297
+tests/test_coordinator_outbox.py
+  s_d6afb2a3974266::t_545e835849e11d 21-26
+tests/test_coordinator_turns.py
+  s_d6afb2a3974266::t_0334d0ae530e36 259,366,434,456,936-938,944-946,1094
+tests/test_factory_rework_env.py
+  s_d6afb2a3974266::t_243b3afe95511d 20,121,136
+tests/test_factory_run_env.py
+  s_d6afb2a3974266::t_5914457d73d91d 20,99,147,149,154,159,164,186,215,256,419
+tests/test_factory_status_replay.py
+  s_d6afb2a3974266::t_b365b420771f42 19,76,169,228
+tests/test_fixture_import.py
+  s_d6afb2a3974266::t_56fee88e5a79d2 34
+tests/test_job_lock.py
+  s_d6afb2a3974266::t_d8e1c36ff09a14 3-8,41
+tests/test_update_vms.py
+  s_d6afb2a3974266::t_079eb6978716e1 1-7,115,154,292
+tests/test_update_vms_audit.py
+  s_d6afb2a3974266::t_34a82063368f82 154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dd10c982367bb2e365de56be777762a484169f3c",
+  "prompts": {},
+  "sessions": {
+    "s_d6afb2a3974266": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "08499931-935f-473a-937e-93ae1eaaffd8",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
