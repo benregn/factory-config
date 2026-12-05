@@ -1,0 +1,19 @@
+.git-blame-ignore-revs
+  s_d6afb2a3974266::t_1e7599c088fa43 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "12b82c7488d5cb6b5d34bb7eff21b08db638e630",
+  "prompts": {},
+  "sessions": {
+    "s_d6afb2a3974266": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "08499931-935f-473a-937e-93ae1eaaffd8",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
