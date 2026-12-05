@@ -1,0 +1,24 @@
+pyproject.toml
+  s_d6afb2a3974266::t_988c8021e6dd54 1-29,38-61
+  s_d6afb2a3974266::t_c79f1e7f0dd861 30-37
+.pre-commit-config.yaml
+  s_d6afb2a3974266::t_bab15e8aeeb4cb 1-36
+.github/workflows/lint.yml
+  s_d6afb2a3974266::t_37819732f1d3d6 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f31ab521d3dfc9de041663cd5f3532484ca23ec5",
+  "prompts": {},
+  "sessions": {
+    "s_d6afb2a3974266": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "08499931-935f-473a-937e-93ae1eaaffd8",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
