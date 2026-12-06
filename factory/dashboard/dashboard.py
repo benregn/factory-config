@@ -70,13 +70,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from factory.control.coordinator import (
-    EVENT_KEEP,
     IN_FLIGHT_STATES,
     Config,
     FactoryError,
     Runner,
     TransientError,
 )
+from factory.control.storage import EVENT_KEEP
 from factory.worker.job import extract_run_id
 
 from . import worker_reads

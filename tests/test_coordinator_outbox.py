@@ -27,5 +27,5 @@ class CoordinatorOutboxTest(CoordinatorHarness):
         ]
         self.assertEqual(len(posts), 1)  # one comment created
         self.assertGreaterEqual(len(patches), 1)  # later updates PATCH it
-        job = self.coord.db.jobs_in(State.AWAITING_REVIEW)[0]
+        job = self.coord.db.jobs_in_states(State.AWAITING_REVIEW)[0]
         self.assertEqual(job.status_comment_id, 555)

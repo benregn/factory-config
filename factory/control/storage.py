@@ -15,7 +15,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from .models import Job, State, col, columns_of, decode_row, encode_value, iso, utcnow
+from .models import (
+    PRE_IMPLEMENTATION,
+    Job,
+    State,
+    col,
+    columns_of,
+    decode_row,
+    encode_value,
+    iso,
+    utcnow,
+)
 
 EVENT_KEEP = 2000  # events rows retained; also the dashboard's read bound,
 # so its collapse sees the whole retained history
@@ -97,18 +107,96 @@ class Database:
                     self.conn.execute(f"ALTER TABLE {cls.__table__} ADD COLUMN {c.ddl}")
             self.conn.commit()
 
+    # ------------------------------------------------------------- reads --
+    # Parameterized reads — states and ids are domain terms; SQL never
+    # crosses the boundary.
+
     def get(self, job_id: int) -> Job:
         return Job.from_row(
             self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         )
 
-    def jobs_in(self, *states: State) -> list[Job]:
+    def jobs_in_states(self, *states: State) -> list[Job]:
         marks = ",".join("?" * len(states))
         rows = self.conn.execute(
             f"SELECT * FROM jobs WHERE state IN ({marks}) ORDER BY id",
             [str(s) for s in states],
         ).fetchall()
         return [Job.from_row(r) for r in rows]
+
+    def job_for_issue(self, repo: str, issue_number: int) -> Job | None:
+        """The issue's latest attempt, or None."""
+        row = self.conn.execute(
+            "SELECT * FROM jobs WHERE repo = ? AND issue_number = ?"
+            " ORDER BY attempt DESC LIMIT 1",
+            (repo, issue_number),
+        ).fetchone()
+        return Job.from_row(row) if row else None
+
+    def pre_implementation_rows(self, repo: str) -> list[Job]:
+        """The repo's rows still owned by issue labels: scoping, planning,
+        parked."""
+        rows = self.conn.execute(
+            "SELECT * FROM jobs WHERE repo = ? AND state IN (?, ?, ?) ORDER BY id",
+            (repo, *[str(s) for s in PRE_IMPLEMENTATION]),
+        ).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def open_pr_siblings(self, job: Job) -> list[int]:
+        """pr_numbers of the job's siblings whose PRs are open on the repo
+        (publishing/awaiting-review) — the `_overlap_note` read."""
+        rows = self.conn.execute(
+            "SELECT pr_number FROM jobs"
+            " WHERE repo = ? AND id != ? AND pr_number IS NOT NULL"
+            "   AND state IN (?, ?)",
+            (job.repo, job.id, str(State.PUBLISHING), str(State.AWAITING_REVIEW)),
+        ).fetchall()
+        return [r["pr_number"] for r in rows]
+
+    def report_rows(self) -> list[dict]:
+        """The `factory list` projection — a narrow read, dicts not Jobs."""
+        return [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT submission_key, state, run_id, pr_number, updated_at,"
+                " fail_reason FROM jobs ORDER BY id"
+            ).fetchall()
+        ]
+
+    # The dashboard's read-only surface: full rows as dicts.
+    def all_jobs(self) -> list[dict]:
+        return [
+            dict(r)
+            for r in self.conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+        ]
+
+    def pending_outbox_count(self) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) n FROM outbox WHERE posted_at IS NULL"
+        ).fetchone()["n"]
+
+    def recent_events(self, limit: int = EVENT_KEEP) -> list[dict]:
+        """The journal mirror, newest first, bounded by retention."""
+        return [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT at, line FROM events ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        ]
+
+    # ------------------------------------------------------------ events --
+
+    def record_event(self, line: str) -> None:
+        """Insert + retention trim, one commit."""
+        self.conn.execute(
+            "INSERT INTO events (at, line) VALUES (?,?)", (iso(utcnow()), line)
+        )
+        self.conn.execute(
+            "DELETE FROM events WHERE id NOT IN"
+            " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
+            (EVENT_KEEP,),
+        )
+        self.conn.commit()
 
     def update(self, job: Job, **fields: Any) -> Job:
         """Write field values (encoded through the column codecs), stamp
