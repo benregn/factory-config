@@ -1,0 +1,28 @@
+prek.toml
+  s_3ce2f56f63dd32::t_27f583d8b27f43 34-58
+  s_3ce2f56f63dd32::t_bb3879a7761c00 7-15,19,21-22,26,28-29,33,59
+  s_3ce2f56f63dd32::t_7dc96eae130451 4-6
+  s_3ce2f56f63dd32::t_02d683aa3f7162 16-18
+  s_3ce2f56f63dd32::t_926ecf066d928a 20
+  s_3ce2f56f63dd32::t_d4793a06e0b781 23-25
+  s_3ce2f56f63dd32::t_8ee7ca4cc87671 27
+  s_3ce2f56f63dd32::t_cff8f72af7cdad 30-32
+  s_3ce2f56f63dd32::t_d998e95efc1adb 60-62
+  s_3ce2f56f63dd32::t_f35fbcde03a398 1-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c846afeebfca3714000772aa7069f67f56125fdf",
+  "prompts": {},
+  "sessions": {
+    "s_3ce2f56f63dd32": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24ac4-03ad-7460-b5d7-a3ee6946d74d",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
