@@ -69,14 +69,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from factory.control.coordinator import (
-    IN_FLIGHT_STATES,
-    Config,
-    FactoryError,
-    Runner,
-    TransientError,
-)
-from factory.control.storage import EVENT_KEEP
+from factory.control.config import Config
+from factory.control.models import IN_FLIGHT_STATES
+from factory.control.storage import EVENT_KEEP, Database
+from factory.control.transport import FactoryError, Runner, TransientError
 from factory.worker.job import extract_run_id
 
 from . import worker_reads
@@ -155,6 +151,13 @@ class Cache:
 class Dash:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
+        # The storage read surface, mode=ro — WAL lets us read beside the
+        # live writer. A missing/unopenable DB degrades to empty reads,
+        # not a dead dashboard.
+        try:
+            self.db: Database | None = Database(cfg.db_path, readonly=True)
+        except sqlite3.Error:
+            self.db = None
         self.runner = DashRunner(cfg)
         self.cache = Cache()
         self.actions = ActionQueue()
@@ -172,28 +175,17 @@ class Dash:
     def confirm_take(self, token: str) -> dict | None:
         return self._confirmations.take(token)
 
-    # -- coordinator.db, read-only: WAL lets us read beside the live service.
-    def db(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(f"file:{self.cfg.db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        return conn
-
+    # -- coordinator.db via the storage read surface (full rows as
+    # dicts, mode=ro): WAL lets us read beside the live service.
     def jobs(self) -> list[dict]:
         try:
-            with self.db() as c:
-                return [
-                    dict(r)
-                    for r in c.execute("SELECT * FROM jobs ORDER BY id").fetchall()
-                ]
+            return self.db.all_jobs() if self.db else []
         except sqlite3.Error:
             return []
 
     def outbox_pending(self) -> int:
         try:
-            with self.db() as c:
-                return c.execute(
-                    "SELECT COUNT(*) n FROM outbox WHERE posted_at IS NULL"
-                ).fetchone()["n"]
+            return self.db.pending_outbox_count() if self.db else 0
         except sqlite3.Error:
             return 0
 
@@ -203,21 +195,13 @@ class Dash:
         shorter window would hide earlier decisions behind idle repeats.
         The table is absent on a DB that predates it — empty, not an error."""
         try:
-            with self.db() as c:
-                return [
-                    dict(r)
-                    for r in c.execute(
-                        "SELECT at, line FROM events ORDER BY id DESC LIMIT ?", (limit,)
-                    ).fetchall()
-                ]
+            return self.db.recent_events(limit) if self.db else []
         except sqlite3.Error:
             return []
 
     def job(self, job_id: int) -> dict | None:
         try:
-            with self.db() as c:
-                r = c.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-                return dict(r) if r else None
+            return self.db.job_row(job_id) if self.db else None
         except sqlite3.Error:
             return None
 

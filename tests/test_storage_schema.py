@@ -145,13 +145,13 @@ class SchemaShapeTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_fresh_schema_matches_expectation(self):
-        self.assertEqual(_shape(self.db.conn, "jobs"), EXPECTED_JOBS)
-        self.assertEqual(_shape(self.db.conn, "outbox"), EXPECTED_OUTBOX)
-        self.assertEqual(_shape(self.db.conn, "events"), EXPECTED_EVENTS)
+        self.assertEqual(_shape(self.db._conn, "jobs"), EXPECTED_JOBS)
+        self.assertEqual(_shape(self.db._conn, "outbox"), EXPECTED_OUTBOX)
+        self.assertEqual(_shape(self.db._conn, "events"), EXPECTED_EVENTS)
 
     def test_dead_columns_stay_dead(self):
         for dead in ("tracker", "successor_of"):
-            self.assertNotIn(dead, _shape(self.db.conn, "jobs"))
+            self.assertNotIn(dead, _shape(self.db._conn, "jobs"))
         self.assertNotIn("tracker", SCHEMA)
         self.assertNotIn("successor_of", SCHEMA)
 
@@ -166,14 +166,14 @@ class SchemaShapeTest(unittest.TestCase):
         conn.close()
 
         db = Database(path)
-        shape = _shape(db.conn, "jobs")
+        shape = _shape(db._conn, "jobs")
         for name, spec in EXPECTED_JOBS.items():
             self.assertEqual(shape[name], spec, f"jobs.{name} drifted on a legacy DB")
         # Dead columns were never dropped — they ride along inertly.
         self.assertIn("tracker", shape)
         self.assertIn("successor_of", shape)
         for tbl, expected in (("outbox", EXPECTED_OUTBOX), ("events", EXPECTED_EVENTS)):
-            shape = _shape(db.conn, tbl)
+            shape = _shape(db._conn, tbl)
             for name, spec in expected.items():
                 self.assertEqual(shape[name], spec, f"{tbl}.{name} drifted")
 

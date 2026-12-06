@@ -105,19 +105,16 @@ class DashboardActionsTest(DashboardHarness):
         nonce = self.srv.dash.nonce
         code, body = self.srv.post({"action": "stop", "job_id": "1", "nonce": nonce})
         token = self.confirm_token(body)
-        conn = sqlite3.connect(self.srv.tmp / "coordinator.db")
+        db = self.srv.tmp / "coordinator.db"
         try:
-            conn.execute("UPDATE jobs SET job_dir='~/MOVED' WHERE id=1")
-            conn.commit()
+            set_job_fields(db, 1, job_dir="~/MOVED")
             code, body = self.srv.post(
                 {"nonce": nonce, "confirmed": "1", "confirm_id": token}
             )
             self.assertEqual(code, 400)
             self.assertIn("stale", body)
         finally:
-            conn.execute("UPDATE jobs SET job_dir='~/fake/job' WHERE id=1")
-            conn.commit()
-            conn.close()
+            set_job_fields(db, 1, job_dir="~/fake/job")
 
     def test_observe_is_explicit_action(self):
         nonce = self.srv.dash.nonce
@@ -152,17 +149,14 @@ class DashboardActionsTest(DashboardHarness):
         the remote receipt guard alone can't see it."""
         fields = {"action": "resume", "job_id": "1", "checkpoint": "cp-2"}
         _, _, fn, _ = dashboard.build_action(self.srv.dash, fields, None)
-        conn = sqlite3.connect(self.srv.tmp / "coordinator.db")
+        db = self.srv.tmp / "coordinator.db"
         try:
-            conn.execute("UPDATE jobs SET run_id='run-zz' WHERE id=1")
-            conn.commit()
+            set_job_fields(db, 1, run_id="run-zz")
             with self.assertRaises(ValueError) as ctx:
                 fn()  # ty: ignore[not-callable] — thunk type is opaque to ty
             self.assertIn("drift", str(ctx.exception))
         finally:
-            conn.execute("UPDATE jobs SET run_id='run-42' WHERE id=1")
-            conn.commit()
-            conn.close()
+            set_job_fields(db, 1, run_id="run-42")
 
     def test_resume_requires_checkpoint(self):
         code, _ = self.srv.post(

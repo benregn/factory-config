@@ -6,28 +6,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from storage_test_support import (
+    insert_job,
+    insert_outbox_row,
+    outbox_bodies,
+    outbox_rows,
+    set_fields,
+    unpost_outbox,
+)
+
 from factory.control.models import Job
 from factory.control.outbox import Outbox, status_marker, turn_marker
 from factory.control.storage import Database
 from factory.control.transport import TransientError
-
-
-def _insert_job(db, **over):
-    vals = {
-        "repo": "o/r",
-        "issue_number": 1,
-        "issue_url": "https://github.com/o/r/issues/1",
-        "attempt": 1,
-        "submission_key": "o-r-issue-1-a1",
-        "state": "queued",
-        "created_at": "2026-01-01T00:00:00+00:00",
-        "updated_at": "2026-01-01T00:00:00+00:00",
-    } | over
-    cols = ", ".join(vals)
-    return db.conn.execute(
-        f"INSERT INTO jobs ({cols}) VALUES ({','.join('?' * len(vals))})",
-        list(vals.values()),
-    ).lastrowid
 
 
 class _StubPoster:
@@ -72,7 +63,7 @@ class OutboxTest(unittest.TestCase):
         self.outbox = Outbox(self.db)
         self.poster = _StubPoster()
         self.logs: list[str] = []
-        self.job = self.db.get(_insert_job(self.db))
+        self.job = insert_job(self.db)
         self.probes: list[str] = []
 
     def tearDown(self):
@@ -86,19 +77,12 @@ class OutboxTest(unittest.TestCase):
         self.outbox.flush(self.poster, self._probe, self.logs.append)
 
     def _pending(self, kind=None):
-        q = "SELECT * FROM outbox WHERE posted_at IS NULL"
-        args = []
-        if kind:
-            q += " AND kind = ?"
-            args.append(kind)
-        return self.db.conn.execute(q, args).fetchall()
+        return outbox_rows(self.db, kind=kind, pending=True)
 
     # ---------------------------------------------------------------- enqueue
     def test_enqueue_status_embeds_the_marker(self):
         self.outbox.enqueue_status(self.job, "factory: queued")
-        body = self.db.conn.execute("SELECT comment_body FROM outbox").fetchone()[
-            "comment_body"
-        ]
+        body = outbox_bodies(self.db)[0]
         self.assertTrue(
             body.startswith(f"<!-- factory-status:{self.job.submission_key} -->")
         )
@@ -126,8 +110,7 @@ class OutboxTest(unittest.TestCase):
         double-post."""
         self.outbox.enqueue_turn_comment(self.job, "k-t1", "the answer")
         self._flush()  # remote copy exists; now lose the local commit
-        self.db.conn.execute("UPDATE outbox SET posted_at = NULL")
-        self.db.conn.commit()
+        unpost_outbox(self.db)
         self.poster.calls.clear()
         self._flush()
         self.assertEqual(self.poster.calls, [])  # nothing re-posted
@@ -135,9 +118,7 @@ class OutboxTest(unittest.TestCase):
         self.assertIn("reconciled", self.logs[-1])
 
     def test_failed_turn_post_blocks_later_rows_same_job(self):
-        other = self.db.get(
-            _insert_job(self.db, issue_number=2, submission_key="o-r-issue-2-a1")
-        )
+        other = insert_job(self.db, issue_number=2, submission_key="o-r-issue-2-a1")
         self.outbox.enqueue_turn_comment(self.job, "k-t1", "first")
         self.outbox.enqueue_turn_comment(self.job, "k-t2", "second")
         self.outbox.enqueue_turn_comment(other, "k-t3", "other job")
@@ -195,10 +176,9 @@ class OutboxTest(unittest.TestCase):
         latest body lands by PATCH — no second status comment, ever."""
         self.outbox.enqueue_status(self.job, "original")
         self._flush()  # remote copy exists with the marker…
-        self.db.conn.execute(
-            "UPDATE jobs SET status_comment_id = NULL WHERE id = ?", (self.job.id,)
-        )
-        self.db.conn.commit()  # …but the local bookkeeping lost it
+        set_fields(
+            self.db, self.job, status_comment_id=None
+        )  # …but the local bookkeeping lost it
         self.outbox.enqueue_status(self.job, "latest")
         self.poster.calls.clear()
         self._flush()
@@ -212,11 +192,7 @@ class OutboxTest(unittest.TestCase):
     def test_legacy_unmarked_row_posts_marked(self):
         """A pre-fix DB's pending status row has no marker — flush adds
         one so the remote copy stays findable from then on."""
-        self.db.conn.execute(
-            "INSERT INTO outbox (job_id, comment_body) VALUES (?,?)",
-            (self.job.id, "factory: plain old row"),
-        )
-        self.db.conn.commit()
+        insert_outbox_row(self.db, self.job, "factory: plain old row")
         self._flush()
         self.assertTrue(self.poster.remote[0][1].startswith(status_marker(self.job)))
 

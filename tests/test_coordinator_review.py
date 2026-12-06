@@ -2,6 +2,7 @@ import tarfile
 from datetime import timedelta
 
 from coordinator_test_support import *
+from storage_test_support import set_fields
 
 from factory.control.models import iso, utcnow
 
@@ -138,11 +139,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         # claimed — inconclusive, not a match and not an absence.
         job = self.enqueue()
         self.coord.tick()
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET run_id = NULL, delivery_head = NULL WHERE id = ?",
-            (job.id,),
-        )
-        self.coord.db.conn.commit()
+        set_fields(self.coord.db, job, run_id=None, delivery_head=None)
         (self.remote_job(job) / "receipt.json").write_text(
             json.dumps({"state": "terminal", "note": "terminal: finished"})
         )
@@ -330,10 +327,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
     def test_rework_bound_reached_needs_decision(self):
         job = self.drive_to_review16()
         self.coord.tick()
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET rework_count = 3 WHERE id = ?", (job.id,)
-        )
-        self.coord.db.conn.commit()
+        set_fields(self.coord.db, job, rework_count=3)
         self.set_feedback(issue_comments=[self.fb(7)])
         self.coord.tick()
         job = self.refresh(job)
@@ -372,16 +366,13 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.tick()
         # Force REWORKING with the OLD run id still in the receipt (submit
         # issued, reply lost, nothing bound) and an expired submit window.
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET state='reworking', rework_started_at=?, "
-            " rework_pending_cursor=? WHERE id = ?",
-            (
-                iso(utcnow() - timedelta(seconds=7200)),
-                '{"reviews":0,"pull":0,"issue":7}',
-                job.id,
-            ),
+        set_fields(
+            self.coord.db,
+            job,
+            state=State.REWORKING,
+            rework_started_at=iso(utcnow() - timedelta(seconds=7200)),
+            rework_pending_cursor={"reviews": 0, "pull": 0, "issue": 7},
         )
-        self.coord.db.conn.commit()
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.NEEDS_DECISION)

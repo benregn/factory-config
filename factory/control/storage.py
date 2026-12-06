@@ -90,22 +90,45 @@ SCHEMA = "\n".join(
 
 
 class Database:
-    def __init__(self, path: Path) -> None:
+    """The single writer's handle. `readonly` is the dashboard's mode=ro
+    consumer: no schema pass (derivation is the writer's job), and the
+    connect raises sqlite3.Error on a missing file — the caller decides
+    whether that is fatal."""
+
+    def __init__(self, path: Path, *, readonly: bool = False) -> None:
+        if readonly:
+            # check_same_thread=False: the dashboard's handler threads share
+            # this reader conn — WAL reads on a writeless handle are safe.
+            self._conn = sqlite3.connect(
+                f"file:{path}?mode=ro", uri=True, check_same_thread=False
+            )
+            self._conn.row_factory = sqlite3.Row
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
+        self._conn = sqlite3.connect(path)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(SCHEMA)
         # Ensure-columns: CREATE is a no-op on existing DBs, so every
         # derived column a table lacks is ALTERed in with the same spec.
         for cls in _ROW_TYPES:
             have = {
                 r["name"]
-                for r in self.conn.execute(f"PRAGMA table_info({cls.__table__})")
+                for r in self._conn.execute(f"PRAGMA table_info({cls.__table__})")
             }
             for c in columns_of(cls):
                 if c.name not in have:
-                    self.conn.execute(f"ALTER TABLE {cls.__table__} ADD COLUMN {c.ddl}")
-            self.conn.commit()
+                    self._conn.execute(
+                        f"ALTER TABLE {cls.__table__} ADD COLUMN {c.ddl}"
+                    )
+            self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def rollback(self) -> None:
+        """Clear a failed statement's pending transaction — the caller-side
+        best-effort swallow's only cleanup."""
+        self._conn.rollback()
 
     # ------------------------------------------------------------- reads --
     # Parameterized reads — states and ids are domain terms; SQL never
@@ -113,12 +136,12 @@ class Database:
 
     def get(self, job_id: int) -> Job:
         return Job.from_row(
-            self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         )
 
     def jobs_in_states(self, *states: State) -> list[Job]:
         marks = ",".join("?" * len(states))
-        rows = self.conn.execute(
+        rows = self._conn.execute(
             f"SELECT * FROM jobs WHERE state IN ({marks}) ORDER BY id",
             [str(s) for s in states],
         ).fetchall()
@@ -126,7 +149,7 @@ class Database:
 
     def job_for_issue(self, repo: str, issue_number: int) -> Job | None:
         """The issue's latest attempt, or None."""
-        row = self.conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM jobs WHERE repo = ? AND issue_number = ?"
             " ORDER BY attempt DESC LIMIT 1",
             (repo, issue_number),
@@ -136,7 +159,7 @@ class Database:
     def pre_implementation_rows(self, repo: str) -> list[Job]:
         """The repo's rows still owned by issue labels: scoping, planning,
         parked."""
-        rows = self.conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM jobs WHERE repo = ? AND state IN (?, ?, ?) ORDER BY id",
             (repo, *[str(s) for s in PRE_IMPLEMENTATION]),
         ).fetchall()
@@ -145,7 +168,7 @@ class Database:
     def open_pr_siblings(self, job: Job) -> list[int]:
         """pr_numbers of the job's siblings whose PRs are open on the repo
         (publishing/awaiting-review) — the `_overlap_note` read."""
-        rows = self.conn.execute(
+        rows = self._conn.execute(
             "SELECT pr_number FROM jobs"
             " WHERE repo = ? AND id != ? AND pr_number IS NOT NULL"
             "   AND state IN (?, ?)",
@@ -157,21 +180,25 @@ class Database:
         """The `factory list` projection — a narrow read, dicts not Jobs."""
         return [
             dict(r)
-            for r in self.conn.execute(
+            for r in self._conn.execute(
                 "SELECT submission_key, state, run_id, pr_number, updated_at,"
                 " fail_reason FROM jobs ORDER BY id"
             ).fetchall()
         ]
 
     # The dashboard's read-only surface: full rows as dicts.
+    def job_row(self, job_id: int) -> dict | None:
+        r = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return dict(r) if r else None
+
     def all_jobs(self) -> list[dict]:
         return [
             dict(r)
-            for r in self.conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+            for r in self._conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
         ]
 
     def pending_outbox_count(self) -> int:
-        return self.conn.execute(
+        return self._conn.execute(
             "SELECT COUNT(*) n FROM outbox WHERE posted_at IS NULL"
         ).fetchone()["n"]
 
@@ -179,7 +206,7 @@ class Database:
         """The journal mirror, newest first, bounded by retention."""
         return [
             dict(r)
-            for r in self.conn.execute(
+            for r in self._conn.execute(
                 "SELECT at, line FROM events ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         ]
@@ -188,7 +215,7 @@ class Database:
 
     def next_attempt(self, repo: str, issue_number: int) -> int:
         """Allocate the issue's next attempt number."""
-        return self.conn.execute(
+        return self._conn.execute(
             "SELECT COALESCE(MAX(attempt), 0) + 1 AS a"
             " FROM jobs WHERE repo = ? AND issue_number = ?",
             (repo, issue_number),
@@ -212,7 +239,7 @@ class Database:
         """Insert the row; attempt-dependent naming (submission_key,
         workspace, branch, job_dir) is the caller's vocabulary."""
         now = iso(utcnow())
-        cur = self.conn.execute(
+        cur = self._conn.execute(
             """INSERT INTO jobs (issue_node_id, repo, issue_number, issue_url,
                content_digest, attempt, submission_key, state, workspace,
                branch, job_dir, created_at, updated_at)
@@ -233,7 +260,7 @@ class Database:
                 now,
             ),
         )
-        self.conn.commit()
+        self._conn.commit()
         assert cur.lastrowid is not None  # sqlite always sets it after INSERT
         return self.get(cur.lastrowid)
 
@@ -241,33 +268,33 @@ class Database:
 
     def record_event(self, line: str) -> None:
         """Insert + retention trim, one commit."""
-        self.conn.execute(
+        self._conn.execute(
             "INSERT INTO events (at, line) VALUES (?,?)", (iso(utcnow()), line)
         )
-        self.conn.execute(
+        self._conn.execute(
             "DELETE FROM events WHERE id NOT IN"
             " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
             (EVENT_KEEP,),
         )
-        self.conn.commit()
+        self._conn.commit()
 
-    def update(self, job: Job, **fields: Any) -> Job:
+    def _update(self, job: Job, **fields: Any) -> Job:
         """Write field values (encoded through the column codecs), stamp
         updated_at, and mutate the passed Job — the documented contract:
         callers keep using the same object, now carrying the new values."""
         fields["updated_at"] = iso(utcnow())
         cols = ", ".join(f"{k} = ?" for k in fields)
-        self.conn.execute(
+        self._conn.execute(
             f"UPDATE jobs SET {cols} WHERE id = ?",
             [encode_value(Job, k, v) for k, v in fields.items()] + [job.id],
         )
-        self.conn.commit()
+        self._conn.commit()
         for k, v in fields.items():
             setattr(job, k, v)
         return job
 
-    def transition(self, job: Job, state: State, **fields: Any) -> Job:
-        return self.update(job, state=state, **fields)
+    def _transition(self, job: Job, state: State, **fields: Any) -> Job:
+        return self._update(job, state=state, **fields)
 
     # ------------------------------------------------------------- verbs --
     # Full domain vocabulary: every mutation is intention-named; column
@@ -278,7 +305,7 @@ class Database:
     # -- intake / planning stages --
 
     def enter_stage(self, job: Job, stage: State) -> Job:
-        return self.update(job, state=stage)
+        return self._update(job, state=stage)
 
     def recover_stage(
         self, job: Job, stage: State, *, digest: str, issue_url: str
@@ -287,7 +314,7 @@ class Database:
         stages-done surgery (the stage re-enters, so its done mark and the
         failure budget reset with the new content)."""
         done = tuple(s for s in job.turn_stages_done if s != str(stage))
-        return self.update(
+        return self._update(
             job,
             state=stage,
             content_digest=digest,
@@ -297,24 +324,24 @@ class Database:
         )
 
     def promote_to_queue(self, job: Job, *, digest: str, issue_url: str) -> Job:
-        return self.update(
+        return self._update(
             job, state=State.QUEUED, content_digest=digest, issue_url=issue_url
         )
 
     def decline_empty_body(self, job: Job, *, digest: str) -> Job:
-        return self.update(job, state=State.NEEDS_DECISION, content_digest=digest)
+        return self._update(job, state=State.NEEDS_DECISION, content_digest=digest)
 
     def park(self, job: Job) -> Job:
-        return self.update(job, state=State.PARKED)
+        return self._update(job, state=State.PARKED)
 
     def cancel(self, job: Job, reason: str) -> Job:
-        return self.update(job, state=State.CANCELLED, fail_reason=reason)
+        return self._update(job, state=State.CANCELLED, fail_reason=reason)
 
     # -- stage-label conflict tracking --
 
     def track_conflict(self, job: Job, labels: set[str]) -> Job:
         """Record a new ambiguous-label sighting; the post clock starts."""
-        return self.update(
+        return self._update(
             job,
             stage_conflict=frozenset(labels),
             stage_conflict_at=iso(utcnow()),
@@ -322,10 +349,10 @@ class Database:
         )
 
     def mark_conflict_posted(self, job: Job) -> Job:
-        return self.update(job, stage_conflict_posted=1)
+        return self._update(job, stage_conflict_posted=1)
 
     def clear_conflict(self, job: Job) -> Job:
-        return self.update(
+        return self._update(
             job,
             stage_conflict=None,
             stage_conflict_at=None,
@@ -335,14 +362,14 @@ class Database:
     # -- implementation ladder --
 
     def mark_claimed(self, job: Job) -> Job:
-        return self.update(job, state=State.CLAIMED)
+        return self._update(job, state=State.CLAIMED)
 
     def mark_staged(self, job: Job) -> Job:
         """`factory stage` ran to completion once (it is rerunnable)."""
-        return self.update(job, state=State.PREPARING)
+        return self._update(job, state=State.PREPARING)
 
     def mark_token_pushed(self, job: Job) -> Job:
-        return self.update(job, token_pushed_at=iso(utcnow()))
+        return self._update(job, token_pushed_at=iso(utcnow()))
 
     def bind_run(
         self,
@@ -357,7 +384,7 @@ class Database:
     ) -> Job:
         """The RUNNING bind: the submission's first observation fields land
         verbatim — a missing run_id means 'reconciling', not absent."""
-        return self.update(
+        return self._update(
             job,
             state=State.RUNNING,
             run_id=run_id,
@@ -373,30 +400,30 @@ class Database:
         observation truth wins over anything derived control-side."""
         fields = {k: v for k, v in facts.items() if v and v != getattr(job, k)}
         if fields:
-            self.update(job, **fields)
+            self._update(job, **fields)
         return job
 
     def mark_verified(self, job: Job) -> Job:
-        return self.update(job, state=State.VERIFIED)
+        return self._update(job, state=State.VERIFIED)
 
     def mark_publishing(self, job: Job, *, pr_url: str, pr_number: int) -> Job:
-        return self.update(
+        return self._update(
             job, state=State.PUBLISHING, pr_url=pr_url, pr_number=pr_number
         )
 
     def mark_awaiting_review(self, job: Job) -> Job:
-        return self.update(job, state=State.AWAITING_REVIEW)
+        return self._update(job, state=State.AWAITING_REVIEW)
 
     def mark_pr_merged(self, job: Job) -> Job:
-        return self.update(job, state=State.MERGED)
+        return self._update(job, state=State.MERGED)
 
     def mark_pr_closed(self, job: Job) -> Job:
-        return self.update(job, state=State.CLOSED)
+        return self._update(job, state=State.CLOSED)
 
     def mark_stopping(self, job: Job, reason: str) -> Job:
         """A stop request reached the worker — NOT a stop confirmation.
         The slot stays held until reconcile proves terminal."""
-        return self.update(
+        return self._update(
             job,
             state=State.STOPPING,
             stop_requested_at=iso(utcnow()),
@@ -405,10 +432,10 @@ class Database:
 
     def note_stop_reissued(self, job: Job) -> Job:
         """Force-stop is asynchronous: each re-issue re-stamps the request."""
-        return self.update(job, stop_requested_at=iso(utcnow()))
+        return self._update(job, stop_requested_at=iso(utcnow()))
 
     def mark_failed(self, job: Job, reason: str) -> Job:
-        return self.update(job, state=State.FAILED, fail_reason=reason)
+        return self._update(job, state=State.FAILED, fail_reason=reason)
 
     def mark_needs_decision(
         self, job: Job, reason: str | None = None, digest: str | None = None
@@ -418,39 +445,39 @@ class Database:
             fields["fail_reason"] = reason
         if digest is not None:
             fields["content_digest"] = digest
-        return self.update(job, state=State.NEEDS_DECISION, **fields)
+        return self._update(job, state=State.NEEDS_DECISION, **fields)
 
     def bind_status_comment(self, job: Job, comment_id: int) -> Job:
         """The outbox's write-back: the remote status comment's id lands on
         the row so later flushes PATCH instead of posting anew."""
-        return self.update(job, status_comment_id=comment_id)
+        return self._update(job, status_comment_id=comment_id)
 
     # -- rework --
 
     def commit_feedback_cursor(self, job: Job, cursor: dict) -> Job:
-        return self.update(job, feedback_cursor=cursor)
+        return self._update(job, feedback_cursor=cursor)
 
     def begin_rework(self, job: Job, cursor: dict) -> Job:
         """Persist the in-flight batch cursor BEFORE the remote call — a
         crash between submit and the RUNNING bind must not lose which
         batch went out. It commits to feedback_cursor on bind."""
-        return self.update(
+        return self._update(
             job, rework_pending_cursor=cursor, rework_started_at=iso(utcnow())
         )
 
     def record_rework_refusal(self, job: Job) -> Job:
         """One dispatch refusal strike; the caller owns the bound."""
-        return self.update(job, retry_count=job.retry_count + 1)
+        return self._update(job, retry_count=job.retry_count + 1)
 
     def mark_reworking(self, job: Job) -> Job:
         """The rework submit landed; the run binds when a new run id is
         observed."""
-        return self.update(job, state=State.REWORKING)
+        return self._update(job, state=State.REWORKING)
 
     def bind_rework(self, job: Job, *, run_id: str, deadline_at: str) -> Job:
         """A NEW run id in the receipt = the round is live: cursor commit,
         round increment, retry reset — one write."""
-        return self.update(
+        return self._update(
             job,
             state=State.RUNNING,
             run_id=run_id,

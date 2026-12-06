@@ -10,6 +10,14 @@ from datetime import timedelta
 from pathlib import Path
 
 from coordinator_test_support import CoordinatorHarness
+from storage_test_support import (
+    job_by_issue,
+    outbox_count,
+    outbox_row,
+    outbox_rows,
+    set_fields,
+    unpost_outbox,
+)
 
 from factory.control.coordinator import State, iso, utcnow
 
@@ -20,24 +28,20 @@ class TurnIntakeTest(CoordinatorHarness):
     def test_scope_label_enters_scoping(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        job = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 7"
-        ).fetchone()
+        job = job_by_issue(self.coord.db, 7)
         self.assertIsNotNone(job)
-        self.assertEqual(job["state"], "scoping")
+        self.assertEqual(job.state, "scoping")
 
     def test_plan_label_enters_planning(self):
         self.set_issue_list([self.issue(7, labels=["factory:plan"])], label="plan")
         self.force_tick()
-        job = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(job["state"], "planning")
+        job = job_by_issue(self.coord.db, 7)
+        self.assertEqual(job.state, "planning")
 
     def test_stage_entry_queues_intro_comment(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        row = self.coord.db.conn.execute("SELECT comment_body FROM outbox").fetchone()
+        row = outbox_rows(self.coord.db)[0]
         self.assertIn("scoping", row["comment_body"])
         self.assertIn("Advance by swapping", row["comment_body"])
 
@@ -49,10 +53,8 @@ class TurnIntakeTest(CoordinatorHarness):
         self.clear_issue_lists()
         self.set_issue_view(7, labels=[], state="OPEN")
         self.coord.poll_intake(force=True)
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(self.coord.db.get(row["id"]).state, State.PARKED)
+        job = job_by_issue(self.coord.db, 7)
+        self.assertEqual(job.state, State.PARKED)
 
     def test_parked_job_runs_no_turns(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
@@ -65,10 +67,7 @@ class TurnIntakeTest(CoordinatorHarness):
         # but the key (and worker slot) release only when the run is
         # confirmed terminal — 'stop requested' is not 'stopped'.
         self.assertTrue(self.ssh_calls("turn-stop"))
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        job = self.coord.db.get(row["id"])
+        job = job_by_issue(self.coord.db, 7)
         self.assertIsNotNone(job.turn_key)
         self.assertEqual(job.turn_stopping, 1)
         # The fake controller reports the stop landed: the next pass confirms
@@ -84,9 +83,7 @@ class TurnIntakeTest(CoordinatorHarness):
     def test_relabeling_resumes_the_same_row(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        job_id = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()["id"]
+        job_id = job_by_issue(self.coord.db, 7).id
         self.clear_issue_lists()
         self.set_issue_view(7, labels=[], state="OPEN")
         self.coord.poll_intake(force=True)
@@ -103,11 +100,7 @@ class TurnIntakeTest(CoordinatorHarness):
     def test_closing_the_issue_cancels_and_stops_the_turn(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()  # intake + first turn dispatch
-        job = self.coord.db.get(
-            self.coord.db.conn.execute(
-                "SELECT id FROM jobs WHERE issue_number = 7"
-            ).fetchone()["id"]
-        )
+        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
         self.assertIsNotNone(job.turn_key)
         self.clear_issue_lists()
         self.set_issue_view(7, state="CLOSED", labels=[])
@@ -128,18 +121,13 @@ class TurnIntakeTest(CoordinatorHarness):
         self.set_issue_list([self.issue(7, labels=both)], label="scope")
         self.set_issue_list([self.issue(7, labels=both)], label="ready")
         self.force_tick()
-        job = self.coord.db.get(
-            self.coord.db.conn.execute(
-                "SELECT id FROM jobs WHERE issue_number = 7"
-            ).fetchone()["id"]
-        )
+        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
         self.assertEqual(job.state, State.PARKED)
         # The grace window must not produce conflict traffic for a manual
         # flip's momentary two-label state.
-        rows = self.coord.db.conn.execute(
-            "SELECT COUNT(*) c FROM outbox WHERE comment_body LIKE '%several stage labels%'",
-        ).fetchone()
-        self.assertEqual(rows["c"], 0)
+        self.assertEqual(
+            outbox_count(self.coord.db, body_like="%several stage labels%"), 0
+        )
         self.assertIsNotNone(job.stage_conflict)
 
     def test_ambiguous_labels_comment_after_the_window(self):
@@ -149,28 +137,21 @@ class TurnIntakeTest(CoordinatorHarness):
         self.coord.cfg.stage_conflict_seconds = 0  # window already elapsed
         self.force_tick()
         self.force_tick()
-        rows = self.coord.db.conn.execute(
-            "SELECT comment_body FROM outbox"
-            " WHERE comment_body LIKE '%several stage labels%'"
-        ).fetchall()
+        rows = outbox_rows(self.coord.db, body_like="%several stage labels%")
         self.assertEqual(len(rows), 1)
         self.assertIn("factory:ready", rows[0]["comment_body"])
         # Unchanged set — never repeated.
         self.force_tick()
-        rows = self.coord.db.conn.execute(
-            "SELECT COUNT(*) c FROM outbox"
-            " WHERE comment_body LIKE '%several stage labels%'"
-        ).fetchone()
-        self.assertEqual(rows["c"], 1)
+        self.assertEqual(
+            outbox_count(self.coord.db, body_like="%several stage labels%"), 1
+        )
 
     def test_resolving_ambiguity_unparks(self):
         both = ["factory:scope", "factory:ready"]
         self.set_issue_list([self.issue(7, labels=both)], label="scope")
         self.set_issue_list([self.issue(7, labels=both)], label="ready")
         self.force_tick()
-        job_id = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()["id"]
+        job_id = job_by_issue(self.coord.db, 7).id
         self.assertEqual(self.coord.db.get(job_id).state, State.PARKED)
         # Resolve to exactly scope.
         self.clear_issue_lists()
@@ -183,9 +164,7 @@ class TurnIntakeTest(CoordinatorHarness):
     def test_advancement_scoping_to_queued(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        job_id = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()["id"]
+        job_id = job_by_issue(self.coord.db, 7).id
         # The person swaps scope for ready: the same row enters the
         # implementation pipeline.
         self.clear_issue_lists()
@@ -198,9 +177,7 @@ class TurnIntakeTest(CoordinatorHarness):
     def test_blocked_advancement_waits(self):
         self.set_issue_list([self.issue(7, labels=["factory:plan"])], label="plan")
         self.force_tick()
-        job_id = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()["id"]
+        job_id = job_by_issue(self.coord.db, 7).id
         self.clear_issue_lists()
         self.set_issue_list([self.issue(7, labels=["factory:ready"])], label="ready")
         self.set_blockers([self.issue_node(7, (3, "OPEN"))])
@@ -212,17 +189,13 @@ class TurnIntakeTest(CoordinatorHarness):
         # conversation never waits on blockers.
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        job = self.coord.db.conn.execute(
-            "SELECT state FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(job["state"], "scoping")
+        job = job_by_issue(self.coord.db, 7)
+        self.assertEqual(job.state, "scoping")
 
     def test_ready_on_empty_body_after_planning_is_needs_decision(self):
         self.set_issue_list([self.issue(7, labels=["factory:plan"])], label="plan")
         self.force_tick()
-        job_id = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()["id"]
+        job_id = job_by_issue(self.coord.db, 7).id
         self.clear_issue_lists()
         self.set_issue_list(
             [self.issue(7, body="  ", labels=["factory:ready"])], label="ready"
@@ -234,10 +207,8 @@ class TurnIntakeTest(CoordinatorHarness):
         # An issue may start at factory:ready with no planning at all.
         self.set_issue_list([self.issue(9, labels=["factory:ready"])], label="ready")
         self.force_tick()
-        job = self.coord.db.conn.execute(
-            "SELECT state FROM jobs WHERE issue_number = 9"
-        ).fetchone()
-        self.assertIn(job["state"], ("queued", "claimed", "preparing", "running"))
+        job = job_by_issue(self.coord.db, 9)
+        self.assertIn(job.state, ("queued", "claimed", "preparing", "running"))
 
 
 class TurnLifecycleTest(CoordinatorHarness):
@@ -248,10 +219,7 @@ class TurnLifecycleTest(CoordinatorHarness):
             [self.issue(number, labels=["factory:scope"])], label="scope"
         )
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = ?", (number,)
-        ).fetchone()
-        return self.coord.db.get(row["id"])
+        return job_by_issue(self.coord.db, number)
 
     def test_first_turn_dispatches_on_entry(self):
         job = self._scoping_job()
@@ -308,28 +276,21 @@ class TurnLifecycleTest(CoordinatorHarness):
         job = self._scoping_job()
         self.turn_terminal(job, 1, body="", comment="turn comment one")
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT kind, turn_key, posted_at FROM outbox"
-            " WHERE comment_body LIKE '%turn comment one'"
-        ).fetchone()
+        row = outbox_rows(self.coord.db, body_like="%turn comment one%")[0]
         self.assertEqual(row["kind"], "turn")
         self.assertTrue(row["turn_key"].endswith("-t1"))
         self.assertIsNotNone(row["posted_at"])
         # And it never collapses: two turns produce two rows, both posted.
         self.set_issue_comments(7, [self.ic(101, body="answer")])
         job = self.coord.db.get(job.id)
-        self.coord.db.update(job, plan_cursor=100)
+        set_fields(self.coord.db, job, plan_cursor=100)
         self.coord._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.turn_key)
         self.turn_terminal(job, 2, body="", comment="turn comment two")
         self.force_tick()
-        rows = self.coord.db.conn.execute(
-            "SELECT COUNT(*) c FROM outbox WHERE kind = 'turn'"
-            " AND posted_at IS NOT NULL"
-        ).fetchone()
-        self.assertEqual(rows["c"], 2)
+        self.assertEqual(outbox_count(self.coord.db, kind="turn", pending=False), 2)
 
     def test_noop_turn_commits_cursor_without_effects(self):
         job = self._scoping_job()
@@ -339,10 +300,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.assertIsNotNone(job.plan_cursor)
         gh = self.gh_log.read_text()
         self.assertNotIn("PATCH", gh)
-        rows = self.coord.db.conn.execute(
-            "SELECT COUNT(*) c FROM outbox WHERE kind = 'turn'"
-        ).fetchone()
-        self.assertEqual(rows["c"], 0)
+        self.assertEqual(outbox_count(self.coord.db, kind="turn"), 0)
 
     def test_authorized_comment_triggers_next_turn(self):
         job = self._scoping_job()
@@ -358,7 +316,7 @@ class TurnLifecycleTest(CoordinatorHarness):
                 self.ic(101, body="the answer", created="2024-01-02T00:00:00Z"),
             ],
         )
-        self.coord.db.update(job, plan_cursor=100)
+        set_fields(self.coord.db, job, plan_cursor=100)
         self.coord._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
@@ -375,7 +333,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.turn_terminal(job, 1, body="", comment="")
         self.force_tick()
         job = self.coord.db.get(job.id)
-        self.coord.db.update(job, plan_cursor=100)
+        set_fields(self.coord.db, job, plan_cursor=100)
         self.set_issue_comments(
             7,
             [
@@ -395,7 +353,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.turn_terminal(job, 1, body="", comment="")
         self.force_tick()
         job = self.coord.db.get(job.id)
-        self.coord.db.update(job, plan_cursor=100)
+        set_fields(self.coord.db, job, plan_cursor=100)
         self.set_issue_comments(
             7,
             [
@@ -416,10 +374,7 @@ class TurnLifecycleTest(CoordinatorHarness):
             job = self.coord.db.get(job.id)
         self.assertEqual(job.state, State.NEEDS_DECISION)
         self.assertEqual(job.turn_failures, 3)
-        rows = self.coord.db.conn.execute(
-            "SELECT comment_body FROM outbox"
-            " WHERE comment_body LIKE '%needs-decision%turns failed%'"
-        ).fetchall()
+        rows = outbox_rows(self.coord.db, body_like="%needs-decision%turns failed%")
         self.assertEqual(len(rows), 1)
 
     def test_single_failure_redispatches_fresh(self):
@@ -460,7 +415,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         job = self._scoping_job()
         # The run stays live past the deadline.
         past = utcnow() - timedelta(minutes=self.coord.cfg.turn_deadline_minutes + 5)
-        self.coord.db.update(job, turn_dispatched_at=iso(past))
+        set_fields(self.coord.db, job, turn_dispatched_at=iso(past))
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertEqual(job.turn_failures, 1)
@@ -489,11 +444,9 @@ class TurnLifecycleTest(CoordinatorHarness):
         impl = self.enqueue()  # issue 5, queued
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        job = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 7"
-        ).fetchone()
+        job = job_by_issue(self.coord.db, 7)
         impl = self.refresh(impl)
-        self.assertIsNotNone(job["turn_key"])
+        self.assertIsNotNone(job.turn_key)
         self.assertEqual(impl.state, State.QUEUED)  # still waiting for a slot
 
     def test_turn_waits_when_slots_full(self):
@@ -507,10 +460,8 @@ class TurnLifecycleTest(CoordinatorHarness):
         )
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertIsNone(row["turn_key"])
+        row = job_by_issue(self.coord.db, 7)
+        self.assertIsNone(row.turn_key)
 
     def test_output_without_shape_is_a_failure(self):
         job = self._scoping_job()
@@ -541,17 +492,14 @@ class TurnPollingTest(CoordinatorHarness):
             [self.issue(number, labels=["factory:scope"])], label="scope"
         )
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = ?", (number,)
-        ).fetchone()
-        job = self.coord.db.get(row["id"])
+        job = job_by_issue(self.coord.db, number)
         self.turn_terminal(job, 1, body="", comment="")
         self.force_tick()
-        return self.coord.db.get(row["id"])
+        return job_by_issue(self.coord.db, number)
 
     def test_cold_rows_skip_fast_passes(self):
         job = self._applied_job()
-        self.coord.db.update(job, plan_cursor=100)
+        set_fields(self.coord.db, job, plan_cursor=100)
         self.coord._turn_poll_due[job.id] = 0
         # No recent comment activity — cold. A fast pass must not even poll.
         gh_before = self.gh_log.read_text().count("issues/7/comments")
@@ -561,7 +509,7 @@ class TurnPollingTest(CoordinatorHarness):
 
     def test_hot_rows_poll_in_fast_passes(self):
         job = self._applied_job()
-        self.coord.db.update(job, plan_cursor=100)
+        set_fields(self.coord.db, job, plan_cursor=100)
         import time
 
         self.coord._turn_activity[job.id] = time.time()  # conversation live
@@ -616,10 +564,7 @@ class TurnEdgeTest(CoordinatorHarness):
             [self.issue(number, labels=["factory:scope"])], label="scope"
         )
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = ?", (number,)
-        ).fetchone()
-        return self.coord.db.get(row["id"])
+        return job_by_issue(self.coord.db, number)
 
     def test_needs_decision_never_self_loops(self):
         # A turn revises the body, then failures exhaust the strikes. The
@@ -721,20 +666,16 @@ class TurnEdgeTest(CoordinatorHarness):
             label="scope",
         )
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT state FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(row["state"], "scoping")
+        row = job_by_issue(self.coord.db, 7)
+        self.assertEqual(row.state, "scoping")
 
     def test_two_planning_labels_are_ambiguous(self):
         both = ["factory:scope", "factory:plan"]
         self.set_issue_list([self.issue(7, labels=both)], label="scope")
         self.set_issue_list([self.issue(7, labels=both)], label="plan")
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT state FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(row["state"], "parked")
+        row = job_by_issue(self.coord.db, 7)
+        self.assertEqual(row.state, "parked")
 
     def test_stage_swap_moves_scoping_to_planning_same_row(self):
         job = self._scoping_job()
@@ -752,14 +693,12 @@ class TurnEdgeTest(CoordinatorHarness):
         os.environ["STUB_FAIL"] = "git"
         self.coord.cfg.max_turn_failures = 3
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(row["turn_failures"], 1)
+        row = job_by_issue(self.coord.db, 7)
+        self.assertEqual(row.turn_failures, 1)
         os.environ["STUB_FAIL"] = ""
         # Recovery: the redispatch succeeds and applies.
         self.force_tick()
-        job = self.coord.db.get(row["id"])
+        job = job_by_issue(self.coord.db, 7)
         self.assertIsNotNone(job.turn_key)
         self.turn_terminal(job, 2, body="", comment="")
         self.force_tick()
@@ -771,10 +710,8 @@ class TurnEdgeTest(CoordinatorHarness):
         # the stage name.
         self.set_issue_list([self.issue(9, labels=["factory:plan"])], label="plan")
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 9"
-        ).fetchone()
-        self.assertEqual(row["state"], "planning")
+        row = job_by_issue(self.coord.db, 9)
+        self.assertEqual(row.state, "planning")
         frozen = json.loads((self.remote / "turn-stdin.1").read_text())
         self.assertEqual(frozen["stage"], "planning")
         self.assertTrue(frozen["firstTurn"])
@@ -795,10 +732,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
             [self.issue(number, labels=["factory:scope"])], label="scope"
         )
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = ?", (number,)
-        ).fetchone()
-        return self.coord.db.get(row["id"])
+        return job_by_issue(self.coord.db, number)
 
     # -- finding 8: while a retirement is unconfirmed the slot stays owned —
     # a resuming stage waits rather than overlapping the abandoned run.
@@ -915,17 +849,12 @@ class TurnReviewFixesTest(CoordinatorHarness):
         job = self._scoping_job()
         self.turn_terminal(job, 1, body="", comment="the answer")
         self.force_tick()
-        rows = self.coord.db.conn.execute(
-            "SELECT id, turn_key FROM outbox WHERE kind='turn'"
-        ).fetchall()
+        rows = outbox_rows(self.coord.db, kind="turn")
         self.assertEqual(len(rows), 1)
         # The crash window: the POST landed remotely but the local commit
         # never happened. Simulate by unmarking the row while the thread
         # carries the marker-bearing comment.
-        self.coord.db.conn.execute(
-            "UPDATE outbox SET posted_at = NULL WHERE id = ?", (rows[0]["id"],)
-        )
-        self.coord.db.conn.commit()
+        unpost_outbox(self.coord.db, rows[0]["id"])
         marker = f"<!-- factory-turn:{rows[0]['turn_key']} -->"
         self.set_issue_comments(
             7,
@@ -947,9 +876,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
             ]
         )
         self.assertEqual(posts_before, posts_after)  # no repost
-        row = self.coord.db.conn.execute(
-            "SELECT posted_at FROM outbox WHERE id = ?", (rows[0]["id"],)
-        ).fetchone()
+        row = outbox_row(self.coord.db, rows[0]["id"])
         self.assertIsNotNone(row["posted_at"])  # reconciled instead
 
     # -- finding 5: a failed turn post must not be discarded by a successful
@@ -965,22 +892,17 @@ class TurnReviewFixesTest(CoordinatorHarness):
         self.coord.outbox.enqueue_status(job, "factory: a status line")
         self.force_tick()
         os.environ["STUB_FAIL"] = ""
-        row = self.coord.db.conn.execute(
-            "SELECT posted_at, attempts FROM outbox WHERE kind='turn'"
-        ).fetchone()
+        row = outbox_rows(self.coord.db, kind="turn")[0]
         self.assertIsNotNone(row)  # sanity: the turn row exists
         self.assertIsNone(row["posted_at"])  # still pending — NOT discarded
         self.assertGreaterEqual(row["attempts"], 1)
-        status_rows = self.coord.db.conn.execute(
-            "SELECT posted_at FROM outbox WHERE kind='status'"
-            " AND comment_body LIKE '%a status line%'"
-        ).fetchall()
+        status_rows = outbox_rows(
+            self.coord.db, kind="status", body_like="%a status line%"
+        )
         self.assertTrue(all(r["posted_at"] for r in status_rows))
         # And once the failure clears the turn comment genuinely posts.
         self.coord.flush_outbox()
-        row = self.coord.db.conn.execute(
-            "SELECT posted_at FROM outbox WHERE kind='turn'"
-        ).fetchone()
+        row = outbox_rows(self.coord.db, kind="turn")[0]
         self.assertIsNotNone(row["posted_at"])
 
     # -- finding 6: a nonzero dispatch whose receipt shows a live submission
@@ -989,11 +911,9 @@ class TurnReviewFixesTest(CoordinatorHarness):
         os.environ["ZS_RUN_MODE"] = "conflict"  # submit errors post-receipt
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT * FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        self.assertEqual(row["turn_failures"], 0)  # no strike landed
-        self.assertIsNotNone(row["turn_key"])  # still pending
+        row = job_by_issue(self.coord.db, 7)
+        self.assertEqual(row.turn_failures, 0)  # no strike landed
+        self.assertIsNotNone(row.turn_key)  # still pending
         os.environ["ZS_RUN_MODE"] = ""
 
     # -- finding 7: a crash after receipt init (state 'prepared') replays the
@@ -1019,20 +939,13 @@ class TurnReviewFixesTest(CoordinatorHarness):
             [self.issue(7, body=body, labels=["factory:plan"])], label="plan"
         )
         self.force_tick()
-        row = self.coord.db.conn.execute(
-            "SELECT id FROM jobs WHERE issue_number = 7"
-        ).fetchone()
-        job = self.coord.db.get(row["id"])
+        job = job_by_issue(self.coord.db, 7)
         self.assertIsNotNone(job.turn_key)
         return job
 
     def test_planning_append_only_output_applies(self):
         self._planning_job_with_body("the agreed scope")
-        job = self.coord.db.get(
-            self.coord.db.conn.execute(
-                "SELECT id FROM jobs WHERE issue_number = 7"
-            ).fetchone()["id"]
-        )
+        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
         self.turn_terminal(
             job,
             1,
@@ -1047,11 +960,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
 
     def test_planning_altered_prefix_is_rejected_and_strikes(self):
         self._planning_job_with_body("the agreed scope")
-        job = self.coord.db.get(
-            self.coord.db.conn.execute(
-                "SELECT id FROM jobs WHERE issue_number = 7"
-            ).fetchone()["id"]
-        )
+        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
         self.turn_terminal(
             job,
             1,
@@ -1070,11 +979,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
         self._planning_job_with_body("\n\n  indented scope")
         frozen = json.loads((self.remote / "turn-stdin.1").read_text())
         self.assertEqual(frozen["issue"]["body"], "\n\n  indented scope")
-        job = self.coord.db.get(
-            self.coord.db.conn.execute(
-                "SELECT id FROM jobs WHERE issue_number = 7"
-            ).fetchone()["id"]
-        )
+        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
         self.turn_terminal(
             job,
             1,
