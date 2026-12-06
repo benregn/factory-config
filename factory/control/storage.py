@@ -1,72 +1,82 @@
-"""SQLite persistence for coordinator jobs."""
+"""SQLite persistence for coordinator jobs.
+
+The schema-shape authority: CREATE TABLE, the ensure-columns ALTER pass,
+and row↔dataclass mapping all derive from the row dataclasses (`Job` in
+models.py, `OutboxRow`/`EventRow` here) — adding a column is adding a
+dataclass field, nothing else. Dead columns die by omission: `tracker` and
+`successor_of` are absent from the dataclass, so fresh DBs never have them
+and existing DBs carry them inertly (no migration).
+"""
 
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
-from .models import Job, State, iso, utcnow
+from .models import Job, State, col, columns_of, decode_row, encode_value, iso, utcnow
 
 EVENT_KEEP = 2000  # events rows retained; also the dashboard's read bound,
 # so its collapse sees the whole retained history
 
-SCHEMA = """\
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS jobs (
-  id                INTEGER PRIMARY KEY,
-  tracker           TEXT NOT NULL DEFAULT 'github',
-  issue_node_id     TEXT,
-  repo              TEXT NOT NULL,           -- owner/repo
-  issue_number      INTEGER NOT NULL,
-  issue_url         TEXT NOT NULL,
-  content_digest    TEXT,                    -- sha256(title+body) at freeze
-  attempt           INTEGER NOT NULL,
-  submission_key    TEXT NOT NULL,
-  state             TEXT NOT NULL,
-  run_id            TEXT,
-  workspace         TEXT,
-  branch            TEXT,
-  delivery_head     TEXT,                    -- meta.deliveryHead at submit;
-                                             -- v2-sha fallback when absent
-  base_sha          TEXT,
-  job_dir           TEXT,
-  pr_url            TEXT,
-  pr_number         INTEGER,
-  status_comment_id INTEGER,
-  fail_reason       TEXT,
-  deadline_at       TEXT,
-  token_pushed_at   TEXT,                    -- last worker secrets-file push
-  stop_requested_at TEXT,                    -- last `factory stop` issue (STOPPING)
-  retry_count       INTEGER NOT NULL DEFAULT 0,
-  feedback_cursor   TEXT,                    -- JSON {reviews,pull,issue}: id
-                                             -- watermark of feedback already
-                                             -- acted on (committed at bind)
-  rework_pending_cursor TEXT,                -- cursor of the in-flight rework
-                                             -- batch (committed when its run
-                                             -- binds, else re-detected)
-  rework_count      INTEGER NOT NULL DEFAULT 0,
-  rework_started_at TEXT,                    -- last `factory rework` dispatch
-  successor_of      INTEGER,
-  created_at        TEXT NOT NULL,
-  updated_at        TEXT NOT NULL,
-  UNIQUE (repo, issue_number, attempt)
-);
-CREATE TABLE IF NOT EXISTS outbox (
-  id           INTEGER PRIMARY KEY,
-  job_id       INTEGER NOT NULL REFERENCES jobs(id),
-  comment_body TEXT NOT NULL,
-  posted_at    TEXT,
-  attempts     INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS events (
-  id           INTEGER PRIMARY KEY,
-  at           TEXT NOT NULL,
-  line         TEXT NOT NULL               -- mirror of the journal line;
-                                           -- the dashboard reads this ro
-);
-"""
+
+@dataclass(kw_only=True)
+class OutboxRow:
+    """An outbox row: kind-scoped per-job comment bookkeeping.
+
+    Turn comments are durable outbox rows too, but unlike the per-job
+    status comment they never collapse: each is a distinct conversation
+    entry posted once, deduped by the turn key for crash-safe
+    re-application.
+    """
+
+    __table__: ClassVar = "outbox"
+
+    id: int = col()
+    job_id: int = col(ref="jobs(id)")
+    comment_body: str = col()
+    posted_at: str | None = col(None)
+    attempts: int = col(0, sql_default=0)
+    kind: str = col("status", sql_default="status")
+    turn_key: str | None = col(None)
+
+    @classmethod
+    def from_row(cls, r: sqlite3.Row) -> OutboxRow:
+        return decode_row(cls, r)
+
+
+@dataclass(kw_only=True)
+class EventRow:
+    """An events row: mirror of the journal line the dashboard reads ro."""
+
+    __table__: ClassVar = "events"
+
+    id: int = col()
+    at: str = col()
+    line: str = col()
+
+    @classmethod
+    def from_row(cls, r: sqlite3.Row) -> EventRow:
+        return decode_row(cls, r)
+
+
+_ROW_TYPES = (Job, OutboxRow, EventRow)
+
+
+def _create_ddl(cls: Any) -> str:
+    cols = ",\n".join(f"  {c.ddl}" for c in columns_of(cls))
+    extra = "".join(f",\n  {c}" for c in getattr(cls, "__constraints__", ()))
+    return f"CREATE TABLE IF NOT EXISTS {cls.__table__} (\n{cols}{extra}\n);"
+
+
+SCHEMA = "\n".join(
+    [
+        "PRAGMA journal_mode = WAL;",
+        "PRAGMA foreign_keys = ON;",
+        *(_create_ddl(cls) for cls in _ROW_TYPES),
+    ]
+)
 
 
 class Database:
@@ -75,43 +85,17 @@ class Database:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        for col, typ in (
-            ("token_pushed_at", "TEXT"),
-            ("stop_requested_at", "TEXT"),
-            ("delivery_head", "TEXT"),
-            ("feedback_cursor", "TEXT"),
-            ("rework_pending_cursor", "TEXT"),
-            ("rework_started_at", "TEXT"),
-            ("rework_count", "INTEGER NOT NULL DEFAULT 0"),
-            ("plan_cursor", "INTEGER"),
-            ("turn_key", "TEXT"),
-            ("turn_pending_cursor", "INTEGER"),
-            ("turn_input", "TEXT"),
-            ("turn_seq", "INTEGER NOT NULL DEFAULT 0"),
-            ("turn_failures", "INTEGER NOT NULL DEFAULT 0"),
-            ("turn_dispatched_at", "TEXT"),
-            ("stage_conflict", "TEXT"),
-            ("stage_conflict_at", "TEXT"),
-            ("stage_conflict_posted", "INTEGER NOT NULL DEFAULT 0"),
-            ("turn_stages_done", "TEXT NOT NULL DEFAULT ''"),
-            ("turn_stopping", "INTEGER NOT NULL DEFAULT 0"),
-        ):
-            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
-            if col not in cols:
-                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
-                self.conn.commit()
-        # Turn comments are durable outbox rows too, but unlike the per-job
-        # status comment they never collapse: each is a distinct conversation
-        # entry posted once, deduped by the turn key for crash-safe
-        # re-application.
-        ocols = {r["name"] for r in self.conn.execute("PRAGMA table_info(outbox)")}
-        for col, typ in (
-            ("kind", "TEXT NOT NULL DEFAULT 'status'"),
-            ("turn_key", "TEXT"),
-        ):
-            if col not in ocols:
-                self.conn.execute(f"ALTER TABLE outbox ADD COLUMN {col} {typ}")
-                self.conn.commit()
+        # Ensure-columns: CREATE is a no-op on existing DBs, so every
+        # derived column a table lacks is ALTERed in with the same spec.
+        for cls in _ROW_TYPES:
+            have = {
+                r["name"]
+                for r in self.conn.execute(f"PRAGMA table_info({cls.__table__})")
+            }
+            for c in columns_of(cls):
+                if c.name not in have:
+                    self.conn.execute(f"ALTER TABLE {cls.__table__} ADD COLUMN {c.ddl}")
+            self.conn.commit()
 
     def get(self, job_id: int) -> Job:
         return Job.from_row(
@@ -126,18 +110,20 @@ class Database:
         ).fetchall()
         return [Job.from_row(r) for r in rows]
 
-    def update(self, job: Job, **fields: Any) -> None:
-        if "state" in fields:
-            fields["state"] = str(fields["state"])
+    def update(self, job: Job, **fields: Any) -> Job:
+        """Write field values (encoded through the column codecs), stamp
+        updated_at, and mutate the passed Job — the documented contract:
+        callers keep using the same object, now carrying the new values."""
         fields["updated_at"] = iso(utcnow())
         cols = ", ".join(f"{k} = ?" for k in fields)
         self.conn.execute(
             f"UPDATE jobs SET {cols} WHERE id = ?",
-            [*fields.values(), job.id],
+            [encode_value(Job, k, v) for k, v in fields.items()] + [job.id],
         )
         self.conn.commit()
         for k, v in fields.items():
-            setattr(job, k, State(v) if k == "state" else v)
+            setattr(job, k, v)
+        return job
 
-    def transition(self, job: Job, state: State, **fields: Any) -> None:
-        self.update(job, state=state, **fields)
+    def transition(self, job: Job, state: State, **fields: Any) -> Job:
+        return self.update(job, state=state, **fields)

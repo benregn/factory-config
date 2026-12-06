@@ -871,7 +871,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.plan_cursor)  # scoping committed the cursor
-        self.assertEqual(job.turn_stages_done, "scoping")
+        self.assertEqual(job.turn_stages_done, ("scoping",))
         # The swap arrives with NO new comments at all — before the fix the
         # shared cursor meant planning never engaged.
         self.clear_issue_lists()

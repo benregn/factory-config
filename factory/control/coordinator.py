@@ -469,17 +469,13 @@ class Coordinator:
             # hole the person just dug it out of.
             if digest == existing.content_digest:
                 return "tracked"
-            done = [
-                s
-                for s in (existing.turn_stages_done or "").split(",")
-                if s and s != stage
-            ]
+            done = tuple(s for s in existing.turn_stages_done if s != stage)
             self.db.transition(
                 existing,
                 target,
                 content_digest=digest,
                 issue_url=iss["url"],
-                turn_stages_done=",".join(done),
+                turn_stages_done=done,
                 turn_failures=0,
             )
             self.queue_comment(
@@ -678,11 +674,10 @@ class Coordinator:
         """One conflict comment per distinct ambiguous label set, only after
         the set persists — a manual flip passes through a two-label state
         for seconds and must never produce one."""
-        key = json.dumps(sorted(sls))
-        if job.stage_conflict != key:
+        if job.stage_conflict != frozenset(sls):
             self.db.update(
                 job,
-                stage_conflict=key,
+                stage_conflict=frozenset(sls),
                 stage_conflict_at=iso(utcnow()),
                 stage_conflict_posted=0,
             )
@@ -888,7 +883,7 @@ class Coordinator:
         due-gated: hot conversations poll every turn_fast_seconds, quiet
         ones once a tick."""
         stage = "scoping" if job.state == State.SCOPING else "planning"
-        if stage not in (job.turn_stages_done or "").split(","):
+        if stage not in job.turn_stages_done:
             return f"first {stage} turn"
         now = time.time()
         if now < self._turn_poll_due.get(job.id, 0):
@@ -955,7 +950,7 @@ class Coordinator:
         comments = self._issue_comments(job.repo, job.issue_number)
         self._note_comment_activity(job, comments)
         cursor = max([c.get("id") or 0 for c in comments] + [0])
-        first = stage not in (job.turn_stages_done or "").split(",")
+        first = stage not in job.turn_stages_done
         seq = job.turn_seq + 1
         key = f"{job.submission_key}-t{seq}"
         payload = {
@@ -1306,9 +1301,9 @@ class Coordinator:
             # rejection must not retry forever.
             self._turn_strike(job, f"application failed: {e}", clear=False)
             return
-        done = [s for s in (job.turn_stages_done or "").split(",") if s]
+        done = job.turn_stages_done
         if stage and stage not in done:
-            done.append(stage)
+            done += (stage,)
         self.db.update(
             job,
             plan_cursor=job.turn_pending_cursor,
@@ -1316,7 +1311,7 @@ class Coordinator:
             turn_pending_cursor=None,
             turn_input=None,
             turn_failures=0,
-            turn_stages_done=",".join(done),
+            turn_stages_done=done,
         )
         self.log(
             f"job {job.submission_key}: turn applied — "
@@ -1950,8 +1945,8 @@ class Coordinator:
             return False
         return (item.get("author_association") or "") in Coordinator._FEEDBACK_OK_ASSOC
 
-    def _new_feedback(self, job: Job) -> tuple[str, dict[str, list[int]]]:
-        """(cursor_json, batch): the committed watermark and, keyed by
+    def _new_feedback(self, job: Job) -> tuple[dict, dict[str, list[int]]]:
+        """(cursor, batch): the committed watermark and, keyed by
         stream, the ids of the authorized non-bot items above it. The batch
         is the ONLY feedback a rework run may act on — the frozen fetch
         keeps every comment as evidence, but one authorized item must not
@@ -1960,7 +1955,7 @@ class Coordinator:
         AWAITING_REVIEW was entered belongs to the run that delivered it
         (its own in-window loop), not to us."""
         reviews, inline, convo = self._feedback_streams(job)
-        cur = json.loads(job.feedback_cursor) if job.feedback_cursor else {}
+        cur = job.feedback_cursor or {}
         first = job.feedback_cursor is None
         batch = {
             "reviews": [
@@ -1982,15 +1977,13 @@ class Coordinator:
                 if (c.get("id") or 0) > cur.get("issue", 0) and self._authorized(c)
             ],
         }
-        new_cur = json.dumps(
-            {
-                "reviews": max(
-                    [cur.get("reviews", 0)] + [r.get("id") or 0 for r in reviews]
-                ),
-                "pull": max([cur.get("pull", 0)] + [c.get("id") or 0 for c in inline]),
-                "issue": max([cur.get("issue", 0)] + [c.get("id") or 0 for c in convo]),
-            }
-        )
+        new_cur = {
+            "reviews": max(
+                [cur.get("reviews", 0)] + [r.get("id") or 0 for r in reviews]
+            ),
+            "pull": max([cur.get("pull", 0)] + [c.get("id") or 0 for c in inline]),
+            "issue": max([cur.get("issue", 0)] + [c.get("id") or 0 for c in convo]),
+        }
         if first:
             batch = {"reviews": [], "pull": [], "issue": []}
         return new_cur, batch
@@ -2019,7 +2012,7 @@ class Coordinator:
         self._dispatch_rework(job, cursor, items, batch)
 
     def _dispatch_rework(
-        self, job: Job, cursor: str, items: int, batch: dict[str, list[int]]
+        self, job: Job, cursor: dict, items: int, batch: dict[str, list[int]]
     ) -> None:
         # Persist the in-flight batch cursor BEFORE the remote call: a crash
         # between worker submit and this transition must not lose which batch
