@@ -18,7 +18,7 @@ factory-config/
     control/coordinator.py                 # durable intake + reconciliation service (control VM)
     dashboard/dashboard.py                 # loopback web overview + guarded actions (control VM)
   tests/                                   # stdlib unittest suites, stub worker/gh — one discovery root
-  nix/packages.nix                         # pinned zeroshot 17.5.0, pi 1.7.0, tools 0.1.0, devin 3000.15.14, devin-2api 0.18.0
+  nix/packages.nix                         # pinned zeroshot 17.6.2, pi 1.8.0, tools 0.1.0, devin 3000.15.14, devin-2api 0.18.0
   nix/pi-package-lock.json                 # vendored npm lock for the pi distribution
   bin/factory                              # environment entry + bootstrap: doctor / stage / run
   runtime/factory-turn.graph.json          # the single-agent-node scoping/planning turn graph

@@ -18,8 +18,8 @@
 
 let
   versions = {
-    zeroshot = "17.5.0";
-    pi = "1.7.0";
+    zeroshot = "17.6.2";
+    pi = "1.8.0";
     devin = "3000.15.14";
     devin2api = "0.18.0";
     piDevin = "0.1.17";
@@ -30,24 +30,24 @@ let
   # Deliberately independent of any project's languages.javascript setting.
   piNode = pkgs.nodejs_24;
 
-  # Release targets published by the-open-engine/zeroshot for v17.5.0.
+  # Release targets published by the-open-engine/zeroshot for v17.6.2.
   # Hashes are the upstream SHA256SUMS entries, verified at pin time.
   zeroshotRelease = {
     "aarch64-darwin" = {
       target = "aarch64-apple-darwin";
-      sha256 = "7b965654f969d2869a5c2455bb8ea2a436e9aeb5644bf408eac5334c90005d4b";
+      sha256 = "33a20ef4943d8f6bb83dc11ab2b4fbedf3cc6582dd8c264f787141411274509c";
     };
     "x86_64-darwin" = {
       target = "x86_64-apple-darwin";
-      sha256 = "402ea71ef7dd4331b7126e6295663704cf67c1293016aabf837cc701409ce6b0";
+      sha256 = "68f3ea8186259e0e6c341cd2947be0bb99cf60fce380e054bb8e89a5e2a32666";
     };
     "aarch64-linux" = {
       target = "aarch64-unknown-linux-musl";
-      sha256 = "4c4a76e656b5f08af3696a1abd85c28696975e78a0e61ba1ab3a6fb3d88e7159";
+      sha256 = "89e1808bdbc65555970b56d9bf90f3c7213b239eac58faa851845c203c08a19d";
     };
     "x86_64-linux" = {
       target = "x86_64-unknown-linux-musl";
-      sha256 = "46daf74d86cb25f1470969ae093f58d2efa399067f358bc3721a6a611375f214";
+      sha256 = "f8794a75056f99f25828e24fa7a6aa3bc0239d2c67a1b29a15c129b86107c707";
     };
   };
 
@@ -202,7 +202,7 @@ let
 
   piTarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-${versions.pi}.tgz";
-    hash = "sha512-opRelA1oqV/o+cByICMYU87oiHuICeCkghHMqsZsDwDz9F6qo8HFhoH4J/wZkr6tBeFor7ryOSwEmpZsusYrbA==";
+    hash = "sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g==";
   };
 
   # Source tree = published npm distribution (prebuilt dist/) + the vendored
@@ -219,7 +219,7 @@ let
     src = piSrc;
     nodejs = piNode;
 
-    npmDepsHash = "sha256-23tOa7v6jXRQuCUxGFSc3rBjvMM91SPUwDUHKLvGehw=";
+    npmDepsHash = "sha256-5PjBZVeZ0xEIkXebjQDnHMIjX51hta9LCrwpuUq129M=";
 
     # The tarball ships prebuilt dist/; no compile step.
     dontNpmBuild = true;
