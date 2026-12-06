@@ -1,0 +1,21 @@
+tests/test_bootstrap_control.py
+  s_f2998c3483e7ad::t_dae10746c9eaef 51-54,56,63-68,276
+tests/test_bootstrap_vm.py
+  s_f2998c3483e7ad::t_59c27af3629dfe 36-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1b12425562ff675f7cf59f504e42338bf51c165e",
+  "prompts": {},
+  "sessions": {
+    "s_f2998c3483e7ad": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24ae5-484f-75f4-a046-86af5e67a9c4",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
