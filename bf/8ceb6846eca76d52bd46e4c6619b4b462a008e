@@ -1,0 +1,36 @@
+factory/control/models.py
+  s_419980c38b6f5b::t_17412a9cd62b5b 155,177,179,199,213
+  s_419980c38b6f5b::t_aadbbffcd7a258 20-28,131
+  s_419980c38b6f5b::t_a6f66ff89764cb 1-9,13,15-17,95-130,132-154,156-176,178,180-198,200-212,214-222,224-282,286
+factory/control/storage.py
+  s_419980c38b6f5b::t_791aa8b533b3bd 67
+  s_419980c38b6f5b::t_0323cf58e82052 68
+  s_419980c38b6f5b::t_564192563bc360 1-9,14,16,18,23-66,69-79,88-98,113-116,121,125-126,128-129
+tests/test_coordinator_review.py
+  s_419980c38b6f5b::t_953cd42c057bc6 188,241-242,248,292,301
+factory/control/coordinator.py
+  s_419980c38b6f5b::t_1709fbf048bbbb 1948-1949,2015
+  s_419980c38b6f5b::t_37dc0b5082e4ef 472,478,677,680,886,953,1304,1306,1314,1958,1980-1986
+tests/test_coordinator_turns.py
+  s_419980c38b6f5b::t_953cd42c057bc6 874
+tests/test_storage_schema.py
+  s_419980c38b6f5b::t_76da6efd061697 1-182
+pyproject.toml
+  s_419980c38b6f5b::t_81776548c0bb41 34-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bf8ceb6846eca76d52bd46e4c6619b4b462a008e",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
