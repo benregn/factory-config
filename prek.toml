@@ -1,0 +1,62 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+[[repos]]
+hooks = [
+  {
+    id = "validate-prek-config",
+    name = "prek validate-config",
+    entry = "uvx --from prek prek validate-config prek.toml",
+    language = "system",
+    files = "^prek\\.toml$",
+    pass_filenames = false
+  },
+  {
+    id = "ruff-check",
+    name = "ruff check --fix",
+    entry = "uvx ruff check --fix --force-exclude",
+    language = "system",
+    types_or = ["python"]
+  },
+  {
+    id = "ruff-format",
+    name = "ruff format",
+    entry = "uvx ruff format --force-exclude",
+    language = "system",
+    types_or = ["python"]
+  },
+  {
+    id = "ty",
+    name = "ty check",
+    entry = "uvx ty check",
+    language = "system",
+    types_or = ["python", "pyi"],
+    pass_filenames = false
+  },
+  {
+    id = "vulture",
+    name = "vulture",
+    entry = "uvx vulture",
+    language = "system",
+    types_or = ["python", "pyi"],
+    pass_filenames = false
+  },
+  {
+    id = "import-linter",
+    name = "lint-imports",
+    entry = "uvx --from import-linter lint-imports",
+    language = "system",
+    types_or = ["python", "pyi"],
+    pass_filenames = false
+  },
+  {
+    id = "deptry",
+    name = "deptry",
+    entry = "uvx deptry .",
+    language = "system",
+    types_or = ["python", "pyi", "toml"],
+    pass_filenames = false
+  }
+]
+repo = "local"
