@@ -962,7 +962,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
         # job's pending status comment posts fine — the exact interleaving
         # that used to discard the turn row.
         os.environ["STUB_FAIL"] = "turn-post"
-        self.coord.queue_comment(job.id, "factory: a status line")
+        self.coord.outbox.enqueue_status(job, "factory: a status line")
         self.force_tick()
         os.environ["STUB_FAIL"] = ""
         row = self.coord.db.conn.execute(

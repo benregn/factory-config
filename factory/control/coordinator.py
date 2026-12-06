@@ -48,6 +48,7 @@ from .models import (
     parse_iso,
     utcnow,
 )
+from .outbox import Outbox
 from .storage import Database
 from .transport import FactoryError, Runner, TransientError
 from .turn_store import TurnStore
@@ -103,11 +104,54 @@ def parse_issue_url(url: str) -> tuple[str, str, int]:
     return m.group(1), m.group(2), int(m.group(3))
 
 
+class _GhPoster:
+    """gh-api comment effects — the outbox's injected poster. Turn
+    comments post via JSON stdin (bodies never enter argv); the status
+    comment upserts by stored comment id."""
+
+    def __init__(self, runner: Runner) -> None:
+        self.runner = runner
+
+    def post_turn(self, job: Job, body: str) -> int:
+        out = self.runner.gh(
+            "api",
+            "-X",
+            "POST",
+            f"repos/{job.repo}/issues/{job.issue_number}/comments",
+            "--input",
+            "-",
+            stdin=json.dumps({"body": body}),
+        )
+        return json.loads(out)["id"]
+
+    def post_status(self, job: Job, body: str) -> int:
+        out = self.runner.gh(
+            "api",
+            "-X",
+            "POST",
+            f"repos/{job.repo}/issues/{job.issue_number}/comments",
+            "-f",
+            f"body={body}",
+        )
+        return json.loads(out)["id"]
+
+    def patch_status(self, job: Job, comment_id: int, body: str) -> None:
+        self.runner.gh(
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{job.repo}/issues/comments/{comment_id}",
+            "-f",
+            f"body={body}",
+        )
+
+
 class Coordinator:
     def __init__(self, cfg: Config, log=print) -> None:
         self.cfg = cfg
         self.db = Database(cfg.db_path)
         self.turns = TurnStore(self.db)
+        self.outbox = Outbox(self.db)
         self.runner = Runner(cfg)
         self._sink = log
         self._last_poll = 0.0
@@ -147,8 +191,8 @@ class Coordinator:
             body=info.get("body") or "",
             attempt=attempt,
         )
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             f"factory: queued — attempt {job.attempt} · key `{job.submission_key}`",
         )
         return job
@@ -433,8 +477,8 @@ class Coordinator:
             if digest == existing.content_digest:
                 return "tracked"
             self.db.recover_stage(existing, target, digest=digest, issue_url=iss["url"])
-            self.queue_comment(
-                existing.id,
+            self.outbox.enqueue_status(
+                existing,
                 f"factory: {stage} — issue updated after needs-decision"
                 f" · key `{existing.submission_key}`",
             )
@@ -459,8 +503,8 @@ class Coordinator:
                 body=iss.get("body") or "",
                 state=target,
             )
-            self.queue_comment(
-                job.id,
+            self.outbox.enqueue_status(
+                job,
                 f"factory: {stage} — the {stage} agent works in turns here: "
                 "answer its questions in comments. Advance by swapping this "
                 "label for the next stage's when its comment says the stage "
@@ -513,8 +557,8 @@ class Coordinator:
                 self._retire_turn(existing, "advanced to implementation")
             if not body.strip():
                 self.db.decline_empty_body(existing, digest=digest)
-                self.queue_comment(
-                    existing.id,
+                self.outbox.enqueue_status(
+                    existing,
                     "factory: needs-decision — the issue body is empty. "
                     "Add a task description; the label stays but nothing "
                     "runs until the issue describes the work.",
@@ -522,8 +566,8 @@ class Coordinator:
                 self.log(f"intake: needs-decision #{number} (empty body)")
                 return "needs-decision"
             self.db.promote_to_queue(existing, digest=digest, issue_url=iss["url"])
-            self.queue_comment(
-                existing.id,
+            self.outbox.enqueue_status(
+                existing,
                 f"factory: queued — advanced to implementation"
                 f" · key `{existing.submission_key}`",
             )
@@ -541,8 +585,8 @@ class Coordinator:
             # empty -> stay declined without new comment traffic.
             if body.strip():
                 self.db.promote_to_queue(existing, digest=digest, issue_url=iss["url"])
-                self.queue_comment(
-                    existing.id,
+                self.outbox.enqueue_status(
+                    existing,
                     "factory: queued — issue updated after needs-decision"
                     f" · key `{existing.submission_key}`",
                 )
@@ -582,8 +626,8 @@ class Coordinator:
                 title=iss.get("title", ""),
                 body=body,
             )
-            self.queue_comment(
-                job.id,
+            self.outbox.enqueue_status(
+                job,
                 f"factory: queued — attempt {job.attempt}"
                 f" · key `{job.submission_key}`{why}",
             )
@@ -599,8 +643,8 @@ class Coordinator:
             body=body,
             state=State.NEEDS_DECISION,
         )
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             "factory: needs-decision — the issue body is empty. "
             "Add a task description; the label stays but nothing "
             "runs until the issue describes the work.",
@@ -634,8 +678,8 @@ class Coordinator:
         ):
             return
         labels = "`, `".join(sorted(sls))
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             f"factory: parked — this issue carries several stage labels "
             f"(`{labels}`); exactly one of `{self.cfg.scope_label}`, "
             f"`{self.cfg.plan_label}`, `{self.cfg.ready_label}` may be "
@@ -1144,8 +1188,8 @@ class Coordinator:
                 reason=f"{n} consecutive turn failures — last: {reason}",
                 clear_pending=not retire,
             )
-            self.queue_comment(
-                job.id,
+            self.outbox.enqueue_status(
+                job,
                 f"factory: needs-decision — {n} consecutive turns failed "
                 f"(last: {reason}); edit the issue to re-evaluate.",
             )
@@ -1208,7 +1252,8 @@ class Coordinator:
                     stdin=json.dumps({"body": body}),
                 )
             if comment:
-                self._queue_turn_comment(job, comment)
+                assert job.turn_key  # apply only runs under a pending turn
+                self.outbox.enqueue_turn_comment(job, key=job.turn_key, body=comment)
         except TransientError as e:
             # Keep the pending record: next pass re-observes the same frozen
             # output and re-applies. Strikes still count — a systematic
@@ -1242,27 +1287,6 @@ class Coordinator:
             TypeError,
         ):
             return "", ""
-
-    def _queue_turn_comment(self, job: Job, body: str) -> None:
-        """Dedupe by turn key: re-application after a crash must never
-        double-post. Turn comments never collapse — each is a distinct
-        conversation entry, posted as its own new issue comment. The hidden
-        key marker is the flush loop's remote-reconciliation anchor: the POST
-        and the posted_at commit are separate effects, so only a deterministic
-        body marker can prove a remote copy is THIS turn's."""
-        exists = self.db.conn.execute(
-            "SELECT 1 FROM outbox WHERE job_id = ? AND turn_key = ?",
-            (job.id, job.turn_key),
-        ).fetchone()
-        if exists:
-            return
-        marked = f"<!-- factory-turn:{job.turn_key} -->\n" + body
-        self.db.conn.execute(
-            "INSERT INTO outbox (job_id, comment_body, kind, turn_key)"
-            " VALUES (?,?,?,?)",
-            (job.id, marked, "turn", job.turn_key),
-        )
-        self.db.conn.commit()
 
     def _in_flight_count(self) -> int:
         """Worker slots in use: implementation in-flight states, plus every
@@ -1320,7 +1344,9 @@ class Coordinator:
                 self.log(f"job {job.submission_key}: transient ({e}); retry next tick")
             except (FactoryError, ValueError, KeyError, json.JSONDecodeError) as e:
                 self.db.mark_failed(job, f"advance: {e}")
-                self.queue_comment(job.id, f"factory: failed during preparation — {e}")
+                self.outbox.enqueue_status(
+                    job, f"factory: failed during preparation — {e}"
+                )
                 self.log(f"job {job.submission_key}: FAILED in advance: {e}")
 
     def _advance_one(self, job: Job) -> None:
@@ -1388,8 +1414,8 @@ class Coordinator:
             base_sha=obs.get("baseSha"),
             deadline_at=deadline,
         )
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             f"factory: running — attempt {job.attempt} · run {run_id or 'reconciling'} "
             f"· deadline {deadline[:16]}Z",
         )
@@ -1540,8 +1566,8 @@ class Coordinator:
             if job.state == State.STOPPING and job.fail_reason:
                 reason = f"{job.fail_reason} → {reason}"
             self.db.mark_failed(job, reason)
-            self.queue_comment(
-                job.id, f"factory: run failed — {note or 'see job receipt'}"
+            self.outbox.enqueue_status(
+                job, f"factory: run failed — {note or 'see job receipt'}"
             )
             return
         if phase == "terminal":
@@ -1675,8 +1701,8 @@ class Coordinator:
                 job,
                 f"deadline exceeded ({job.deadline_at}); stop confirmation pending",
             )
-            self.queue_comment(
-                job.id,
+            self.outbox.enqueue_status(
+                job,
                 f"factory: deadline {(job.deadline_at or '')[:16]}Z exceeded — stop "
                 "requested; awaiting terminal confirmation. The job's slot "
                 "stays held; manual inspection needed before any new attempt.",
@@ -1701,8 +1727,8 @@ class Coordinator:
         if state == "OPEN":
             if job.state != State.AWAITING_REVIEW:
                 self.db.mark_awaiting_review(job)
-                self.queue_comment(
-                    job.id,
+                self.outbox.enqueue_status(
+                    job,
                     f"factory: awaiting review — {job.pr_url}"
                     + self._overlap_note(job),
                 )
@@ -1730,8 +1756,8 @@ class Coordinator:
             self.db.mark_pr_merged(job)
         else:
             self.db.mark_pr_closed(job)
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}",
         )
         self.log(f"job {job.submission_key}: PR {state}, swept")
@@ -1875,8 +1901,8 @@ class Coordinator:
                 job,
                 reason=f"authorized PR feedback but the {self.cfg.max_rework}-rework bound is reached — a human must resolve the review",
             )
-            self.queue_comment(
-                job.id,
+            self.outbox.enqueue_status(
+                job,
                 f"factory: needs-decision — new authorized feedback on {job.pr_url} but all {self.cfg.max_rework} rework rounds are used; a human must resolve the review.",
             )
             self.log(f"job {job.submission_key}: rework bound reached — needs-decision")
@@ -1921,8 +1947,8 @@ class Coordinator:
                 self.db.mark_needs_decision(
                     job, reason=f"rework refused {n} times — last: {e}"
                 )
-                self.queue_comment(
-                    job.id,
+                self.outbox.enqueue_status(
+                    job,
                     f"factory: needs-decision — rework on {job.pr_url} keeps "
                     f"being refused ({e}); manual inspection needed on the "
                     "worker.",
@@ -1934,8 +1960,8 @@ class Coordinator:
                 self.log(f"job {job.submission_key}: rework deferred ({e})")
             return
         self.db.mark_reworking(job)
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             f"factory: authorized review feedback on {job.pr_url} — rework "
             f"round {job.rework_count + 1} submitted ({items} item(s))",
         )
@@ -1953,8 +1979,8 @@ class Coordinator:
         )
         self.db.bind_rework(job, run_id=new_rid, deadline_at=deadline)
         self._persist_obs(job, obs)
-        self.queue_comment(
-            job.id,
+        self.outbox.enqueue_status(
+            job,
             f"factory: rework round {job.rework_count} — run `{new_rid}` · "
             f"deadline {deadline[:16]}Z",
         )
@@ -1984,8 +2010,8 @@ class Coordinator:
                     job,
                     reason=f"rework submitted but no new run bound after {self.cfg.rework_submit_seconds}s — inspect the job on the worker",
                 )
-                self.queue_comment(
-                    job.id,
+                self.outbox.enqueue_status(
+                    job,
                     f"factory: needs-decision — rework on {job.pr_url} never "
                     "bound a run id; manual inspection needed on the worker.",
                 )
@@ -1994,138 +2020,23 @@ class Coordinator:
                 )
 
     # -------------------------------------------------------------- outbox --
-    def queue_comment(self, job_id: int, body: str) -> None:
-        self.db.conn.execute(
-            "INSERT INTO outbox (job_id, comment_body) VALUES (?,?)", (job_id, body)
-        )
-        self.db.conn.commit()
-
     def flush_outbox(self) -> None:
-        # Turn comments first: each is a distinct conversation entry posted
-        # as its own NEW comment, in order — never collapsed, never patched.
-        # A failed post holds back later rows for the same job this pass so
-        # entries cannot reorder.
-        blocked_jobs: set[int] = set()
-        turn_rows = self.db.conn.execute(
-            "SELECT id, job_id, comment_body, turn_key FROM outbox"
-            " WHERE posted_at IS NULL AND kind = 'turn' ORDER BY id"
-        ).fetchall()
-        for row in turn_rows:
-            if row["job_id"] in blocked_jobs:
-                continue
-            job = self.db.get(row["job_id"])
-            try:
-                # Reconcile BEFORE posting, every time: the POST and the
-                # posted_at commit are separate effects, so a crash or a lost
-                # response can leave a remote copy the bookkeeping never
-                # recorded. The deterministic turn-key marker makes the
-                # remote copy findable; without this pass the retry would
-                # double-post the turn's conversation entry.
-                if row["turn_key"] and self._turn_comment_posted_remote(
-                    job, row["turn_key"]
-                ):
-                    self.db.conn.execute(
-                        "UPDATE outbox SET posted_at = ? WHERE id = ?",
-                        (iso(utcnow()), row["id"]),
-                    )
-                    self.db.conn.commit()
-                    self.log(
-                        f"turn comment for job {job.submission_key} already "
-                        "remote — reconciled without reposting"
-                    )
-                    continue
-                self.runner.gh(
-                    "api",
-                    "-X",
-                    "POST",
-                    f"repos/{job.repo}/issues/{job.issue_number}/comments",
-                    "--input",
-                    "-",
-                    stdin=json.dumps({"body": row["comment_body"]}),
-                )
-            except (TransientError, FactoryError) as e:
-                self.db.conn.execute(
-                    "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
-                    (row["id"],),
-                )
-                self.db.conn.commit()
-                blocked_jobs.add(row["job_id"])
-                self.log(f"turn comment for job {job.submission_key} deferred ({e})")
-                continue
-            self.db.conn.execute(
-                "UPDATE outbox SET posted_at = ? WHERE id = ?",
-                (iso(utcnow()), row["id"]),
-            )
-            self.db.conn.commit()
-
-        # One updatable comment per job: pending rows collapse to the LATEST
-        # body, posted once against the stored comment id. Replays and multiple
-        # transitions in one tick can therefore never duplicate comments.
-        rows = self.db.conn.execute(
-            "SELECT job_id, MAX(id) AS oid FROM outbox WHERE posted_at IS NULL"
-            " AND kind = 'status' GROUP BY job_id ORDER BY oid"
-        ).fetchall()
-        for row in rows:
-            job = self.db.get(
-                row["job_id"]
-            )  # fresh: comment id may have been set this pass
-            body = self.db.conn.execute(
-                "SELECT comment_body FROM outbox WHERE id = ?", (row["oid"],)
-            ).fetchone()["comment_body"]
-            try:
-                self._post_comment(job, body)
-            except (TransientError, FactoryError) as e:
-                # kind-scoped like the success update below: a turn comment
-                # row for the same job must never inherit status bookkeeping —
-                # an undelivered turn entry would be silently discarded.
-                self.db.conn.execute(
-                    "UPDATE outbox SET attempts = attempts + 1"
-                    " WHERE job_id = ? AND posted_at IS NULL AND kind = 'status'",
-                    (job.id,),
-                )
-                self.db.conn.commit()
-                self.log(f"comment for job {job.submission_key} deferred ({e})")
-                continue
-            self.db.conn.execute(
-                "UPDATE outbox SET posted_at = ? WHERE job_id = ?"
-                " AND posted_at IS NULL AND kind = 'status'",
-                (iso(utcnow()), job.id),
-            )
-            self.db.conn.commit()
-
-    def _turn_comment_posted_remote(self, job: Job, turn_key: str) -> bool:
-        """True when the issue thread already carries this turn's comment —
-        detected by the hidden deterministic marker `_queue_turn_comment`
-        embeds. A read failure raises TransientError like any poll, so the
-        poster defers instead of risking the double-post."""
-        marker = f"<!-- factory-turn:{turn_key} -->"
-        return any(
-            marker in (c.get("body") or "")
-            for c in self._issue_comments(job.repo, job.issue_number)
+        """Thin wiring: the outbox module owns ordering, collapse, dedupe
+        and reconcile-before-post; here the gh-poster, the marker probe
+        and the log land."""
+        self.outbox.flush(
+            _GhPoster(self.runner), self._comment_id_with_marker, self.log
         )
 
-    def _post_comment(self, job: Job, body: str) -> None:
-        """Upsert the job's single status comment: PATCH by stored comment id,
-        POST exactly once. Caller marks the outbox rows posted."""
-        if job.status_comment_id:
-            self.runner.gh(
-                "api",
-                "-X",
-                "PATCH",
-                f"repos/{job.repo}/issues/comments/{job.status_comment_id}",
-                "-f",
-                f"body={body}",
-            )
-        else:
-            out = self.runner.gh(
-                "api",
-                "-X",
-                "POST",
-                f"repos/{job.repo}/issues/{job.issue_number}/comments",
-                "-f",
-                f"body={body}",
-            )
-            self.db.bind_status_comment(job, json.loads(out)["id"])
+    def _comment_id_with_marker(self, job: Job, marker: str) -> int | None:
+        """The remote-reconciliation anchor: the issue-thread comment id
+        carrying the hidden deterministic marker, or None. A read failure
+        raises TransientError like any poll, so the flush defers instead
+        of risking the double-post."""
+        for c in self._issue_comments(job.repo, job.issue_number):
+            if marker in (c.get("body") or ""):
+                return c.get("id")
+        return None
 
     # -------------------------------------------------------------- report --
     def list_jobs(self) -> str:
