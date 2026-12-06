@@ -31,6 +31,10 @@ select = [
 # it can't split, which is noise, not signal.
 ignore = ["E501"]
 
+[tool.ruff.lint.flake8-bugbear]
+# col() wraps dataclasses.field() — safe at class-definition time.
+extend-immutable-calls = ["col", "factory.control.models.col"]
+
 [tool.ruff.lint.per-file-ignores]
 # Test files star-import shared helpers (*_test_support); every use trips F405.
 "tests/**" = ["F403", "F405"]

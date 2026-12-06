@@ -185,9 +185,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.tick()
         job = self.refresh(job)
         self.assertFalse(self.ssh_calls("factory rework"))
-        self.assertEqual(
-            json.loads(job.feedback_cursor), {"reviews": 0, "pull": 0, "issue": 4}
-        )
+        self.assertEqual(job.feedback_cursor, {"reviews": 0, "pull": 0, "issue": 4})
         self.assertEqual(job.state, State.AWAITING_REVIEW)
 
     def test_feedback_reads_are_get_requests(self):
@@ -240,16 +238,14 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.assertEqual(job.state, State.REWORKING)
         self.assertTrue(self.ssh_calls("factory rework"))
         # The batch cursor is pending — committed only when the run binds.
-        self.assertEqual(
-            json.loads(job.feedback_cursor), {"reviews": 0, "pull": 0, "issue": 0}
-        )
-        self.assertEqual(json.loads(job.rework_pending_cursor)["issue"], 7)
+        self.assertEqual(job.feedback_cursor, {"reviews": 0, "pull": 0, "issue": 0})
+        self.assertEqual(job.rework_pending_cursor["issue"], 7)
         self.coord.tick()  # observe: run-43 bound -> RUNNING, cursor commits
         job = self.refresh(job)
         self.assertEqual(job.state, State.RUNNING)
         self.assertEqual(job.run_id, "run-43")
         self.assertEqual(job.rework_count, 1)
-        self.assertEqual(json.loads(job.feedback_cursor)["issue"], 7)
+        self.assertEqual(job.feedback_cursor["issue"], 7)
         self.assertIsNone(job.rework_pending_cursor)
 
     def test_feedback_same_items_never_retriggers(self):
@@ -293,7 +289,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         # Unauthorized ids still move the watermark — an authorized comment
         # with an id below a newer unauthorized one can't re-trigger either.
         job = self.refresh(job)
-        self.assertEqual(json.loads(job.feedback_cursor)["issue"], 8)
+        self.assertEqual(job.feedback_cursor["issue"], 8)
 
     def test_feedback_bare_approval_never_dispatches(self):
         job = self.drive_to_review16()
@@ -302,7 +298,7 @@ class CoordinatorReviewTest(CoordinatorHarness):
         self.coord.tick()
         self.assertFalse(self.ssh_calls("factory rework"))
         job = self.refresh(job)
-        self.assertEqual(json.loads(job.feedback_cursor)["reviews"], 3)
+        self.assertEqual(job.feedback_cursor["reviews"], 3)
 
     def test_feedback_changes_requested_review_dispatches(self):
         job = self.drive_to_review16()
