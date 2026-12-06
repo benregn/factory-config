@@ -1,0 +1,26 @@
+factory/control/storage.py
+  s_419980c38b6f5b::t_ed0d6a87057dd3 271-298,300-381,383-449,451-462
+  s_419980c38b6f5b::t_af7d3d4b19a51c 187-239
+  s_419980c38b6f5b::t_e3416218241363 299,382,450
+factory/control/coordinator.py
+  s_419980c38b6f5b::t_d840932cdbfb80 172,174-185,356,474,515,620,627,645,650
+  s_419980c38b6f5b::t_c86f5d2b7498c6 1902,1905,1907,1924,1949-1950,1952-1953,1967,1985,2014,2016,2159
+  s_419980c38b6f5b::t_8e60cc7b55623c 1326,1353,1362,1373,1413,1476-1486,1519,1563,1573,1582,1623,1705,1707,1734,1760-1763
+  s_419980c38b6f5b::t_e3416218241363 435,524,543,1675
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ad3fc05aa20b6715ae470639e5e8a6125bc7629c",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
