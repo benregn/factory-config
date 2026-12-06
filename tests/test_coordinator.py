@@ -10,7 +10,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
     def test_tick_drives_stage_to_running(self):
         job = self.enqueue()
         self.coord.tick()
-        job = self.coord.db.jobs_in(State.RUNNING)[0]
+        job = self.coord.db.jobs_in_states(State.RUNNING)[0]
         self.assertEqual(job.run_id, "run-42")
         self.assertIsNotNone(job.deadline_at)
         self.assertEqual(job.base_sha, "deadbeef")
@@ -422,7 +422,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         )
         self.set_pr("MERGED")
         coord2.tick()
-        job2 = coord2.db.jobs_in(State.MERGED)[0]
+        job2 = coord2.db.jobs_in_states(State.MERGED)[0]
         self.assertEqual(job2.submission_key, job.submission_key)
         self.assertEqual(len(self.ssh_calls("factory run")), 1)
 

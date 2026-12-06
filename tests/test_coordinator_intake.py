@@ -20,7 +20,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
     def test_poll_enqueues_labeled_issue(self):
         self.set_issue_list([self.issue(7)])
         self.coord.tick()
-        job = self.coord.db.jobs_in(
+        job = self.coord.db.jobs_in_states(
             State.RUNNING, State.CLAIMED, State.PREPARING, State.QUEUED
         )[0]
         self.assertEqual(job.issue_number, 7)
@@ -39,7 +39,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
     def test_poll_empty_body_needs_decision_once(self):
         self.set_issue_list([self.issue(8, body="  ")])
         self.coord.tick()
-        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        job = self.coord.db.jobs_in_states(State.NEEDS_DECISION)[0]
         self.assertEqual(job.issue_number, 8)
         self.assertFalse(self.ssh_calls("factory run"))
         # one needs-decision comment posted; repeat polls add nothing
@@ -55,7 +55,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
     def test_poll_needs_decision_recovers_on_fix(self):
         self.set_issue_list([self.issue(8, body="")])
         self.coord.tick()
-        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        job = self.coord.db.jobs_in_states(State.NEEDS_DECISION)[0]
         self.set_issue_list([self.issue(8, body="now do the thing")])
         self.coord.poll_intake(force=True)
         self.assertEqual(self.refresh(job).state, State.QUEUED)
@@ -130,10 +130,10 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         # Grace window: a fresh close is still "tracked" — one poll cycle
         # for an unlabel/close-issue "stop" to land before the retry spends.
         self.coord.poll_intake(force=True)
-        self.assertFalse(self.coord.db.jobs_in(State.QUEUED))
+        self.assertFalse(self.coord.db.jobs_in_states(State.QUEUED))
         self._age_closed(job)
         self.coord.poll_intake(force=True)
-        queued = self.coord.db.jobs_in(State.QUEUED)
+        queued = self.coord.db.jobs_in_states(State.QUEUED)
         self.assertEqual(len(queued), 1)
         self.assertEqual(queued[0].submission_key, "o-r-issue-5-a2")
         bodies = [
@@ -153,7 +153,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self._age_closed(job)
         self.set_issue_list([self.issue(5, body="changed spec")])
         self.coord.poll_intake(force=True)
-        job = self.coord.db.jobs_in(State.QUEUED)[0]
+        job = self.coord.db.jobs_in_states(State.QUEUED)[0]
         digest = hashlib.sha256(b"t\nchanged spec").hexdigest()
         self.assertEqual(job.content_digest, digest)
 
@@ -162,7 +162,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self._age_closed(job)
         self.set_issue_list([self.issue(5, body="  ")])
         self.coord.poll_intake(force=True)
-        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        job = self.coord.db.jobs_in_states(State.NEEDS_DECISION)[0]
         self.assertEqual(job.submission_key, "o-r-issue-5-a2")
 
     def test_poll_holds_blocked_issue(self):
@@ -185,7 +185,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.set_blockers([self.issue_node(7, (3, "CLOSED"))])
         self.coord.poll_intake(force=True)
         self.assertIn("intake: #7 unblocked", self.logs)
-        job = self.coord.db.jobs_in(State.QUEUED)[0]
+        job = self.coord.db.jobs_in_states(State.QUEUED)[0]
         self.assertEqual(job.submission_key, "o-r-issue-7-a1")
 
     def test_poll_blocked_retry_waits(self):
@@ -195,11 +195,12 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         self.set_issue_list([self.issue(5)])
         self.set_blockers([self.issue_node(5, (3, "OPEN"))])
         self.coord.poll_intake(force=True)
-        self.assertFalse(self.coord.db.jobs_in(State.QUEUED))
+        self.assertFalse(self.coord.db.jobs_in_states(State.QUEUED))
         self.set_blockers([self.issue_node(5)])
         self.coord.poll_intake(force=True)
         self.assertEqual(
-            self.coord.db.jobs_in(State.QUEUED)[0].submission_key, "o-r-issue-5-a2"
+            self.coord.db.jobs_in_states(State.QUEUED)[0].submission_key,
+            "o-r-issue-5-a2",
         )
 
     def test_poll_in_flight_job_ignores_new_blocker(self):
@@ -218,7 +219,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
     def test_poll_needs_decision_stays_held_while_blocked(self):
         self.set_issue_list([self.issue(8, body="")])
         self.coord.poll_intake(force=True)
-        job = self.coord.db.jobs_in(State.NEEDS_DECISION)[0]
+        job = self.coord.db.jobs_in_states(State.NEEDS_DECISION)[0]
         # Body filled while blocked: the recovery holds like a first
         # sighting — otherwise "blocked" is only one edit away from moot.
         self.set_issue_list([self.issue(8, body="now do the thing")])
@@ -258,7 +259,7 @@ class CoordinatorIntakeTest(CoordinatorHarness):
         ):
             (self.fixtures / "blockers.json").write_text(json.dumps(fixture))
             self.coord.poll_intake(force=True)
-            self.assertFalse(self.coord.db.jobs_in(State.QUEUED), fixture)
+            self.assertFalse(self.coord.db.jobs_in_states(State.QUEUED), fixture)
             self.assertTrue(
                 any("intake poll deferred" in line for line in self.logs), fixture
             )

@@ -48,8 +48,9 @@ from .models import (
     parse_iso,
     utcnow,
 )
-from .storage import EVENT_KEEP, Database
+from .storage import Database
 from .transport import FactoryError, Runner, TransientError
+from .turn_store import TurnStore
 
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
 GRAPHQL_LINKED_PRS = """\
@@ -106,6 +107,7 @@ class Coordinator:
     def __init__(self, cfg: Config, log=print) -> None:
         self.cfg = cfg
         self.db = Database(cfg.db_path)
+        self.turns = TurnStore(self.db)
         self.runner = Runner(cfg)
         self._sink = log
         self._last_poll = 0.0
@@ -122,15 +124,7 @@ class Coordinator:
         is best-effort — a DB hiccup must never swallow the line itself."""
         self._sink(line)
         try:
-            self.db.conn.execute(
-                "INSERT INTO events (at, line) VALUES (?,?)", (iso(utcnow()), line)
-            )
-            self.db.conn.execute(
-                "DELETE FROM events WHERE id NOT IN"
-                " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
-                (EVENT_KEEP,),
-            )
-            self.db.conn.commit()
+            self.db.record_event(line)
         except sqlite3.Error:
             self.db.conn.rollback()
 
@@ -209,12 +203,7 @@ class Coordinator:
         return self.db.get(cur.lastrowid)
 
     def _job_for_issue(self, repo: str, number: int) -> Job | None:
-        row = self.db.conn.execute(
-            "SELECT * FROM jobs WHERE repo = ? AND issue_number = ?"
-            " ORDER BY attempt DESC LIMIT 1",
-            (repo, number),
-        ).fetchone()
-        return Job.from_row(row) if row else None
+        return self.db.job_for_issue(repo, number)
 
     def poll_intake(self, force: bool = False) -> None:
         """Scan the ready label on the allowlisted repo. The label creates an
@@ -344,16 +333,7 @@ class Coordinator:
         return out
 
     def _pre_implementation_rows(self) -> list[Job]:
-        rows = self.db.conn.execute(
-            "SELECT * FROM jobs WHERE repo = ? AND state IN (?, ?, ?) ORDER BY id",
-            (
-                self.cfg.allowed_repo,
-                str(State.SCOPING),
-                str(State.PLANNING),
-                str(State.PARKED),
-            ),
-        ).fetchall()
-        return [Job.from_row(r) for r in rows]
+        return self.db.pre_implementation_rows(self.cfg.allowed_repo)
 
     def _vanished_entry(self, job: Job) -> dict[str, Any] | None:
         """A pre-implementation row whose issue vanished from every label
@@ -815,12 +795,7 @@ class Coordinator:
         """Rows the turn lifecycle touches: anything in a planning stage,
         plus strays whose in-flight turn outlived the stage (a promotion to
         queued clears no bookkeeping — the output still applies)."""
-        rows = self.db.conn.execute(
-            "SELECT * FROM jobs WHERE state IN (?, ?, ?)"
-            "   OR turn_key IS NOT NULL ORDER BY id",
-            (str(State.SCOPING), str(State.PLANNING), str(State.PARKED)),
-        ).fetchall()
-        return [Job.from_row(r) for r in rows]
+        return self.turns.turn_lifecycle_rows()
 
     def advance_turns(self, fast: bool = False) -> None:
         """The turn lifecycle pass. Full passes (per tick) observe in-flight
@@ -1384,7 +1359,7 @@ class Coordinator:
         claimed implementation. The overlap is real compute: a retiring turn
         keeps burning worker capacity until confirmed terminal, so the
         honest count never merges the two into one slot."""
-        impl = self.db.jobs_in(*IN_FLIGHT_STATES)
+        impl = self.db.jobs_in_states(*IN_FLIGHT_STATES)
         turns = sum(1 for j in self._turn_rows() if j.turn_key)
         return len(impl) + turns
 
@@ -1394,7 +1369,7 @@ class Coordinator:
         by id; each pass over a non-empty queue logs one decision line —
         what was admitted, or why nothing could start. An unchanged waiting
         set at a full cap is steady-state, not a per-tick event."""
-        queued = self.db.jobs_in(State.QUEUED)
+        queued = self.db.jobs_in_states(State.QUEUED)
         if not queued:
             self._last_blocked = []
             return
@@ -1427,7 +1402,7 @@ class Coordinator:
 
     # ------------------------------------------------------------- advance --
     def advance(self) -> None:
-        for job in self.db.jobs_in(State.CLAIMED, State.PREPARING):
+        for job in self.db.jobs_in_states(State.CLAIMED, State.PREPARING):
             try:
                 self._advance_one(job)
             except TransientError as e:
@@ -1586,7 +1561,7 @@ class Coordinator:
         exe.dev's side."""
         if not self.cfg.app_id:
             return
-        jobs = self.db.jobs_in(*IN_FLIGHT_STATES)
+        jobs = self.db.jobs_in_states(*IN_FLIGHT_STATES)
         if not jobs:
             return
         stamps = [
@@ -1609,7 +1584,7 @@ class Coordinator:
 
     # ----------------------------------------------------------- reconcile --
     def reconcile(self) -> None:
-        for job in self.db.jobs_in(
+        for job in self.db.jobs_in_states(
             State.RUNNING, State.STOPPING, State.VERIFIED, State.PUBLISHING
         ):
             try:
@@ -1774,7 +1749,7 @@ class Coordinator:
         # not a stop confirmation: reaching the worker at all moves the job to
         # STOPPING, where reconcile owns it until the executor is positively
         # terminal. The slot is NEVER freed on an unconfirmed stop.
-        for job in self.db.jobs_in(State.RUNNING):
+        for job in self.db.jobs_in_states(State.RUNNING):
             deadline = parse_iso(job.deadline_at)
             if not deadline or utcnow() < deadline:
                 continue
@@ -1810,7 +1785,7 @@ class Coordinator:
 
     # -------------------------------------------------------------- review --
     def review_prs(self) -> None:
-        for job in self.db.jobs_in(State.PUBLISHING, State.AWAITING_REVIEW):
+        for job in self.db.jobs_in_states(State.PUBLISHING, State.AWAITING_REVIEW):
             try:
                 self._review_one(job)
             except TransientError as e:
@@ -1871,20 +1846,15 @@ class Coordinator:
         failure downgrades to silence: the note must not gate the
         transition."""
         try:
-            siblings = self.db.conn.execute(
-                "SELECT pr_number FROM jobs"
-                " WHERE repo = ? AND id != ? AND pr_number IS NOT NULL"
-                "   AND state IN (?, ?)",
-                (job.repo, job.id, str(State.PUBLISHING), str(State.AWAITING_REVIEW)),
-            ).fetchall()
+            siblings = self.db.open_pr_siblings(job)
             if not siblings or job.pr_number is None:
                 return ""
             mine = self._pr_paths(job.repo, job.pr_number)
             hits = []
-            for s in siblings:
-                common = sorted(mine & self._pr_paths(job.repo, s["pr_number"]))
+            for pr_number in siblings:
+                common = sorted(mine & self._pr_paths(job.repo, pr_number))
                 if common:
-                    hits.append((s["pr_number"], common))
+                    hits.append((pr_number, common))
             if not hits:
                 return ""
             parts = "; ".join(
@@ -2108,7 +2078,7 @@ class Coordinator:
         run id lands in the receipt. Comparing against jobs.run_id is the
         stale-receipt guard — the previous run's terminal receipt must never
         read as this round's submission."""
-        for job in self.db.jobs_in(State.REWORKING):
+        for job in self.db.jobs_in_states(State.REWORKING):
             try:
                 obs = self._observe(job)
             except TransientError as e:
@@ -2271,10 +2241,7 @@ class Coordinator:
 
     # -------------------------------------------------------------- report --
     def list_jobs(self) -> str:
-        rows = self.db.conn.execute(
-            "SELECT submission_key, state, run_id, pr_number, updated_at, fail_reason"
-            " FROM jobs ORDER BY id"
-        ).fetchall()
+        rows = self.db.report_rows()
         if not rows:
             return "no jobs"
         lines = []
