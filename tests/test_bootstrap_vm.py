@@ -33,6 +33,13 @@ class BootstrapVMTests(unittest.TestCase):
             "REFLECTION": json.dumps({"integrations": []}),
             "MODELS": '{"data":[]}',
         }
+        # The script targets Linux VMs and uses GNU coreutils flags
+        # (realpath -m, stat -c, timeout, chmod --); on macOS bridge the
+        # brew coreutils g-prefixed binaries into the stub bin.
+        for tool in ("realpath", "stat", "timeout", "chmod"):
+            gnu = shutil.which(f"g{tool}")
+            if gnu:
+                (self.commands / tool).symlink_to(gnu)
         self.stub("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac')
         self.stub("id", 'case "$1" in -u) echo 1000;; -un) echo worker;; esac')
         self.stub(

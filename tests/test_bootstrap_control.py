@@ -48,18 +48,24 @@ class ControlBootstrapTest(unittest.TestCase):
         self.git(self.repo, "init", "-b", "main")
         (self.repo / "README").write_text("fixture\n")
         (self.repo / ".gitignore").write_text("local-cache\n")
-        for entrypoint in ("coordinator/coordinator.py", "dashboard/dashboard.py"):
+        for entrypoint in (
+            "factory/control/coordinator.py",
+            "factory/dashboard/dashboard.py",
+        ):
             path = self.repo / entrypoint
-            path.parent.mkdir()
+            path.parent.mkdir(parents=True)
             path.write_text("pass\n")
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-m", "fixture")
         self.stub("uname", "echo Linux")
         if not shutil.which("flock"):
             self.stub("flock", "exit 0")
-        gmv = shutil.which("gmv")
-        if gmv:
-            (self.bin / "mv").symlink_to(gmv)
+        # The script targets a GNU userland (mv -T, cat/chmod --); on macOS
+        # bridge brew coreutils' g-prefixed binaries into the stub bin.
+        for tool in ("mv", "cat", "chmod"):
+            gnu = shutil.which(f"g{tool}")
+            if gnu:
+                (self.bin / tool).symlink_to(gnu)
         self.stub(
             "ssh-keygen",
             """
@@ -267,7 +273,7 @@ case "$1" in show-user) echo no;; esac
         self.assertIn("mint ./custom-mint", self.log.read_text())
 
     def test_start_rejects_broken_service_entrypoint(self):
-        (self.repo / "dashboard/dashboard.py").write_text("syntax error!\n")
+        (self.repo / "factory/dashboard/dashboard.py").write_text("syntax error!\n")
         self.git(self.repo, "commit", "-am", "break dashboard")
         output = self.run_bootstrap(*self.flags, "--start", success=False)
         self.assertIn("service entrypoint check failed", output)
