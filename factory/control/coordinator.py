@@ -919,14 +919,7 @@ class Coordinator:
             "firstTurn": first,
         }
         raw = json.dumps(payload)
-        self.db.update(
-            job,
-            turn_key=key,
-            turn_pending_cursor=cursor,
-            turn_input=raw,
-            turn_seq=seq,
-            turn_dispatched_at=iso(utcnow()),
-        )
+        self.turns.begin_turn(job, key=key, cursor=cursor, frozen_input=raw, seq=seq)
         self._invoke_turn(job, raw)
         self.log(f"job {job.submission_key}: {stage} turn {seq} dispatched ({trigger})")
 
@@ -1042,12 +1035,12 @@ class Coordinator:
         if not job.turn_input:
             # Defensive: the pending record always carries its freeze. Drop
             # the marker so the batch redetects and refreezes instead.
-            self.db.update(job, turn_key=None, turn_pending_cursor=None)
+            self.turns.clear_pending_turn(job)
             return
         self._invoke_turn(job, job.turn_input)
         job = self.db.get(job.id)
         if job.turn_key:  # still pending (no strike landed): note the retry clock
-            self.db.update(job, turn_dispatched_at=iso(utcnow()))
+            self.turns.note_turn_redispatched(job)
         self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
 
     def _retire_turn(self, job: Job, why: str) -> None:
@@ -1061,7 +1054,7 @@ class Coordinator:
         if not job.turn_key:
             return
         if not job.turn_stopping:
-            self.db.update(job, turn_stopping=1)
+            self.turns.begin_turn_retirement(job)
             self.log(f"job {job.submission_key}: turn retiring ({why})")
         self._issue_turn_stop(job)
 
@@ -1101,13 +1094,7 @@ class Coordinator:
             raise TransientError(f"retirement observe unparsable: {e}") from e
         phase = obs.get("phase") or ""
         if phase in ("terminal", "failed", "absent"):
-            self.db.update(
-                job,
-                turn_key=None,
-                turn_input=None,
-                turn_pending_cursor=None,
-                turn_stopping=0,
-            )
+            self.turns.release_retired_turn(job)
             self.log(
                 f"job {job.submission_key}: turn retirement confirmed "
                 f"({phase}) — slot released"
@@ -1148,19 +1135,15 @@ class Coordinator:
                     TypeError,
                 ):
                     pass
-            nd_fields: dict[str, Any] = {
-                "turn_failures": n,
-                "content_digest": digest,
-                "fail_reason": f"{n} consecutive turn failures — last: {reason}",
-            }
-            if not retire:
-                # A retiring turn keeps its key/input until the run is
-                # confirmed terminal — the observe loop's retirement path,
-                # not this transition, releases them.
-                nd_fields.update(
-                    turn_key=None, turn_input=None, turn_pending_cursor=None
-                )
-            self.db.transition(job, State.NEEDS_DECISION, **nd_fields)
+            # A retiring turn keeps its key/input until the run is
+            # confirmed terminal — the observe loop's retirement path,
+            # not this landing, releases them.
+            self.turns.decline_failed_turn(
+                job,
+                digest=digest,
+                reason=f"{n} consecutive turn failures — last: {reason}",
+                clear_pending=not retire,
+            )
             self.queue_comment(
                 job.id,
                 f"factory: needs-decision — {n} consecutive turns failed "
@@ -1170,10 +1153,7 @@ class Coordinator:
                 f"job {job.submission_key}: {n} consecutive turn failures — needs-decision"
             )
             return
-        fields: dict[str, Any] = {"turn_failures": n}
-        if clear and not retire:
-            fields.update(turn_key=None, turn_input=None, turn_pending_cursor=None)
-        self.db.update(job, **fields)
+        self.turns.record_turn_failure(job, clear_pending=clear and not retire)
         self.log(
             f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}"
         )
@@ -1235,18 +1215,7 @@ class Coordinator:
             # rejection must not retry forever.
             self._turn_strike(job, f"application failed: {e}", clear=False)
             return
-        done = job.turn_stages_done
-        if stage and stage not in done:
-            done += (stage,)
-        self.db.update(
-            job,
-            plan_cursor=job.turn_pending_cursor,
-            turn_key=None,
-            turn_pending_cursor=None,
-            turn_input=None,
-            turn_failures=0,
-            turn_stages_done=done,
-        )
+        self.turns.commit_turn(job, stage)
         self.log(
             f"job {job.submission_key}: turn applied — "
             f"body {'revised' if revise else 'unchanged'}, "
