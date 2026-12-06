@@ -1,0 +1,25 @@
+AGENTS.md
+  s_80537808493ed5::t_190a4e639cf3d0 1-13
+docs/agents/domain.md
+  s_80537808493ed5::t_61e1164c7bb28e 1-15
+docs/agents/issue-tracker.md
+  s_80537808493ed5::t_f7991f914ca9c6 1-43
+docs/agents/triage-labels.md
+  s_80537808493ed5::t_15c56d35e9eb83 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8312266afdd4e5296bb081e6c7a05bf61248b57f",
+  "prompts": {},
+  "sessions": {
+    "s_80537808493ed5": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a247df-5468-7152-a358-022d5e666921",
+        "model": "unknown"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
