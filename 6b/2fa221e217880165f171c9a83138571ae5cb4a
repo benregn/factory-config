@@ -1,0 +1,32 @@
+tests/test_outbox.py
+  s_419980c38b6f5b::t_14f9d2bfc63e91 1-101,105-157,159-160,162-188,190-220,222-238
+  s_419980c38b6f5b::t_5c795bf728e365 102-104,158,161,189,221
+factory/control/outbox.py
+  s_419980c38b6f5b::t_71ba1fbf588406 1-197
+tests/test_coordinator_turns.py
+  s_419980c38b6f5b::t_e7706496ea821e 965
+factory/control/coordinator.py
+  s_419980c38b6f5b::t_4aa72ba7e3a8b8 194-195,480-481,506-507,560,569-570,588,629-630,646-647,681-682,1191-1192,1417-1418,1569-1570,1704-1705,1730,1759-1760,1904-1905,1950,1963-1964,1982-1983,2013
+  s_419980c38b6f5b::t_8f061ed6d2dddf 51
+  s_419980c38b6f5b::t_2951a60545f970 1255
+  s_419980c38b6f5b::t_3a5ffef1df134e 154
+  s_419980c38b6f5b::t_5c795bf728e365 561,589,1256,1347-1349,1731,1951,2014,2027-2028
+  s_419980c38b6f5b::t_82f3eec8e9d602 2024-2026,2031-2039
+  s_419980c38b6f5b::t_be57fc92a76bbf 107-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6b2fa221e217880165f171c9a83138571ae5cb4a",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
