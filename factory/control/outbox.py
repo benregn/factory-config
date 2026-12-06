@@ -56,11 +56,11 @@ class Outbox:
         copy stays findable when the id write-back never commits. Pending
         rows collapse to the latest at flush, so repeats are cheap."""
         marked = f"{status_marker(job)}\n{body}"
-        self.db.conn.execute(
+        self.db._conn.execute(
             "INSERT INTO outbox (job_id, comment_body) VALUES (?,?)",
             (job.id, marked),
         )
-        self.db.conn.commit()
+        self.db._conn.commit()
 
     def enqueue_turn_comment(self, job: Job, key: str, body: str) -> None:
         """Dedupe by turn key: re-application after a crash must never
@@ -69,18 +69,18 @@ class Outbox:
         key marker is the flush loop's remote-reconciliation anchor: the POST
         and the posted_at commit are separate effects, so only a
         deterministic body marker can prove a remote copy is THIS turn's."""
-        exists = self.db.conn.execute(
+        exists = self.db._conn.execute(
             "SELECT 1 FROM outbox WHERE job_id = ? AND turn_key = ?",
             (job.id, key),
         ).fetchone()
         if exists:
             return
-        self.db.conn.execute(
+        self.db._conn.execute(
             "INSERT INTO outbox (job_id, comment_body, kind, turn_key)"
             " VALUES (?,?,?,?)",
             (job.id, f"{turn_marker(key)}\n{body}", "turn", key),
         )
-        self.db.conn.commit()
+        self.db._conn.commit()
 
     def flush(
         self,
@@ -97,7 +97,7 @@ class Outbox:
         # A failed post holds back later rows for the same job this pass so
         # entries cannot reorder.
         blocked_jobs: set[int] = set()
-        turn_rows = self.db.conn.execute(
+        turn_rows = self.db._conn.execute(
             "SELECT id, job_id, comment_body, turn_key FROM outbox"
             " WHERE posted_at IS NULL AND kind = 'turn' ORDER BY id"
         ).fetchall()
@@ -123,11 +123,11 @@ class Outbox:
                     continue
                 poster.post_turn(job, row["comment_body"])
             except (TransientError, FactoryError) as e:
-                self.db.conn.execute(
+                self.db._conn.execute(
                     "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
                     (row["id"],),
                 )
-                self.db.conn.commit()
+                self.db._conn.commit()
                 blocked_jobs.add(row["job_id"])
                 log(f"turn comment for job {job.submission_key} deferred ({e})")
                 continue
@@ -139,7 +139,7 @@ class Outbox:
         # comments. Reconcile-before-post runs only when the id is null —
         # the PATCH path is already idempotent, so the extra read costs
         # nothing in steady state.
-        rows = self.db.conn.execute(
+        rows = self.db._conn.execute(
             "SELECT job_id, MAX(id) AS oid FROM outbox WHERE posted_at IS NULL"
             " AND kind = 'status' GROUP BY job_id ORDER BY oid"
         ).fetchall()
@@ -147,7 +147,7 @@ class Outbox:
             job = self.db.get(
                 row["job_id"]
             )  # fresh: comment id may have been set this pass
-            body = self.db.conn.execute(
+            body = self.db._conn.execute(
                 "SELECT comment_body FROM outbox WHERE id = ?", (row["oid"],)
             ).fetchone()["comment_body"]
             marker = status_marker(job)
@@ -174,24 +174,24 @@ class Outbox:
                 # row for the same job must never inherit status
                 # bookkeeping — an undelivered turn entry would be silently
                 # discarded.
-                self.db.conn.execute(
+                self.db._conn.execute(
                     "UPDATE outbox SET attempts = attempts + 1"
                     " WHERE job_id = ? AND posted_at IS NULL AND kind = 'status'",
                     (job.id,),
                 )
-                self.db.conn.commit()
+                self.db._conn.commit()
                 log(f"comment for job {job.submission_key} deferred ({e})")
                 continue
-            self.db.conn.execute(
+            self.db._conn.execute(
                 "UPDATE outbox SET posted_at = ? WHERE job_id = ?"
                 " AND posted_at IS NULL AND kind = 'status'",
                 (iso(utcnow()), job.id),
             )
-            self.db.conn.commit()
+            self.db._conn.commit()
 
     def _mark_posted(self, row_id: int) -> None:
-        self.db.conn.execute(
+        self.db._conn.execute(
             "UPDATE outbox SET posted_at = ? WHERE id = ?",
             (iso(utcnow()), row_id),
         )
-        self.db.conn.commit()
+        self.db._conn.commit()

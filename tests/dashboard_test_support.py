@@ -8,6 +8,7 @@ stubbed by pointing FACTORY_DASHBOARD_COORDINATOR at a logging python script.
 The coordinator.db fixture uses the real SCHEMA so column drift fails here.
 """
 
+import contextlib
 import os
 import re
 import sqlite3
@@ -23,7 +24,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import factory.dashboard.dashboard as dashboard
-from factory.control.coordinator import Config
+from factory.control.config import Config
 from factory.control.storage import SCHEMA
 
 STUB_SSH = r"""#!/usr/bin/env bash
@@ -260,6 +261,45 @@ def seed_db(path: Path) -> None:
     conn.close()
 
 
+def set_job_fields(path: Path, job_id: int, **fields) -> None:
+    """Fixture surgery on the seeded DB (decision 10): drift a row's
+    columns where no verb produces the precondition. The caller owns
+    restoring what it changed (usually a second call in `finally`)."""
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", [*fields.values(), job_id])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@contextlib.contextmanager
+def events_replaced(path: Path, rows: list[tuple[str, str]]):
+    """Swap the seeded events table for `rows` ((at, line) pairs) for the
+    duration of the block; the seeded contents are restored on exit —
+    the restore is the point: a failed assertion must not leak synthetic
+    history into later tests."""
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        saved = conn.execute("SELECT at, line FROM events").fetchall()
+        conn.execute("DELETE FROM events")
+        conn.executemany("INSERT INTO events (at, line) VALUES (?,?)", rows)
+        conn.commit()
+        try:
+            yield
+        finally:
+            conn.execute("DELETE FROM events")
+            conn.executemany(
+                "INSERT INTO events (at, line) VALUES (?,?)",
+                [(r["at"], r["line"]) for r in saved],
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+
 class Server:
     """Real ThreadingHTTPServer on an ephemeral port, Dash + stub runner."""
 
@@ -323,6 +363,8 @@ class Server:
 
     def close(self) -> None:
         self.srv.shutdown()
+        if self.dash.db is not None:
+            self.dash.db.close()
         for k, v in self._saved.items():
             if v is None:
                 os.environ.pop(k, None)

@@ -46,6 +46,7 @@ from .models import (
     State,
     iso,
     parse_iso,
+    parse_issue_url,
     utcnow,
 )
 from .outbox import Outbox
@@ -53,7 +54,6 @@ from .storage import Database
 from .transport import FactoryError, Runner, TransientError
 from .turn_store import TurnStore
 
-ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
 GRAPHQL_LINKED_PRS = """\
 query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
@@ -93,15 +93,6 @@ def delivery_head_branch(run_id: str) -> str:
     >=16 pushes the checked-out branch instead; those receipts carry
     meta.deliveryHead (frozen at submit) and callers must prefer it."""
     return "zeroshot/v2-" + hashlib.sha256(run_id.encode()).hexdigest()[:20]
-
-
-def parse_issue_url(url: str) -> tuple[str, str, int]:
-    m = ISSUE_URL_RE.match(url.strip())
-    if not m:
-        raise ValueError(
-            f"unsupported issue URL (want https://github.com/OWNER/REPO/issues/N): {url}"
-        )
-    return m.group(1), m.group(2), int(m.group(3))
 
 
 class _GhPoster:
@@ -170,7 +161,7 @@ class Coordinator:
         try:
             self.db.record_event(line)
         except sqlite3.Error:
-            self.db.conn.rollback()
+            self.db.rollback()
 
     # ------------------------------------------------------------- intake --
     def enqueue(self, issue_url: str, attempt: int | None = None) -> Job:
@@ -724,13 +715,13 @@ class Coordinator:
                     # of its connection can't be cleared — the same class
                     # as a bad response, not an unblocked verdict.
                     raise TypeError(f"bad issue node: {node!r:.120}")
-                conn = node["blockedBy"]
+                page = node["blockedBy"]
                 blockers = [
                     b["number"]
-                    for b in conn.get("nodes") or []
+                    for b in page.get("nodes") or []
                     if b.get("state") == "OPEN"
                 ]
-                if (conn.get("pageInfo") or {}).get("hasNextPage"):
+                if (page.get("pageInfo") or {}).get("hasNextPage"):
                     # GitHub caps dependencies below this page size, so a
                     # truncated page is future-proofing rather than a live
                     # case — but an unseen tail can hide OPEN blockers, so

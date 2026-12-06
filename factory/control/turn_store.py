@@ -45,7 +45,7 @@ class TurnStore:
         """Persist the pending record BEFORE the worker effect: key,
         batch cursor, frozen input, sequence, dispatch stamp — one
         row-write."""
-        return self.db.update(
+        return self.db._update(
             job,
             turn_key=key,
             turn_pending_cursor=cursor,
@@ -57,7 +57,7 @@ class TurnStore:
     def note_turn_redispatched(self, job: Job) -> Job:
         """A redrive of the byte-identical freeze re-stamps the clock —
         the deadline budget restarts with each dispatch attempt."""
-        return self.db.update(job, turn_dispatched_at=iso(utcnow()))
+        return self.db._update(job, turn_dispatched_at=iso(utcnow()))
 
     def commit_turn(self, job: Job, stage: str) -> Job:
         """The only cursor commit: pending cursor → plan_cursor, the
@@ -66,7 +66,7 @@ class TurnStore:
         done = job.turn_stages_done
         if stage and stage not in done:
             done += (stage,)
-        return self.db.update(
+        return self.db._update(
             job,
             plan_cursor=job.turn_pending_cursor,
             turn_failures=0,
@@ -77,7 +77,7 @@ class TurnStore:
     def clear_pending_turn(self, job: Job) -> Job:
         """The column triple alone — the defensive drop when the freeze is
         unreadable, so the batch redetects and refreezes."""
-        return self.db.update(job, **_PENDING_CLEAR)
+        return self.db._update(job, **_PENDING_CLEAR)
 
     def record_turn_failure(self, job: Job, *, clear_pending: bool) -> Job:
         """One consecutive-failure strike, sub-bound. clear_pending drops
@@ -87,7 +87,7 @@ class TurnStore:
         fields: dict[str, Any] = {"turn_failures": job.turn_failures + 1}
         if clear_pending:
             fields.update(_PENDING_CLEAR)
-        return self.db.update(job, **fields)
+        return self.db._update(job, **fields)
 
     def decline_failed_turn(
         self,
@@ -110,23 +110,23 @@ class TurnStore:
         }
         if clear_pending:
             fields.update(_PENDING_CLEAR)
-        return self.db.update(job, state=State.NEEDS_DECISION, **fields)
+        return self.db._update(job, state=State.NEEDS_DECISION, **fields)
 
     def begin_turn_retirement(self, job: Job) -> Job:
         """The durable stopping flag: survives restarts, keeps the worker
         slot owned until the observe loop confirms the run terminal."""
-        return self.db.update(job, turn_stopping=1)
+        return self.db._update(job, turn_stopping=1)
 
     def release_retired_turn(self, job: Job) -> Job:
         """Confirmed-terminal release: bookkeeping and the slot go
         together — the triple plus the stopping flag, one row-write."""
-        return self.db.update(job, turn_stopping=0, **_PENDING_CLEAR)
+        return self.db._update(job, turn_stopping=0, **_PENDING_CLEAR)
 
     def turn_lifecycle_rows(self) -> list[Job]:
         """Rows the turn lifecycle touches: anything in a planning stage,
         plus strays whose in-flight turn outlived the stage (a promotion to
         queued clears no bookkeeping — the output still applies)."""
-        rows = self.db.conn.execute(
+        rows = self.db._conn.execute(
             "SELECT * FROM jobs WHERE state IN (?, ?, ?)"
             "   OR turn_key IS NOT NULL ORDER BY id",
             [str(s) for s in PRE_IMPLEMENTATION],

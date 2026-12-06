@@ -2,6 +2,11 @@ import shutil
 import subprocess
 
 from coordinator_test_support import *
+from storage_test_support import (
+    backdate_token_pushes,
+    outbox_bodies,
+    set_fields,
+)
 
 from factory.worker.files import parse_iso
 
@@ -83,10 +88,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(self.refresh(j1).state, State.RUNNING)
         self.assertEqual(self.refresh(j2).state, State.RUNNING)
         pushes = len(self.ssh_calls("github-token"))
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z'"
-        )
-        self.coord.db.conn.commit()
+        backdate_token_pushes(self.coord.db)
         self.coord.tick()
         self.assertEqual(len(self.ssh_calls("github-token")), pushes + 1)
         for j in (j1, j2):
@@ -115,12 +117,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         )
         self.coord.tick()
         self.assertEqual(self.refresh(j2).state, State.AWAITING_REVIEW)
-        bodies = [
-            r[0]
-            for r in self.coord.db.conn.execute(
-                "SELECT comment_body FROM outbox WHERE job_id = ? ORDER BY id", (j2.id,)
-            ).fetchall()
-        ]
+        bodies = outbox_bodies(self.coord.db, job_id=j2.id)
         self.assertIn("overlaps #9", bodies[-1])
         self.assertIn("src/shared.py", bodies[-1])
         self.assertNotIn("docs/x.md", bodies[-1])
@@ -163,11 +160,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
     def test_deadline_stop_marks_failed(self):
         job = self.enqueue()
         self.coord.tick()
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET deadline_at = '2000-01-01T00:00:00Z' WHERE id = ?",
-            (job.id,),
-        )
-        self.coord.db.conn.commit()
+        set_fields(self.coord.db, job, deadline_at="2000-01-01T00:00:00Z")
         self.coord.tick()
         job = self.refresh(job)
         # Stub stop wrote a terminal receipt -> STOPPING resolved to FAILED in
@@ -175,12 +168,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.assertEqual(job.state, State.FAILED)
         self.assertIn("deadline", job.fail_reason)
         self.assertTrue(self.ssh_calls("factory stop"))
-        bodies = [
-            r[0]
-            for r in self.coord.db.conn.execute(
-                "SELECT comment_body FROM outbox"
-            ).fetchall()
-        ]
+        bodies = outbox_bodies(self.coord.db)
         self.assertTrue(any("deadline" in b for b in bodies))
 
     def test_stop_unconfirmed_keeps_ownership(self):
@@ -192,11 +180,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         self.coord.cfg.max_running = 1
         job = self.enqueue()
         self.coord.tick()
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET deadline_at = '2000-01-01T00:00:00Z' WHERE id = ?",
-            (job.id,),
-        )
-        self.coord.db.conn.commit()
+        set_fields(self.coord.db, job, deadline_at="2000-01-01T00:00:00Z")
         self.coord.tick()
         job = self.refresh(job)
         self.assertEqual(job.state, State.STOPPING)
@@ -253,10 +237,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.refresh(job)
         self.assertEqual(job.state, State.RUNNING)
         (self.remote_job(job) / "meta.json").unlink()
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET state='preparing' WHERE id = ?", (job.id,)
-        )
-        self.coord.db.conn.commit()
+        set_fields(self.coord.db, job, state=State.PREPARING)
         self.coord.tick()
         self.assertEqual(self.refresh(job).state, State.PREPARING)
 
@@ -267,11 +248,7 @@ class CoordinatorAdmissionTest(CoordinatorHarness):
         job = self.refresh(job)
         self.assertIsNotNone(job.token_pushed_at)
         # Simulate a run outliving the 40-minute refresh interval.
-        self.coord.db.conn.execute(
-            "UPDATE jobs SET token_pushed_at = '2000-01-01T00:00:00Z' WHERE id = ?",
-            (job.id,),
-        )
-        self.coord.db.conn.commit()
+        set_fields(self.coord.db, job, token_pushed_at="2000-01-01T00:00:00Z")
         self.coord.tick()
         self.assertEqual(len(self.mint_log.read_text().splitlines()), 2)
         self.assertEqual(len(self.ssh_calls("github-token")), 2)

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from factory.control.coordinator import ISSUE_URL_RE
+from factory.control.models import ISSUE_URL_RE
 from factory.control.transport import FactoryError, TransientError
 
 from .render import utcnow

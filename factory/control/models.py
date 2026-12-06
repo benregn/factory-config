@@ -11,6 +11,7 @@ column is adding a dataclass field, nothing else.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import types
 from collections.abc import Callable
@@ -284,3 +285,18 @@ class Job:
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> Job:
         return decode_row(cls, r)
+
+
+ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
+
+
+def parse_issue_url(url: str) -> tuple[str, str, int]:
+    """Issue-URL vocabulary — shared by the coordinator's intake and the
+    dashboard's enqueue action; implementation modules don't own it."""
+    m = ISSUE_URL_RE.match(url.strip())
+    if not m:
+        raise ValueError(
+            "unsupported issue URL (want https://github.com/OWNER/REPO/issues/N):"
+            f" {url}"
+        )
+    return m.group(1), m.group(2), int(m.group(3))
