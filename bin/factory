@@ -362,11 +362,11 @@ doctor() {
     printf 'FAIL runtime template is not a JSON object\n' >&2; problems=$((problems + 1))
   fi
 
-  if [ -f "$FACTORY_JOB" ] \
-    && "$FACTORY_PYTHON" "$FACTORY_JOB" --version >/dev/null 2>&1; then
-    pass "job impl $FACTORY_JOB ($("$FACTORY_PYTHON" "$FACTORY_JOB" --version))"
+  if [ -f "$FACTORY_IMPL/factory/worker/job.py" ] \
+    && fjob --version >/dev/null 2>&1; then
+    pass "job impl factory.worker.job ($(fjob --version))"
   else
-    printf 'FAIL job impl missing or broken: %s via %s\n' "$FACTORY_JOB" "$FACTORY_PYTHON" >&2
+    printf 'FAIL job impl missing or broken: %s/factory via %s\n' "$FACTORY_IMPL" "$FACTORY_PYTHON" >&2
     problems=$((problems + 1))
   fi
 
@@ -385,11 +385,11 @@ doctor() {
       turn_problems=$((turn_problems + 1))
     fi
   done
-  if [ -f "$FACTORY_TURN" ] \
-    && "$FACTORY_PYTHON" "$FACTORY_TURN" --version >/dev/null 2>&1; then
-    pass "turn impl $FACTORY_TURN ($("$FACTORY_PYTHON" "$FACTORY_TURN" --version))"
+  if [ -f "$FACTORY_IMPL/factory/worker/turn.py" ] \
+    && fturn --version >/dev/null 2>&1; then
+    pass "turn impl factory.worker.turn ($(fturn --version))"
   else
-    printf 'FAIL turn impl missing or broken: %s via %s\n' "$FACTORY_TURN" "$FACTORY_PYTHON" >&2
+    printf 'FAIL turn impl missing or broken: %s/factory via %s\n' "$FACTORY_IMPL" "$FACTORY_PYTHON" >&2
     problems=$((problems + 1)); turn_problems=$((turn_problems + 1))
   fi
   if [ "$turn_problems" -eq 0 ] && have zeroshot && have jq; then
