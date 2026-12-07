@@ -1,0 +1,40 @@
+factory/dashboard/dashboard.py
+  s_419980c38b6f5b::t_02bee3ce2de677 181-182,188-190
+  s_419980c38b6f5b::t_9dda7032741aa3 180,183-184,186,191,194,201,204
+tests/dashboard_test_support.py
+  s_419980c38b6f5b::t_df469df71f7402 27-28
+  s_419980c38b6f5b::t_986d2a870fe4ce 133-159,167-178,186-201,203-220,222-226
+  s_419980c38b6f5b::t_d981427634cbd5 160-166,179-185
+  s_419980c38b6f5b::t_c30d75476b14c9 8-9,31
+  s_419980c38b6f5b::t_fdeeeb3826f9d9 221
+factory/control/coordinator.py
+  s_419980c38b6f5b::t_e965fbbd6182cb 90-102,1402,1473
+  s_419980c38b6f5b::t_7363c2894d64f6 47,219,416-417,804,1294
+  s_419980c38b6f5b::t_7bf761aee39eed 1168-1171,1401,1408-1411
+tests/storage_test_support.py
+  s_419980c38b6f5b::t_0a2aebc0c6a264 145-151
+docs/persistence-module-design.md
+  s_419980c38b6f5b::t_223315306b37d3 94,99-105,109-110,116-118,125-133,136-145
+  s_419980c38b6f5b::t_c8779fb53fa0af 135
+factory/control/storage.py
+  s_419980c38b6f5b::t_0b0708516fe7f5 96-100
+factory/control/models.py
+  s_419980c38b6f5b::t_b121cb76b9c453 13,97-100
+  s_419980c38b6f5b::t_7a08b1e530e4d7 101-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1b99bd73f9486a41f17856dec7a8e1fa2f3c4b1d",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
