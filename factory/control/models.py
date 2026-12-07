@@ -10,6 +10,7 @@ column is adding a dataclass field, nothing else.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -91,6 +92,12 @@ IN_FLIGHT_STATES = (
 
 # The versioned worker observation contract `factory observe` emits.
 JOB_CONTRACT = "factory.job/v1"
+
+
+def content_digest(title: str, body: str) -> str:
+    """The issue-content hash every `Job.content_digest` carries — one
+    formula wherever the digest is minted (intake, recovery, turn bound)."""
+    return hashlib.sha256(f"{title}\n{body}".encode()).hexdigest()
 
 
 # ------------------------------------------------------- schema derivation --

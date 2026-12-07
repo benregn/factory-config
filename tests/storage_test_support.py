@@ -142,6 +142,13 @@ def unpost_outbox(db: Database, row_id: int | None = None) -> None:
     db._conn.commit()
 
 
+def insert_event(db: Database, at: str, line: str) -> None:
+    """An events row with an explicit timestamp — `record_event` stamps
+    now; seeds own the clock too."""
+    db._conn.execute("INSERT INTO events (at, line) VALUES (?,?)", (at, line))
+    db._conn.commit()
+
+
 def insert_outbox_row(
     db: Database, job: Job, body: str, *, posted_at: str | None = None
 ) -> None:
