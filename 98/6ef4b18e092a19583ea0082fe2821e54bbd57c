@@ -1,0 +1,32 @@
+tests/test_dashboard.py
+  s_419980c38b6f5b::t_6e4734e49b3392 6
+tests/test_outbox.py
+  s_419980c38b6f5b::t_b1425ab535ec31 43-44
+factory/dashboard/dashboard.py
+  s_419980c38b6f5b::t_ba304d5efd35df 182-183,185-188
+factory/control/outbox.py
+  s_419980c38b6f5b::t_77a1dc5f420a83 45
+tests/storage_test_support.py
+  s_419980c38b6f5b::t_b13d5c326ed0ef 11,13
+  s_419980c38b6f5b::t_39b984d8f91e46 147-171
+factory/control/models.py
+  s_419980c38b6f5b::t_5b7909281a49db 190,202
+factory/control/coordinator.py
+  s_419980c38b6f5b::t_0f7b79a5ae402d 120-121,282,904-907,2041-2043
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "986ef4b18e092a19583ea0082fe2821e54bbd57c",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}

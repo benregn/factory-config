@@ -1,0 +1,30 @@
+docs/persistence-module-design.md
+  s_419980c38b6f5b::t_bb0c75849650c3 148-150
+  s_419980c38b6f5b::t_8328693ea6348d 44,97-98
+tests/test_outbox.py
+  s_419980c38b6f5b::t_6090eec26883a7 210-213
+factory/dashboard/dashboard.py
+  s_419980c38b6f5b::t_eda62912900a01 174-177,180
+  s_419980c38b6f5b::t_ebe30b2074dc86 179
+tests/test_coordinator_turns.py
+  s_419980c38b6f5b::t_4a3e56ce31544c 103,124,948,963,982
+factory/control/outbox.py
+  s_419980c38b6f5b::t_676eecdb9e7f33 8-11
+  s_419980c38b6f5b::t_84e8cbb8f9c563 170,173-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ed3daab978394c11f0c37a125b816eed25f1cd9a",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}

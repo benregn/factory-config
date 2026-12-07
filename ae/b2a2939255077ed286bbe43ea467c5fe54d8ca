@@ -1,0 +1,33 @@
+factory/control/models.py
+  s_419980c38b6f5b::t_257908af8cf7ac 161,167,185,187-189
+  s_419980c38b6f5b::t_5f2c357a15aef8 22
+factory/control/outbox.py
+  s_419980c38b6f5b::t_81f5021ddf6ba1 85-88,92-95,150-153,159,189-191,196
+  s_419980c38b6f5b::t_b61d8d56f31370 89
+factory/dashboard/dashboard.py
+  s_419980c38b6f5b::t_7cf1fc1ef32c08 192-196
+docs/persistence-module-design.md
+  s_419980c38b6f5b::t_d5985b011feee9 113-115
+factory/control/turn_store.py
+  s_419980c38b6f5b::t_959f7168ed4d81 82-89,111-120
+  s_419980c38b6f5b::t_b61d8d56f31370 95
+factory/control/storage.py
+  s_419980c38b6f5b::t_c1d27233049986 451-453
+  s_419980c38b6f5b::t_b61d8d56f31370 454
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "aeb2a2939255077ed286bbe43ea467c5fe54d8ca",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
