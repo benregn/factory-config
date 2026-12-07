@@ -40,8 +40,8 @@ class _StubPoster:
         self.remote.append((cid, body))
         return cid
 
-    def post_turn(self, job: Job, body: str) -> int:
-        return self._post(job, body, "post_turn")
+    def post_turn(self, job: Job, body: str) -> None:
+        self._post(job, body, "post_turn")
 
     def post_status(self, job: Job, body: str) -> int:
         return self._post(job, body, "post_status")

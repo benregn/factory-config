@@ -117,15 +117,12 @@ def col(
     default: Any = MISSING,
     *,
     sql_default: Any = MISSING,
-    codec: tuple[Callable, Callable] | None = None,
     ref: str | None = None,
 ) -> Any:
     """A dataclass field that is also a column spec."""
     md: dict[str, Any] = {}
     if sql_default is not MISSING:
         md["sql_default"] = sql_default
-    if codec is not None:
-        md["codec"] = codec
     if ref is not None:
         md["ref"] = ref
     kw: dict[str, Any] = {"metadata": md}
@@ -182,7 +179,6 @@ class _Column(NamedTuple):
     ddl: str  # the column's full spec inside CREATE/ALTER
     encode: Callable  # python value -> sql param
     decode: Callable  # sql value -> python value
-    default: Any  # python-side default for NULL reads, MISSING if none
 
 
 def columns_of(cls: Any) -> list[_Column]:
@@ -191,7 +187,7 @@ def columns_of(cls: Any) -> list[_Column]:
     out: list[_Column] = []
     for f in fields(cls):
         base, nullable = _unwrap(hints[f.name])
-        enc, dec = f.metadata.get("codec") or _codec_for(base)
+        enc, dec = _codec_for(base)
         if f.name == "id" and base is int:
             ddl = "id INTEGER PRIMARY KEY"
         else:
@@ -203,7 +199,7 @@ def columns_of(cls: Any) -> list[_Column]:
             if f.metadata.get("ref"):
                 parts.append(f"REFERENCES {f.metadata['ref']}")
             ddl = " ".join(parts)
-        out.append(_Column(f.name, ddl, enc, dec, f.default))
+        out.append(_Column(f.name, ddl, enc, dec))
     return out
 
 

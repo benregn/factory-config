@@ -8,7 +8,9 @@ direct-SQL shape lives here, named; test bodies never touch `db._conn`.
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
+from pathlib import Path
 
 from factory.control.models import Job, State, encode_value
 from factory.control.storage import Database
@@ -140,6 +142,31 @@ def unpost_outbox(db: Database, row_id: int | None = None) -> None:
     else:
         db._conn.execute("UPDATE outbox SET posted_at = NULL WHERE id = ?", (row_id,))
     db._conn.commit()
+
+
+@contextlib.contextmanager
+def events_replaced(path: Path, rows: list[tuple[str, str]]):
+    """Swap the events table for `rows` ((at, line) pairs) for the
+    duration of the block; the seeded contents are restored on exit —
+    the restore is the point: a failed assertion must not leak synthetic
+    history into later tests."""
+    db = Database(path)
+    try:
+        saved = db._conn.execute("SELECT at, line FROM events").fetchall()
+        db._conn.execute("DELETE FROM events")
+        db._conn.executemany("INSERT INTO events (at, line) VALUES (?,?)", rows)
+        db._conn.commit()
+        try:
+            yield
+        finally:
+            db._conn.execute("DELETE FROM events")
+            db._conn.executemany(
+                "INSERT INTO events (at, line) VALUES (?,?)",
+                [(r["at"], r["line"]) for r in saved],
+            )
+            db._conn.commit()
+    finally:
+        db.close()
 
 
 def insert_event(db: Database, at: str, line: str) -> None:

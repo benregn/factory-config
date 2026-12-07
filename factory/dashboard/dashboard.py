@@ -179,9 +179,13 @@ class Dash:
     # dicts, mode=ro): WAL lets us read beside the live service.
     def _read(self, read, default):
         """One read or the empty default — a missing DB (None) or a
-        transient read error degrades a page, it never kills it."""
+        transient read error degrades a page, it never kills it. A failed
+        startup open retries here so a DB that appears later still serves."""
         if self.db is None:
-            return default
+            try:
+                self.db = Database(self.cfg.db_path, readonly=True)
+            except sqlite3.Error:
+                return default
         try:
             return read(self.db)
         except sqlite3.Error:
