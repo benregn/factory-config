@@ -120,11 +120,6 @@ class Database:
     def close(self) -> None:
         self._conn.close()
 
-    def rollback(self) -> None:
-        """Clear a failed statement's pending transaction — the caller-side
-        best-effort swallow's only cleanup."""
-        self._conn.rollback()
-
     # ------------------------------------------------------------- reads --
     # Parameterized reads — states and ids are domain terms; SQL never
     # crosses the boundary.
@@ -262,16 +257,21 @@ class Database:
     # ------------------------------------------------------------ events --
 
     def record_event(self, line: str) -> None:
-        """Insert + retention trim, one commit."""
-        self._conn.execute(
-            "INSERT INTO events (at, line) VALUES (?,?)", (iso(utcnow()), line)
-        )
-        self._conn.execute(
-            "DELETE FROM events WHERE id NOT IN"
-            " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
-            (EVENT_KEEP,),
-        )
-        self._conn.commit()
+        """Insert + retention trim, one commit. Persistence is
+        best-effort — a DB hiccup must never swallow the line itself
+        (the caller's sink already has it)."""
+        try:
+            self._conn.execute(
+                "INSERT INTO events (at, line) VALUES (?,?)", (iso(utcnow()), line)
+            )
+            self._conn.execute(
+                "DELETE FROM events WHERE id NOT IN"
+                " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
+                (EVENT_KEEP,),
+            )
+            self._conn.commit()
+        except sqlite3.Error:
+            self._conn.rollback()
 
     def _update(self, job: Job, **fields: Any) -> Job:
         """Write field values (encoded through the column codecs), stamp

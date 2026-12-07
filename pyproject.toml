@@ -51,6 +51,7 @@ extra-paths = ["tests"]
 
 [tool.importlinter]
 root_package = "factory"
+include_external_packages = true  # the sqlite3 forbid needs externals
 
 [[tool.importlinter.contracts]]
 name = "Dashboard on top; control and worker are independent siblings"
@@ -61,6 +62,38 @@ layers = [
 ]
 # `|` siblings already can't import each other — a shared kernel for
 # control/worker (storage etc.) becomes a new bottom layer when it exists.
+
+[[tool.importlinter.contracts]]
+name = "Persistence seam: coordinator reaches storage through the verb facades"
+type = "layers"
+layers = [
+    "factory.control.coordinator",
+    "factory.control.outbox | factory.control.turn_store",
+    "factory.control.storage",
+    "factory.control.models",
+]
+# the seam's internal direction: facades on storage on models, never up.
+
+[[tool.importlinter.contracts]]
+name = "No raw sqlite in the coordinator — SQL lives in the seam"
+type = "forbidden"
+source_modules = ["factory.control.coordinator"]
+forbidden_modules = ["sqlite3"]
+allow_indirect_imports = true  # the seam imports sqlite3 legally; ban the direct import
+# the event journal's best-effort swallow lives inside record_event, so the
+# coordinator has no legitimate sqlite3 reference left to hide a conn behind.
+
+[[tool.importlinter.contracts]]
+name = "Dashboard reads the storage surface only"
+type = "forbidden"
+source_modules = ["factory.dashboard"]
+forbidden_modules = [
+    "factory.control.coordinator",
+    "factory.control.turn_store",
+    "factory.control.outbox",
+]
+# dashboard consumes storage's dict surface (models/transport it may
+# still need for enums + action error types); the write path stays out.
 
 [tool.deptry]
 extend_exclude = ["scratch", "result"]

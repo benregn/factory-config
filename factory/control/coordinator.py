@@ -29,7 +29,6 @@ import argparse
 import hashlib
 import json
 import re
-import sqlite3
 import sys
 import time
 from datetime import timedelta
@@ -168,13 +167,10 @@ class Coordinator:
 
     def log(self, line: str) -> None:
         """Every line goes to the sink (the journal under systemd) and to
-        the events table, which the dashboard reads read-only. Persistence
-        is best-effort — a DB hiccup must never swallow the line itself."""
+        the events table, which the dashboard reads read-only. The
+        record itself is best-effort inside the seam."""
         self._sink(line)
-        try:
-            self.db.record_event(line)
-        except sqlite3.Error:
-            self.db.rollback()
+        self.db.record_event(line)
 
     # ------------------------------------------------------------- intake --
     def enqueue(self, issue_url: str, attempt: int | None = None) -> Job:
