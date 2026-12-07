@@ -299,8 +299,6 @@ class Server:
 
     def close(self) -> None:
         self.srv.shutdown()
-        if self.dash.db is not None:
-            self.dash.db.close()
         for k, v in self._saved.items():
             if v is None:
                 os.environ.pop(k, None)

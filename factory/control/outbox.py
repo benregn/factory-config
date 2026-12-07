@@ -5,7 +5,10 @@ row (what still needs posting) and, for the one updatable status comment
 per job, the jobs row's status_comment_id. Between a POST landing
 remotely and its local commit lies a crash window — the deterministic
 hidden markers make the remote copy findable, and reconcile-before-post
-runs every flush. Module invariant: **no visible duplication, ever**.
+runs every flush. Module invariant: **no visible duplication for
+marker-bearing posts**. One cutover exception exists: a status comment
+whose POST landed before this branch shipped carries no marker —
+reconcile cannot find it and will post again once, per affected job.
 
 - Turn comments: one row per conversation entry, posted as new comments
   in row order, never collapsed, deduped by turn key at enqueue.
@@ -164,16 +167,21 @@ class Outbox:
                 body = f"{marker}\n{body}"
             try:
                 cid = job.status_comment_id
+                adopted: int | None = None
                 if not cid:
                     cid = remote_probe(job, marker)
-                    if cid is not None:
-                        self.db.bind_status_comment(job, cid)
+                    adopted = cid
+                if cid:
+                    poster.patch_status(job, cid, body)
+                    if adopted is not None:
+                        # Bind only after the PATCH lands — a marker-topped
+                        # comment we cannot PATCH (not ours) must never
+                        # persist as ours or every pass retries a dead id.
+                        self.db.bind_status_comment(job, adopted)
                         log(
                             f"status comment for job {job.submission_key} "
                             "already remote — adopted without reposting"
                         )
-                if cid:
-                    poster.patch_status(job, cid, body)
                 else:
                     self.db.bind_status_comment(job, poster.post_status(job, body))
             except (TransientError, FactoryError) as e:
