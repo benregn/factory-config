@@ -1,0 +1,27 @@
+docs/persistence-module-design.md
+  s_419980c38b6f5b::t_8003751cea6233 150-152
+pyproject.toml
+  s_419980c38b6f5b::t_d677d0f59aa2b4 66-81,83-97
+  s_419980c38b6f5b::t_f6d176283a7735 82
+  s_419980c38b6f5b::t_87bbdc40c79435 54
+factory/control/storage.py
+  s_419980c38b6f5b::t_aa4ec91199a66b 260-274
+factory/control/coordinator.py
+  s_419980c38b6f5b::t_2d2951b4cb163d 170-171,173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d8e76077068412e18b160c7722813268bf27de17",
+  "prompts": {},
+  "sessions": {
+    "s_419980c38b6f5b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24d60-8afa-745e-af85-c391d964a284",
+        "model": "swe-2"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
