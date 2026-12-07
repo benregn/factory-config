@@ -79,15 +79,20 @@ class TurnStore:
         unreadable, so the batch redetects and refreezes."""
         return self.db._update(job, **_PENDING_CLEAR)
 
+    def _strike_fields(self, job: Job, clear_pending: bool, **extra) -> dict:
+        """The shared failure-write shape: one consecutive strike, the
+        pending record cleared only when the caller's policy says so."""
+        fields = {"turn_failures": job.turn_failures + 1, **extra}
+        if clear_pending:
+            fields.update(_PENDING_CLEAR)
+        return fields
+
     def record_turn_failure(self, job: Job, *, clear_pending: bool) -> Job:
         """One consecutive-failure strike, sub-bound. clear_pending drops
         the pending record so the batch redetects; application retries
         keep it (a crash between apply steps must re-observe the same
         frozen output)."""
-        fields: dict[str, Any] = {"turn_failures": job.turn_failures + 1}
-        if clear_pending:
-            fields.update(_PENDING_CLEAR)
-        return self.db._update(job, **fields)
+        return self.db._update(job, **self._strike_fields(job, clear_pending))
 
     def decline_failed_turn(
         self,
@@ -103,14 +108,16 @@ class TurnStore:
         retiring turn keeps its key/input until the run is confirmed
         terminal: the stopping bookkeeping owns the slot, not this
         write."""
-        fields: dict[str, Any] = {
-            "turn_failures": job.turn_failures + 1,
-            "content_digest": digest,
-            "fail_reason": reason,
-        }
-        if clear_pending:
-            fields.update(_PENDING_CLEAR)
-        return self.db._update(job, state=State.NEEDS_DECISION, **fields)
+        return self.db._update(
+            job,
+            state=State.NEEDS_DECISION,
+            **self._strike_fields(
+                job,
+                clear_pending,
+                content_digest=digest,
+                fail_reason=reason,
+            ),
+        )
 
     def begin_turn_retirement(self, job: Job) -> Job:
         """The durable stopping flag: survives restarts, keeps the worker

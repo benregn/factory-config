@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import MISSING, dataclass, field, fields
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import cache
 from typing import (
     Any,
     ClassVar,
@@ -157,13 +158,13 @@ def _codec_for(base: Any) -> tuple[Callable, Callable]:
         # flag column <-> bool; sqlite binds bools as INTEGER already.
         return int, bool
     origin = get_origin(base)
-    if origin is tuple or base is tuple:
+    if origin is tuple:
         # csv column <-> tuple[str, ...]; the NOT NULL '' column reads ().
         return (
             ",".join,
             lambda s: tuple(x for x in str(s).split(",") if x),
         )
-    if origin is frozenset or base is frozenset:
+    if origin is frozenset:
         # JSON sorted-set column <-> frozenset (canonical on-disk order).
         return (
             lambda v: json.dumps(sorted(v)),
@@ -181,8 +182,11 @@ class _Column(NamedTuple):
     decode: Callable  # sql value -> python value
 
 
+@cache
 def columns_of(cls: Any) -> list[_Column]:
-    """A row dataclass's column specs, in declaration order."""
+    """A row dataclass's column specs, in declaration order. Cached —
+    get_type_hints re-resolves 41 annotations per call otherwise; the
+    returned list is shared, never mutate it."""
     hints: dict[str, Any] = get_type_hints(cls)
     out: list[_Column] = []
     for f in fields(cls):

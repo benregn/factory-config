@@ -21,7 +21,6 @@ from .models import (
     State,
     col,
     columns_of,
-    decode_row,
     encode_value,
     iso,
     utcnow,
@@ -51,10 +50,6 @@ class OutboxRow:
     kind: str = col("status", sql_default="status")
     turn_key: str | None = col(None)
 
-    @classmethod
-    def from_row(cls, r: sqlite3.Row) -> OutboxRow:
-        return decode_row(cls, r)
-
 
 @dataclass(kw_only=True)
 class EventRow:
@@ -65,10 +60,6 @@ class EventRow:
     id: int = col()
     at: str = col()
     line: str = col()
-
-    @classmethod
-    def from_row(cls, r: sqlite3.Row) -> EventRow:
-        return decode_row(cls, r)
 
 
 _ROW_TYPES = (Job, OutboxRow, EventRow)
@@ -457,15 +448,10 @@ class Database:
     def mark_failed(self, job: Job, reason: str) -> Job:
         return self._update(job, state=State.FAILED, fail_reason=reason)
 
-    def mark_needs_decision(
-        self, job: Job, reason: str | None = None, digest: str | None = None
-    ) -> Job:
-        fields: dict[str, Any] = {}
-        if reason is not None:
-            fields["fail_reason"] = reason
-        if digest is not None:
-            fields["content_digest"] = digest
-        return self._update(job, state=State.NEEDS_DECISION, **fields)
+    def mark_needs_decision(self, job: Job, *, reason: str) -> Job:
+        """The state transition only — landing digests belong to
+        `decline_failed_turn`, which owns the at-bound landing."""
+        return self._update(job, state=State.NEEDS_DECISION, fail_reason=reason)
 
     def bind_status_comment(self, job: Job, comment_id: int) -> Job:
         """The outbox's write-back: the remote status comment's id lands on

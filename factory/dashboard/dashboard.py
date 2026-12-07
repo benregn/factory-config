@@ -189,6 +189,11 @@ class Dash:
         try:
             return read(self.db)
         except sqlite3.Error:
+            # The handle is suspect — drop it so the next read re-opens
+            # (baseline reopened per call; a stale handle must not serve
+            # defaults forever).
+            self.db.close()
+            self.db = None
             return default
 
     def jobs(self) -> list[dict]:

@@ -110,7 +110,9 @@ surgery) · `promote_to_queue` · `decline_empty_body` · `park` · `cancel` ·
 values — an empty-string "fact" would corrupt a row, not refresh it) ·
 `mark_verified` · `mark_publishing` · `mark_awaiting_review` ·
 `mark_pr_merged` / `mark_pr_closed` · `mark_stopping` · `note_stop_reissued`
-· `mark_failed` · `mark_needs_decision(reason=None, digest=None)`
+· `mark_failed` · `mark_needs_decision(reason)` (the transition only —
+landing digests belong to `decline_failed_turn`, which owns the at-bound
+landing)
 
 **Rework**: `commit_feedback_cursor` · `begin_rework` (pending cursor +
 started stamp) · `record_rework_refusal` · `mark_reworking` (the REWORKING
