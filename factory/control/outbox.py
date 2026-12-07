@@ -82,13 +82,16 @@ class Outbox:
         )
         self.db._conn.commit()
 
-    def _bump_attempts(self, where: str, args: tuple) -> None:
-        """A failed post: retry counter + one commit. `where` stays
-        kind-scoped — a turn row must never inherit status bookkeeping."""
-        self.db._conn.execute(
-            f"UPDATE outbox SET attempts = attempts + 1 WHERE {where}", args
-        )
+    def _set_outbox(self, set_clause: str, where: str, args: tuple) -> None:
+        """One outbox UPDATE + commit — the only write shape this table
+        gets. `where` stays kind-scoped — a turn row must never inherit
+        status bookkeeping."""
+        self.db._conn.execute(f"UPDATE outbox SET {set_clause} WHERE {where}", args)
         self.db._conn.commit()
+
+    def _bump_attempts(self, where: str, args: tuple) -> None:
+        """A failed post: retry counter + one commit."""
+        self._set_outbox("attempts = attempts + 1", where, args)
 
     def flush(
         self,
@@ -144,16 +147,16 @@ class Outbox:
         # the PATCH path is already idempotent, so the extra read costs
         # nothing in steady state.
         rows = self.db._conn.execute(
-            "SELECT job_id, MAX(id) AS oid FROM outbox WHERE posted_at IS NULL"
-            " AND kind = 'status' GROUP BY job_id ORDER BY oid"
+            "SELECT job_id, id AS oid, comment_body FROM outbox"
+            " WHERE id IN (SELECT MAX(id) FROM outbox"
+            " WHERE posted_at IS NULL AND kind = 'status' GROUP BY job_id)"
+            " ORDER BY oid"
         ).fetchall()
         for row in rows:
             job = self.db.get(
                 row["job_id"]
             )  # fresh: comment id may have been set this pass
-            body = self.db._conn.execute(
-                "SELECT comment_body FROM outbox WHERE id = ?", (row["oid"],)
-            ).fetchone()["comment_body"]
+            body = row["comment_body"]
             marker = status_marker(job)
             if not body.startswith(marker):
                 # Rows enqueued before markers existed (pre-fix DB at
@@ -183,16 +186,11 @@ class Outbox:
                 )
                 log(f"comment for job {job.submission_key} deferred ({e})")
                 continue
-            self.db._conn.execute(
-                "UPDATE outbox SET posted_at = ? WHERE job_id = ?"
-                " AND posted_at IS NULL AND kind = 'status'",
+            self._set_outbox(
+                "posted_at = ?",
+                "job_id = ? AND posted_at IS NULL AND kind = 'status'",
                 (iso(utcnow()), job.id),
             )
-            self.db._conn.commit()
 
     def _mark_posted(self, row_id: int) -> None:
-        self.db._conn.execute(
-            "UPDATE outbox SET posted_at = ? WHERE id = ?",
-            (iso(utcnow()), row_id),
-        )
-        self.db._conn.commit()
+        self._set_outbox("posted_at = ?", "id = ?", (iso(utcnow()), row_id))
