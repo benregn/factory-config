@@ -30,6 +30,12 @@ expose its port: upstream treats an empty token store as open access. Avoid the
 admin panel for this pilot. The service may log upstream errors, so inspect and
 redact logs before sharing them.
 
+New pilots have no per-token request-rate or concurrency limit. The adapter
+still imposes its default server-wide concurrency ceiling of 1024, and Devin
+may apply its own limits. Existing pilots retain their token database and
+configuration when the installer changes; updating this script does not alter
+those limits.
+
 On the worker, perform the official interactive login; do not paste credentials
 into chat. The explicit XDG setting gives this pilot its own CLI credential
 store, separate from your normal Devin CLI login:

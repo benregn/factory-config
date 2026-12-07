@@ -37,7 +37,6 @@ def init(devin, proxy):
     password = secrets.token_hex(32)
     (ROOT / "config.yaml").write_text(f'''server:
   listen: "127.0.0.1:18991"
-  max_concurrency: 2
 debug:
   enabled: false
   quota_interval_minutes: 0
@@ -64,8 +63,8 @@ dashboard:
                 "token": hashed,
                 "description": "factory pilot",
                 "is_active": True,
-                "max_concurrency": 2,
-                "max_rpm": 10,
+                "max_concurrency": 0,
+                "max_rpm": 0,
             }
         ],
     }

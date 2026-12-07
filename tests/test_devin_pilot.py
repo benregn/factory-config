@@ -10,6 +10,39 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "contrib/devin-pilot.py"
 
 
+class DevinPilotInitTests(unittest.TestCase):
+    def test_new_pilot_has_no_per_token_limits(self):
+        import importlib.util
+        from unittest.mock import MagicMock, patch
+
+        spec = importlib.util.spec_from_file_location("pilot_init", SCRIPT)
+        pilot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pilot)
+        with tempfile.TemporaryDirectory() as home:
+            base = Path(home)
+            pilot.ROOT = base / "pilot"
+            pilot.UNIT = base / "systemd" / "pilot.service"
+            devin = base / "devin"
+            devin.mkdir()
+            proxy = base / "proxy"
+            proxy.write_text("test")
+            with (
+                patch.object(pilot.os, "umask"),
+                patch.object(pilot.socket, "socket"),
+                patch.object(
+                    pilot.subprocess, "run", return_value=MagicMock(returncode=0)
+                ),
+                patch.object(pilot, "request", return_value=(401, {})),
+            ):
+                pilot.init(devin, proxy)
+            seed = json.loads((pilot.ROOT / "state/auth_tokens.json").read_text())
+            self.assertEqual(seed["tokens"][0]["max_rpm"], 0)
+            self.assertEqual(seed["tokens"][0]["max_concurrency"], 0)
+            self.assertNotIn(
+                "max_concurrency:", (pilot.ROOT / "config.yaml").read_text()
+            )
+
+
 class DevinPilotSafetyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
