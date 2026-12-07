@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 SCRIPT = Path(__file__).resolve().parents[1] / "contrib/devin-pilot.py"
 
@@ -16,7 +17,8 @@ class DevinPilotInitTests(unittest.TestCase):
         from unittest.mock import MagicMock, patch
 
         spec = importlib.util.spec_from_file_location("pilot_init", SCRIPT)
-        pilot = importlib.util.module_from_spec(spec)
+        assert spec is not None and spec.loader is not None
+        pilot: Any = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pilot)
         with tempfile.TemporaryDirectory() as home:
             base = Path(home)
