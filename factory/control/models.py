@@ -156,6 +156,9 @@ def _codec_for(base: Any) -> tuple[Callable, Callable]:
     this mapping layer. Opaque payloads stay strings."""
     if base is State:
         return str, State
+    if base is bool:
+        # flag column <-> bool; sqlite binds bools as INTEGER already.
+        return int, bool
     origin = get_origin(base)
     if origin is tuple or base is tuple:
         # csv column <-> tuple[str, ...]; the NOT NULL '' column reads ().
@@ -192,7 +195,7 @@ def columns_of(cls: Any) -> list[_Column]:
         if f.name == "id" and base is int:
             ddl = "id INTEGER PRIMARY KEY"
         else:
-            parts = [f.name, "INTEGER" if base is int else "TEXT"]
+            parts = [f.name, "INTEGER" if base in (int, bool) else "TEXT"]
             if not nullable:
                 parts.append("NOT NULL")
             if "sql_default" in f.metadata:
@@ -282,11 +285,11 @@ class Job:
     turn_dispatched_at: str | None = col(None)
     stage_conflict: frozenset[str] | None = col(None)  # ambiguous label set
     stage_conflict_at: str | None = col(None)  # first sighting of that set
-    stage_conflict_posted: int = col(0, sql_default=0)  # the one conflict
+    stage_conflict_posted: bool = col(False, sql_default=0)  # the one conflict
     # comment went out
     turn_stages_done: tuple[str, ...] = col((), sql_default="")  # csv stages
     # whose first turn committed
-    turn_stopping: int = col(0, sql_default=0)  # turn retiring; key clears
+    turn_stopping: bool = col(False, sql_default=0)  # turn retiring; key clears
     # only when the run is confirmed terminal
 
     @classmethod

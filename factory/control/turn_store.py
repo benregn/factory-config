@@ -115,12 +115,12 @@ class TurnStore:
     def begin_turn_retirement(self, job: Job) -> Job:
         """The durable stopping flag: survives restarts, keeps the worker
         slot owned until the observe loop confirms the run terminal."""
-        return self.db._update(job, turn_stopping=1)
+        return self.db._update(job, turn_stopping=True)
 
     def release_retired_turn(self, job: Job) -> Job:
         """Confirmed-terminal release: bookkeeping and the slot go
         together — the triple plus the stopping flag, one row-write."""
-        return self.db._update(job, turn_stopping=0, **_PENDING_CLEAR)
+        return self.db._update(job, turn_stopping=False, **_PENDING_CLEAR)
 
     def turn_lifecycle_rows(self) -> list[Job]:
         """Rows the turn lifecycle touches: anything in a planning stage,

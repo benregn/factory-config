@@ -82,6 +82,14 @@ class Outbox:
         )
         self.db._conn.commit()
 
+    def _bump_attempts(self, where: str, args: tuple) -> None:
+        """A failed post: retry counter + one commit. `where` stays
+        kind-scoped — a turn row must never inherit status bookkeeping."""
+        self.db._conn.execute(
+            f"UPDATE outbox SET attempts = attempts + 1 WHERE {where}", args
+        )
+        self.db._conn.commit()
+
     def flush(
         self,
         poster: Poster,
@@ -123,11 +131,7 @@ class Outbox:
                     continue
                 poster.post_turn(job, row["comment_body"])
             except (TransientError, FactoryError) as e:
-                self.db._conn.execute(
-                    "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
-                    (row["id"],),
-                )
-                self.db._conn.commit()
+                self._bump_attempts("id = ?", (row["id"],))
                 blocked_jobs.add(row["job_id"])
                 log(f"turn comment for job {job.submission_key} deferred ({e})")
                 continue
@@ -174,12 +178,9 @@ class Outbox:
                 # row for the same job must never inherit status
                 # bookkeeping — an undelivered turn entry would be silently
                 # discarded.
-                self.db._conn.execute(
-                    "UPDATE outbox SET attempts = attempts + 1"
-                    " WHERE job_id = ? AND posted_at IS NULL AND kind = 'status'",
-                    (job.id,),
+                self._bump_attempts(
+                    "job_id = ? AND posted_at IS NULL AND kind = 'status'", (job.id,)
                 )
-                self.db._conn.commit()
                 log(f"comment for job {job.submission_key} deferred ({e})")
                 continue
             self.db._conn.execute(
