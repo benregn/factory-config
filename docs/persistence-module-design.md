@@ -147,8 +147,9 @@ exception is the decision-10 fixture layer in `tests/storage_test_support.py`,
 which reaches `_conn` directly by design). `update`/`transition`
 stay private versions of the old public helpers: verbs encode through
 `encode_value`, stamp `updated_at`, mutate the passed Job, return it.
-`rollback()` exists for `log()`'s best-effort swallow — the record_event
-error path rolls back without the conn reaching back out.
+`record_event` swallows its own `sqlite3.Error` + rolls back internally —
+the best-effort journal policy lives in the seam, which also keeps
+`import sqlite3` out of the coordinator (import-linter forbids it).
 
 ## Invariants that gain a home
 
