@@ -399,7 +399,7 @@ class Coordinator:
             # finish behind the factory's back and leak its slot forever.
             if job.turn_key:
                 self._retire_turn(job, "issue closed")
-            self.db.cancel(job, "issue closed")
+            job = self.db.cancel(job, "issue closed")
             self.log(f"intake: #{job.issue_number} closed — {job.state} job cancelled")
             return None
         sls = {line for line in self._label_names(v) if line in self._stage_labels()}
@@ -478,7 +478,9 @@ class Coordinator:
             # hole the person just dug it out of.
             if digest == existing.content_digest:
                 return "tracked"
-            self.db.recover_stage(existing, target, digest=digest, issue_url=iss["url"])
+            existing = self.db.recover_stage(
+                existing, target, digest=digest, issue_url=iss["url"]
+            )
             self.outbox.enqueue_status(
                 existing,
                 f"factory: {stage} — issue updated after needs-decision"
@@ -517,7 +519,7 @@ class Coordinator:
 
         if existing.state in PRE_IMPLEMENTATION:
             if existing.state != target:
-                self.db.enter_stage(existing, target)
+                existing = self.db.enter_stage(existing, target)
                 self.log(f"intake: #{number} {existing.state} -> {stage}")
             return "tracked"
         # queued or beyond: the implementation pipeline owns the row;
@@ -558,7 +560,7 @@ class Coordinator:
             if existing.turn_key:
                 self._retire_turn(existing, "advanced to implementation")
             if not body.strip():
-                self.db.decline_empty_body(existing, digest=digest)
+                existing = self.db.decline_empty_body(existing, digest=digest)
                 self.outbox.enqueue_status(
                     existing,
                     "factory: needs-decision — the issue body is empty. "
@@ -567,7 +569,9 @@ class Coordinator:
                 )
                 self.log(f"intake: needs-decision #{number} (empty body)")
                 return "needs-decision"
-            self.db.promote_to_queue(existing, digest=digest, issue_url=iss["url"])
+            existing = self.db.promote_to_queue(
+                existing, digest=digest, issue_url=iss["url"]
+            )
             self.outbox.enqueue_status(
                 existing,
                 f"factory: queued — advanced to implementation"
@@ -586,7 +590,9 @@ class Coordinator:
             # now eligible -> queued (the single comment PATCHes in place); still
             # empty -> stay declined without new comment traffic.
             if body.strip():
-                self.db.promote_to_queue(existing, digest=digest, issue_url=iss["url"])
+                existing = self.db.promote_to_queue(
+                    existing, digest=digest, issue_url=iss["url"]
+                )
                 self.outbox.enqueue_status(
                     existing,
                     "factory: queued — issue updated after needs-decision"
@@ -663,14 +669,14 @@ class Coordinator:
         resume: the cursor never committed."""
         if job.turn_key:
             self._retire_turn(job, "parked")
-        self.db.park(job)
+        job = self.db.park(job)
 
     def _track_conflict(self, job: Job, sls: set[str]) -> None:
         """One conflict comment per distinct ambiguous label set, only after
         the set persists — a manual flip passes through a two-label state
         for seconds and must never produce one."""
         if job.stage_conflict != frozenset(sls):
-            self.db.track_conflict(job, sls)
+            job = self.db.track_conflict(job, sls)
             return
         if job.stage_conflict_posted:
             return
@@ -688,12 +694,12 @@ class Coordinator:
             "present. Remove all but one and the job resumes; remove them "
             "all and it waits parked.",
         )
-        self.db.mark_conflict_posted(job)
+        job = self.db.mark_conflict_posted(job)
         self.log(f"intake: #{job.issue_number} ambiguous labels — conflict commented")
 
     def _clear_conflict(self, existing: Job | None) -> None:
         if existing is not None and existing.stage_conflict:
-            self.db.clear_conflict(existing)
+            existing = self.db.clear_conflict(existing)
 
     def _open_blockers(self, issue_ids: list[str]) -> dict[int, list[int]]:
         """issue number -> [numbers of its OPEN blockers], in one batched
@@ -959,7 +965,9 @@ class Coordinator:
             "firstTurn": first,
         }
         raw = json.dumps(payload)
-        self.turns.begin_turn(job, key=key, cursor=cursor, frozen_input=raw, seq=seq)
+        job = self.turns.begin_turn(
+            job, key=key, cursor=cursor, frozen_input=raw, seq=seq
+        )
         self._invoke_turn(job, raw)
         self.log(f"job {job.submission_key}: {stage} turn {seq} dispatched ({trigger})")
 
@@ -1075,12 +1083,12 @@ class Coordinator:
         if not job.turn_input:
             # Defensive: the pending record always carries its freeze. Drop
             # the marker so the batch redetects and refreezes instead.
-            self.turns.clear_pending_turn(job)
+            job = self.turns.clear_pending_turn(job)
             return
         self._invoke_turn(job, job.turn_input)
         job = self.db.get(job.id)
         if job.turn_key:  # still pending (no strike landed): note the retry clock
-            self.turns.note_turn_redispatched(job)
+            job = self.turns.note_turn_redispatched(job)
         self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
 
     def _retire_turn(self, job: Job, why: str) -> None:
@@ -1094,7 +1102,7 @@ class Coordinator:
         if not job.turn_key:
             return
         if not job.turn_stopping:
-            self.turns.begin_turn_retirement(job)
+            job = self.turns.begin_turn_retirement(job)
             self.log(f"job {job.submission_key}: turn retiring ({why})")
         self._issue_turn_stop(job)
 
@@ -1134,7 +1142,7 @@ class Coordinator:
             raise TransientError(f"retirement observe unparsable: {e}") from e
         phase = obs.get("phase") or ""
         if phase in ("terminal", "failed", "absent"):
-            self.turns.release_retired_turn(job)
+            job = self.turns.release_retired_turn(job)
             self.log(
                 f"job {job.submission_key}: turn retirement confirmed "
                 f"({phase}) — slot released"
@@ -1178,7 +1186,7 @@ class Coordinator:
             # A retiring turn keeps its key/input until the run is
             # confirmed terminal — the observe loop's retirement path,
             # not this landing, releases them.
-            self.turns.decline_failed_turn(
+            job = self.turns.decline_failed_turn(
                 job,
                 digest=digest,
                 reason=f"{n} consecutive turn failures — last: {reason}",
@@ -1193,7 +1201,7 @@ class Coordinator:
                 f"job {job.submission_key}: {n} consecutive turn failures — needs-decision"
             )
             return
-        self.turns.record_turn_failure(job, clear_pending=clear and not retire)
+        job = self.turns.record_turn_failure(job, clear_pending=clear and not retire)
         self.log(
             f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}"
         )
@@ -1256,7 +1264,7 @@ class Coordinator:
             # rejection must not retry forever.
             self._turn_strike(job, f"application failed: {e}", clear=False)
             return
-        self.turns.commit_turn(job, stage)
+        job = self.turns.commit_turn(job, stage)
         self.log(
             f"job {job.submission_key}: turn applied — "
             f"body {'revised' if revise else 'unchanged'}, "
@@ -1350,7 +1358,7 @@ class Coordinator:
             if self.cfg.app_id:  # App mode: control mints and pushes the token
                 token = self.runner.mint()
                 self.runner.install_token(token)
-                self.db.mark_token_pushed(job)
+                job = self.db.mark_token_pushed(job)
                 self.log(f"job {job.submission_key}: token pushed")
             self.runner.factory(
                 self.cfg.driver_dir,
@@ -1361,7 +1369,7 @@ class Coordinator:
                 timeout=self.cfg.ssh_timeout,
             )
             # stage is rerunnable; reaching PREPARING means it completed once.
-            self.db.mark_staged(job)
+            job = self.db.mark_staged(job)
             self.log(f"job {job.submission_key}: staged at {job.workspace}")
         # PREPARING -> submit. `run` writes its receipt BEFORE contacting
         # zeroshot, so the rule is: invoke `run` only while the receipt is
@@ -1399,10 +1407,8 @@ class Coordinator:
             raise TransientError("meta unreadable on worker")
         run_id = obs.get("runId") or None
         facts = {k: obs.get(c) for c, k in _OBS_FACT_KEYS.items()}
-        deadline = facts["deadline_at"] or iso(  # missing: budget starts now
-            utcnow() + timedelta(minutes=self.cfg.deadline_minutes)
-        )
-        self.db.bind_run(
+        deadline = self._obs_deadline(obs)
+        job = self.db.bind_run(
             job,
             run_id=run_id,
             workspace=facts["workspace"] or job.workspace,
@@ -1417,6 +1423,13 @@ class Coordinator:
             f"· deadline {deadline[:16]}Z",
         )
         self.log(f"job {job.submission_key}: submitted, run {run_id or '(submitting)'}")
+
+    def _obs_deadline(self, obs: dict) -> str:
+        """The observation's deadline, or the budget starting now when the
+        receipt carries none — the one fallback both bind paths share."""
+        return obs.get("deadline") or iso(
+            utcnow() + timedelta(minutes=self.cfg.deadline_minutes)
+        )
 
     def _receipt_exists(self, job: Job) -> bool:
         """Remote probe: True if the job's receipt.json exists on the worker.
@@ -1467,7 +1480,7 @@ class Coordinator:
         (delivery head, deadline) win over anything derived control-side."""
         # Contract keys translate here, at the boundary — the seam never
         # sees the contract.
-        self.db.refresh_run_facts(
+        job = self.db.refresh_run_facts(
             job,
             run_id=obs.get("runId"),
             **{k: obs.get(c) for c, k in _OBS_FACT_KEYS.items()},
@@ -1548,7 +1561,7 @@ class Coordinator:
             )
             return
         if phase == "aborted":
-            self.db.cancel(job, note or "aborted by operator")
+            job = self.db.cancel(job, note or "aborted by operator")
             return
         if phase == "failed" or (
             phase == "terminal"
@@ -1558,7 +1571,7 @@ class Coordinator:
             reason = note or "run failed"
             if job.state == State.STOPPING and job.fail_reason:
                 reason = f"{job.fail_reason} → {reason}"
-            self.db.mark_failed(job, reason)
+            job = self.db.mark_failed(job, reason)
             self.outbox.enqueue_status(
                 job, f"factory: run failed — {note or 'see job receipt'}"
             )
@@ -1567,7 +1580,7 @@ class Coordinator:
             # Graph terminal-success. A successful graph is not a PR — even a
             # stopped job may have finished before the stop landed; its PR is
             # a real delivery.
-            self.db.mark_verified(job)
+            job = self.db.mark_verified(job)
             self._discover_pr(job)
             return
         # active/validated: still live. Executions cannot restart the
@@ -1608,7 +1621,7 @@ class Coordinator:
                         job.job_dir or "",
                         timeout=self.cfg.api_timeout,
                     )
-                    self.db.note_stop_reissued(job)
+                    job = self.db.note_stop_reissued(job)
                 except (FactoryError, TransientError) as e:
                     self.log(f"job {job.submission_key}: stop re-issue deferred ({e})")
 
@@ -1660,7 +1673,7 @@ class Coordinator:
                 f"{expected}; waiting for this run's delivery"
             )
             return
-        self.db.mark_publishing(job, pr_url=node["url"], pr_number=node["number"])
+        job = self.db.mark_publishing(job, pr_url=node["url"], pr_number=node["number"])
         self.log(f"job {job.submission_key}: delivered {node['url']}")
 
     # ------------------------------------------------------------ deadline --
@@ -1719,7 +1732,7 @@ class Coordinator:
         state = (json.loads(out).get("state") or "").upper()
         if state == "OPEN":
             if job.state != State.AWAITING_REVIEW:
-                self.db.mark_awaiting_review(job)
+                job = self.db.mark_awaiting_review(job)
                 self.outbox.enqueue_status(
                     job,
                     f"factory: awaiting review — {job.pr_url}"
@@ -1746,9 +1759,9 @@ class Coordinator:
             self.log(f"job {job.submission_key}: done deferred ({e})")
             return
         if state == "MERGED":
-            self.db.mark_pr_merged(job)
+            job = self.db.mark_pr_merged(job)
         else:
-            self.db.mark_pr_closed(job)
+            job = self.db.mark_pr_closed(job)
         self.outbox.enqueue_status(
             job,
             f"factory: {'merged' if state == 'MERGED' else 'closed without merge'} — {job.pr_url}",
@@ -1887,10 +1900,10 @@ class Coordinator:
         items = sum(len(v) for v in batch.values())
         if not items:
             if cursor != job.feedback_cursor:
-                self.db.commit_feedback_cursor(job, cursor)
+                job = self.db.commit_feedback_cursor(job, cursor)
             return
         if job.rework_count >= self.cfg.max_rework:
-            self.db.mark_needs_decision(
+            job = self.db.mark_needs_decision(
                 job,
                 reason=f"authorized PR feedback but the {self.cfg.max_rework}-rework bound is reached — a human must resolve the review",
             )
@@ -1909,7 +1922,7 @@ class Coordinator:
         # between worker submit and this transition must not lose which batch
         # went out. It commits to feedback_cursor only when the new run id
         # is observed binding (advance_reworks / the refusal probe below).
-        self.db.begin_rework(job, cursor)
+        job = self.db.begin_rework(job, cursor)
         try:
             if self.cfg.app_id:  # the PR may have sat for days — fresh token
                 self.runner.install_token(self.runner.mint())
@@ -1934,7 +1947,7 @@ class Coordinator:
             if obs.get("runId") and obs["runId"] != job.run_id:
                 self._bind_rework(job, obs)
                 return
-            self.db.record_rework_refusal(job)
+            job = self.db.record_rework_refusal(job)
             n = job.retry_count
             if n >= 5:
                 self.db.mark_needs_decision(
@@ -1952,7 +1965,7 @@ class Coordinator:
             else:
                 self.log(f"job {job.submission_key}: rework deferred ({e})")
             return
-        self.db.mark_reworking(job)
+        job = self.db.mark_reworking(job)
         self.outbox.enqueue_status(
             job,
             f"factory: authorized review feedback on {job.pr_url} — rework "
@@ -1967,10 +1980,8 @@ class Coordinator:
         pending cursor, charge the round, and hand the job back to the normal
         running reconcile ladder (VERIFIED -> PUBLISHING -> AWAITING_REVIEW)."""
         new_rid = obs["runId"]
-        deadline = obs.get("deadline") or iso(
-            utcnow() + timedelta(minutes=self.cfg.deadline_minutes)
-        )
-        self.db.bind_rework(job, run_id=new_rid, deadline_at=deadline)
+        deadline = self._obs_deadline(obs)
+        job = self.db.bind_rework(job, run_id=new_rid, deadline_at=deadline)
         self._persist_obs(job, obs)
         self.outbox.enqueue_status(
             job,

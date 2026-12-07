@@ -346,18 +346,18 @@ class Database:
             job,
             stage_conflict=frozenset(labels),
             stage_conflict_at=iso(utcnow()),
-            stage_conflict_posted=0,
+            stage_conflict_posted=False,
         )
 
     def mark_conflict_posted(self, job: Job) -> Job:
-        return self._update(job, stage_conflict_posted=1)
+        return self._update(job, stage_conflict_posted=True)
 
     def clear_conflict(self, job: Job) -> Job:
         return self._update(
             job,
             stage_conflict=None,
             stage_conflict_at=None,
-            stage_conflict_posted=0,
+            stage_conflict_posted=False,
         )
 
     # -- implementation ladder --
@@ -396,9 +396,28 @@ class Database:
             deadline_at=deadline_at,
         )
 
-    def refresh_run_facts(self, job: Job, **facts: Any) -> Job:
+    def refresh_run_facts(
+        self,
+        job: Job,
+        *,
+        run_id: str | None = None,
+        delivery_head: str | None = None,
+        workspace: str | None = None,
+        branch: str | None = None,
+        base_sha: str | None = None,
+        deadline_at: str | None = None,
+    ) -> Job:
         """Reconcile-time refresh: writes only differing non-empty values —
-        observation truth wins over anything derived control-side."""
+        observation truth wins over anything derived control-side. The fact
+        vocabulary is the named params, not an open **kwargs bag."""
+        facts = {
+            "run_id": run_id,
+            "delivery_head": delivery_head,
+            "workspace": workspace,
+            "branch": branch,
+            "base_sha": base_sha,
+            "deadline_at": deadline_at,
+        }
         fields = {k: v for k, v in facts.items() if v and v != getattr(job, k)}
         if fields:
             self._update(job, **fields)

@@ -48,7 +48,7 @@ flag-day single-PR refactor. This document is the implementation contract.
 | 8 | **Go gets no say** — best-Python design, unconstrained by the possible port. (The Go evaluation's step 5 keeps the SQLite schema either way; the port re-implements semantics, not syntax.) | documented-spec restraint; full restraint |
 | 9 | **Separate single-purpose verbs** — the coordinator composes transition + notification; no unit-of-work machinery. Idempotency (collapse-to-latest, key dedupe, cursor-after-proof) already covers the crash windows. | bundled verbs; unit-of-work |
 | 10 | **Fixture functions in test-support** — compose domain verbs where a verb produces the needed state, construct rows directly where none does, fixtures earn their own small unit tests when load-bearing. No generic row writer in the storage interface. | storage-level escape hatch; no backdoor |
-| 11 | **Typed boundary** — structural columns surface as Python types: `turn_stages_done` tuple, `stage_conflict` frozenset, `feedback_cursor` dict. Encode/decode lives only in the mapping layer. Opaque payloads (`turn_input`, comment bodies) stay strings. Timestamps stay ISO strings (scalar values, canonical format). | storage strings at the boundary |
+| 11 | **Typed boundary** — structural columns surface as Python types: `turn_stages_done` tuple, `stage_conflict` frozenset, `feedback_cursor` dict; flag columns (`turn_stopping`, `stage_conflict_posted`) surface as bool over INTEGER. Encode/decode lives only in the mapping layer. Opaque payloads (`turn_input`, comment bodies) stay strings. Timestamps stay ISO strings (scalar values, canonical format). | storage strings at the boundary |
 | 12 | **TurnStore grouped facade** — turn persistence is a distinct facade within the storage layer now; candidate #2 (turn-lifecycle extraction) lifts it wholesale. | flat methods; co-designing #2 now |
 | 13 | **Flag-day rollout** — one PR. Design completeness (this document) substitutes for incremental validation. | incremental region-by-region |
 | 14 | **Dumb seam** — no transition-legality enforcement in persistence; that is #2/#3's job. The machine is genuinely subtle (legality depends on turn bookkeeping, not just the state column). | validated seam |
@@ -140,9 +140,13 @@ through the jobs store (`bind_status_comment`).
 
 **Seam-internal surface**: `_conn` / `_update` are shared by the three
 modules (storage, turn_store, outbox) — they are the seam's collaborators,
-and nothing outside them may touch the raw handles. `update`/`transition`
+and nothing outside them may touch the raw handles (the one sanctioned
+exception is the decision-10 fixture layer in `tests/storage_test_support.py`,
+which reaches `_conn` directly by design). `update`/`transition`
 stay private versions of the old public helpers: verbs encode through
 `encode_value`, stamp `updated_at`, mutate the passed Job, return it.
+`rollback()` exists for `log()`'s best-effort swallow — the record_event
+error path rolls back without the conn reaching back out.
 
 ## Invariants that gain a home
 

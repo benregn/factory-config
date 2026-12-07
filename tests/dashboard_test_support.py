@@ -24,7 +24,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from storage_test_support import insert_event, insert_job
+from storage_test_support import insert_event, insert_job, set_fields
 
 import factory.dashboard.dashboard as dashboard
 from factory.control.config import Config
@@ -228,15 +228,14 @@ def seed_db(path: Path) -> None:
 
 def set_job_fields(path: Path, job_id: int, **fields) -> None:
     """Fixture surgery on the seeded DB (decision 10): drift a row's
-    columns where no verb produces the precondition. The caller owns
-    restoring what it changed (usually a second call in `finally`)."""
-    cols = ", ".join(f"{k} = ?" for k in fields)
-    conn = sqlite3.connect(path)
+    columns where no verb produces the precondition — through the fixture
+    layer so typed columns encode correctly. The caller owns restoring
+    what it changed (usually a second call in `finally`)."""
+    db = Database(path)
     try:
-        conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", [*fields.values(), job_id])
-        conn.commit()
+        set_fields(db, db.get(job_id), **fields)
     finally:
-        conn.close()
+        db.close()
 
 
 @contextlib.contextmanager

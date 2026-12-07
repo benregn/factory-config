@@ -95,23 +95,24 @@ class ActionQueue:
             a.ended = utcnow()
 
 
+def _receipt_run_id(d: Any, j: dict, fresh: bool = False) -> str:
+    """The worker's bound run id — receipt runId from the job dir, or ""."""
+    if not j.get("job_dir"):
+        return ""
+    snap = d.job_snapshot(j["job_dir"], fresh=fresh)
+    return (snap.get("receipt") or {}).get("runId") or ""
+
+
 def peek_run_id(d: Any, j: dict, fresh: bool = False) -> str:
     """Receipt runId if bound, else the coordinator row, else "" — no
     drift check; used where "" is a valid expectation."""
-    rrid = ""
-    if j.get("job_dir"):
-        snap = d.job_snapshot(j["job_dir"], fresh=fresh)
-        rrid = (snap.get("receipt") or {}).get("runId") or ""
-    return rrid or j.get("run_id") or ""
+    return _receipt_run_id(d, j, fresh) or j.get("run_id") or ""
 
 
 def resolved_run_id(d: Any, j: dict, fresh: bool = False) -> str:
     """Same rule as the job page: receipt runId is worker truth, the
     coordinator row is the fallback, disagreement is drift and blocks."""
-    rrid = ""
-    if j.get("job_dir"):
-        snap = d.job_snapshot(j["job_dir"], fresh=fresh)
-        rrid = (snap.get("receipt") or {}).get("runId") or ""
+    rrid = _receipt_run_id(d, j, fresh)
     drid = j.get("run_id") or ""
     if rrid and drid and rrid != drid:
         raise ValueError(
