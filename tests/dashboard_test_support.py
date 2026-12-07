@@ -9,10 +9,8 @@ The coordinator.db fixture is built through the seam's own schema +
 fixture layer so column drift fails here, loudly.
 """
 
-import contextlib
 import os
 import re
-import sqlite3
 import stat
 import tempfile
 import threading
@@ -236,32 +234,6 @@ def set_job_fields(path: Path, job_id: int, **fields) -> None:
         set_fields(db, db.get(job_id), **fields)
     finally:
         db.close()
-
-
-@contextlib.contextmanager
-def events_replaced(path: Path, rows: list[tuple[str, str]]):
-    """Swap the seeded events table for `rows` ((at, line) pairs) for the
-    duration of the block; the seeded contents are restored on exit —
-    the restore is the point: a failed assertion must not leak synthetic
-    history into later tests."""
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    try:
-        saved = conn.execute("SELECT at, line FROM events").fetchall()
-        conn.execute("DELETE FROM events")
-        conn.executemany("INSERT INTO events (at, line) VALUES (?,?)", rows)
-        conn.commit()
-        try:
-            yield
-        finally:
-            conn.execute("DELETE FROM events")
-            conn.executemany(
-                "INSERT INTO events (at, line) VALUES (?,?)",
-                [(r["at"], r["line"]) for r in saved],
-            )
-            conn.commit()
-    finally:
-        conn.close()
 
 
 class Server:

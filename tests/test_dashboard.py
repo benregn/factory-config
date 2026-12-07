@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 from dashboard_test_support import *
+from storage_test_support import events_replaced
 
 
 class DashboardReadViewsTest(DashboardHarness):

@@ -117,8 +117,8 @@ class _GhPoster:
     def __init__(self, runner: Runner) -> None:
         self.runner = runner
 
-    def post_turn(self, job: Job, body: str) -> int:
-        out = self.runner.gh(
+    def post_turn(self, job: Job, body: str) -> None:
+        self.runner.gh(
             "api",
             "-X",
             "POST",
@@ -127,7 +127,6 @@ class _GhPoster:
             "-",
             stdin=json.dumps({"body": body}),
         )
-        return json.loads(out)["id"]
 
     def post_status(self, job: Job, body: str) -> int:
         out = self.runner.gh(
@@ -280,7 +279,7 @@ class Coordinator:
             # Tracked pre-implementation rows whose issue vanished from every
             # list: unlabeled (park) or closed (cancel) — one direct fetch
             # decides, and the fetched labels re-evaluate like a seen entry.
-            for job in self._pre_implementation_rows():
+            for job in self.db.pre_implementation_rows(self.cfg.allowed_repo):
                 if job.issue_number in seen:
                     continue
                 entry = self._vanished_entry(job)
@@ -360,9 +359,6 @@ class Coordinator:
             elif isinstance(line, str):
                 out.add(line)
         return out
-
-    def _pre_implementation_rows(self) -> list[Job]:
-        return self.db.pre_implementation_rows(self.cfg.allowed_repo)
 
     def _vanished_entry(self, job: Job) -> dict[str, Any] | None:
         """A pre-implementation row whose issue vanished from every label
@@ -905,6 +901,10 @@ class Coordinator:
             "per_page=100",
             "--paginate",
         )
+        if not out.strip():
+            # An empty successful response is inconclusive, not proof of an
+            # empty thread — a lost-response retry must never double-post.
+            raise TransientError("issue comments fetch returned empty output")
         try:
             items = _parse_json_stream(out)
         except json.JSONDecodeError as e:
@@ -2038,7 +2038,9 @@ class Coordinator:
         raises TransientError like any poll, so the flush defers instead
         of risking the double-post."""
         for c in self._issue_comments(job.repo, job.issue_number):
-            if marker in (c.get("body") or ""):
+            # Marker must head the body — our writes all place it first, so
+            # a comment merely quoting one can never be adopted + PATCHed.
+            if (c.get("body") or "").startswith(marker):
                 return c.get("id")
         return None
 
