@@ -5,7 +5,8 @@ A stub `ssh` binary pattern-matches the single remote command string the
 Runner builds and serves canned receipt/meta + zeroshot payloads; every
 invocation is logged to $SSH_LOG for assertions. Control-side verbs are
 stubbed by pointing FACTORY_DASHBOARD_COORDINATOR at a logging python script.
-The coordinator.db fixture uses the real SCHEMA so column drift fails here.
+The coordinator.db fixture is built through the seam's own schema +
+fixture layer so column drift fails here, loudly.
 """
 
 import contextlib
@@ -23,9 +24,11 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from storage_test_support import insert_event, insert_job
+
 import factory.dashboard.dashboard as dashboard
 from factory.control.config import Config
-from factory.control.storage import SCHEMA
+from factory.control.storage import Database
 
 STUB_SSH = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -127,138 +130,100 @@ print("coordinator stub: " + " ".join(sys.argv[1:]))
 """
 
 
+_SEEDED_JOBS: list[tuple[int, int, str, str, dict]] = [
+    # (issue_number, attempt, state, submission_key, extra columns)
+    (
+        7,
+        1,
+        "running",
+        "o-r-issue-7-a1-k1",
+        {
+            "run_id": "run-42",
+            "job_dir": "~/fake/job",
+            "deadline_at": "2999-01-01T00:00:00Z",
+            "token_pushed_at": "2999-01-01T00:00:00Z",
+        },
+    ),
+    (
+        8,
+        1,
+        "awaiting-review",
+        "o-r-issue-8-a1-k2",
+        {
+            "run_id": "run-99",
+            "job_dir": "~/fake/job2",
+            "pr_url": "https://github.com/o/r/pull/13",
+            "pr_number": 13,
+        },
+    ),
+    (
+        9,
+        2,
+        "needs-decision",
+        "o-r-issue-9-a2-k3",
+        {"fail_reason": "rework bound reached"},
+    ),
+    (
+        10,
+        1,
+        "merged",
+        "o-r-issue-10-a1-k4",
+        {
+            "run_id": "run-77",
+            "job_dir": "~/fake/job4",
+            "pr_url": "https://github.com/o/r/pull/14",
+            "pr_number": 14,
+        },
+    ),
+    # db run-aa, stub receipt reports run-bb -> run id drift
+    (
+        11,
+        1,
+        "running",
+        "o-r-issue-11-a1-k5",
+        {"run_id": "run-aa", "job_dir": "~/fake/job5"},
+    ),
+    # a job dir but no run bound anywhere (submitting receipt)
+    (12, 1, "preparing", "o-r-issue-12-a1-k6", {"job_dir": "~/fake/job6"}),
+]
+
+_SEEDED_EVENTS = [
+    ("2026-01-01T00:59:50Z", "intake: 2 labeled \u2014 1 queued, 1 tracked"),
+    (
+        "2026-01-01T00:59:51Z",
+        "claim: admitted 1 of 2 queued \u2014 1/1 slots in use"
+        "; waiting: o-r-issue-9-a2-k3",
+    ),
+    ("2026-01-01T00:59:52Z", "intake: no labeled issues"),
+    ("2026-01-01T00:59:53Z", "intake: no labeled issues"),
+]
+
+
 def seed_db(path: Path) -> None:
-    conn = sqlite3.connect(path)
-    conn.executescript(SCHEMA)
-    rows = [
-        (
-            1,
-            "o/r",
-            7,
-            "https://github.com/o/r/issues/7",
-            1,
-            "o-r-issue-7-a1-k1",
-            "running",
-            "run-42",
-            "~/fake/job",
-            None,
-            None,
-            "2999-01-01T00:00:00Z",
-            "2999-01-01T00:00:00Z",
-            "2026-01-01T00:00:00Z",
-            "2026-01-01T01:00:00Z",
-        ),
-        (
-            2,
-            "o/r",
-            8,
-            "https://github.com/o/r/issues/8",
-            1,
-            "o-r-issue-8-a1-k2",
-            "awaiting-review",
-            "run-99",
-            "~/fake/job2",
-            "https://github.com/o/r/pull/13",
-            13,
-            None,
-            None,
-            "2026-01-01T00:00:00Z",
-            "2026-01-01T01:00:00Z",
-        ),
-        (
-            3,
-            "o/r",
-            9,
-            "https://github.com/o/r/issues/9",
-            2,
-            "o-r-issue-9-a2-k3",
-            "needs-decision",
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            "2026-01-01T00:00:00Z",
-            "2026-01-01T01:00:00Z",
-        ),
-        (
-            4,
-            "o/r",
-            10,
-            "https://github.com/o/r/issues/10",
-            1,
-            "o-r-issue-10-a1-k4",
-            "merged",
-            "run-77",
-            "~/fake/job4",
-            "https://github.com/o/r/pull/14",
-            14,
-            None,
-            None,
-            "2026-01-01T00:00:00Z",
-            "2026-01-01T01:00:00Z",
-        ),
-        # job 5: db run-aa, stub receipt reports run-bb -> run id drift
-        (
-            5,
-            "o/r",
-            11,
-            "https://github.com/o/r/issues/11",
-            1,
-            "o-r-issue-11-a1-k5",
-            "running",
-            "run-aa",
-            "~/fake/job5",
-            None,
-            None,
-            None,
-            None,
-            "2026-01-01T00:00:00Z",
-            "2026-01-01T01:00:00Z",
-        ),
-        # job 6: a job dir but no run bound anywhere (submitting receipt)
-        (
-            6,
-            "o/r",
-            12,
-            "https://github.com/o/r/issues/12",
-            1,
-            "o-r-issue-12-a1-k6",
-            "preparing",
-            None,
-            "~/fake/job6",
-            None,
-            None,
-            None,
-            None,
-            "2026-01-01T00:00:00Z",
-            "2026-01-01T01:00:00Z",
-        ),
-    ]
-    conn.executemany(
-        """INSERT INTO jobs (id, repo, issue_number, issue_url, attempt,
-           submission_key, state, run_id, job_dir, pr_url, pr_number,
-           deadline_at, token_pushed_at, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        rows,
-    )
-    conn.execute("UPDATE jobs SET fail_reason='rework bound reached' WHERE id=3")
-    conn.executemany(
-        "INSERT INTO events (at, line) VALUES (?,?)",
-        [
-            ("2026-01-01T00:59:50Z", "intake: 2 labeled — 1 queued, 1 tracked"),
-            (
-                "2026-01-01T00:59:51Z",
-                "claim: admitted 1 of 2 queued — 1/1 slots in use"
-                "; waiting: o-r-issue-9-a2-k3",
-            ),
-            ("2026-01-01T00:59:52Z", "intake: no labeled issues"),
-            ("2026-01-01T00:59:53Z", "intake: no labeled issues"),
-        ],
-    )
-    conn.commit()
-    conn.close()
+    """The seeded DB, built through the seam (decision 10): the rw
+    Database derives the schema, `insert_job` writes each row, extras
+    land through the fixture backdoor. Schema drift breaks this loudly
+    instead of silently mis-seeding the suite."""
+    db = Database(path)
+    try:
+        for number, attempt, state, key, extra in _SEEDED_JOBS:
+            insert_job(
+                db,
+                issue_number=number,
+                issue_url=f"https://github.com/o/r/issues/{number}",
+                attempt=attempt,
+                submission_key=key,
+                state=state,
+                workspace=None,
+                branch=None,
+                created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T01:00:00Z",
+                **{"job_dir": None} | extra,
+            )
+        for at, line in _SEEDED_EVENTS:
+            insert_event(db, at, line)
+    finally:
+        db.close()
 
 
 def set_job_fields(path: Path, job_id: int, **fields) -> None:

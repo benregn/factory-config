@@ -91,41 +91,58 @@ implementation module for `EVENT_KEEP` or schema adjacency.
 **Reads** (parameterized): `get` · `jobs_in_states` · `job_for_issue` (latest
 attempt) · `pre_implementation_rows(repo)` · `open_pr_siblings` ·
 `report_rows` · dashboard-facing `all_jobs` / `pending_outbox_count` /
-`recent_events`
+`recent_events` / `job_row` (the detail page's single-row dict)
 
 **Events**: `record_event(line)` — insert + retention trim in one commit;
 the best-effort swallow stays caller-side in `log()`.
 
-**Job lifecycle**: `create_job(…, attempt=None) → Job` (attempt allocation
-inside) · `enter_stage` · `recover_stage` (the needs-decision recovery; owns
-the stages-done surgery) · `promote_to_queue` · `decline_empty_body` ·
-`park` · `cancel` · `track_conflict` / `mark_conflict_posted` /
-`clear_conflict`
+**Job lifecycle**: `next_attempt(repo, issue_number)` (the allocation read)
++ `create_job(…, attempt, submission_key, workspace, branch, job_dir)` —
+concrete values in; attempt-derived naming stays coordinator vocabulary
+and `UNIQUE(repo, issue_number, attempt)` is the backstop · `enter_stage` ·
+`recover_stage` (the needs-decision recovery; owns the stages-done
+surgery) · `promote_to_queue` · `decline_empty_body` · `park` · `cancel` ·
+`track_conflict` / `mark_conflict_posted` / `clear_conflict`
 
 **Implementation ladder**: `mark_claimed` · `mark_staged` ·
 `mark_token_pushed` · `bind_run` (RUNNING + observation fields) ·
-`refresh_run_facts` (reconcile-time; writes only differing non-None values) ·
+`refresh_run_facts` (reconcile-time; writes only differing non-empty
+values — an empty-string "fact" would corrupt a row, not refresh it) ·
 `mark_verified` · `mark_publishing` · `mark_awaiting_review` ·
 `mark_pr_merged` / `mark_pr_closed` · `mark_stopping` · `note_stop_reissued`
 · `mark_failed` · `mark_needs_decision(reason=None, digest=None)`
 
 **Rework**: `commit_feedback_cursor` · `begin_rework` (pending cursor +
-started stamp) · `record_rework_refusal` · `bind_rework` (cursor commit,
-round increment, retry reset inside)
+started stamp) · `record_rework_refusal` · `mark_reworking` (the REWORKING
+transition itself — needed to keep decision 1) · `bind_rework` (cursor
+commit, round increment, retry reset inside)
 
 **TurnStore**: `turn_lifecycle_rows` (the `OR turn_key IS NOT NULL` read) ·
 `begin_turn` (key + cursor + freeze + seq + dispatch stamp, one row-write) ·
 `note_turn_redispatched` · `commit_turn` (pending cursor → committed, stage
 appended to typed stages-done, triple cleared, failures reset — one
 row-write) · `clear_pending_turn` (the column triple, exactly once, here —
-today it is re-implemented at four call sites) · `record_turn_failure`
-(non-clearing strike) · `begin_turn_retirement` · `release_retired_turn`
+today it is re-implemented at four call sites) · `record_turn_failure(job,
+clear_pending)` (one strike counter; whether the pending row clears is the
+retire policy's knob, not a second verb) · `decline_failed_turn` (the
+at-bound needs-decision landing — frozen-content digest, clear-triple
+per policy) · `begin_turn_retirement` · `release_retired_turn`
 
-**Outbox**: `enqueue_status(job, body)` · `enqueue_turn_comment(job, key,
-body)` (key dedupe + hidden marker inside) · `flush(poster, remote_probe)`
+**Outbox**: `enqueue_status(job, body)` (status marker embedded at
+enqueue — see decision 15) · `enqueue_turn_comment(job, key, body)`
+(key dedupe + hidden marker inside) · `flush(poster, remote_probe, log)`
 — owns per-job ordering (`blocked_jobs`), collapse-to-latest, turn-key
-dedupe, reconcile-before-post for **both** kinds. Internally writes back new
-status comment ids through the jobs store (`bind_status_comment`).
+dedupe, reconcile-before-post for **both** kinds (`log` is injected —
+deferral/reconcile lines must reach the sink+events contract); the
+`remote_probe` returns `int | None` — the status reconcile needs the
+remote id to bind + PATCH. Internally writes back new status comment ids
+through the jobs store (`bind_status_comment`).
+
+**Seam-internal surface**: `_conn` / `_update` are shared by the three
+modules (storage, turn_store, outbox) — they are the seam's collaborators,
+and nothing outside them may touch the raw handles. `update`/`transition`
+stay private versions of the old public helpers: verbs encode through
+`encode_value`, stamp `updated_at`, mutate the passed Job, return it.
 
 ## Invariants that gain a home
 

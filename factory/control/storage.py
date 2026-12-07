@@ -93,7 +93,11 @@ class Database:
     """The single writer's handle. `readonly` is the dashboard's mode=ro
     consumer: no schema pass (derivation is the writer's job), and the
     connect raises sqlite3.Error on a missing file — the caller decides
-    whether that is fatal."""
+    whether that is fatal.
+
+    `_conn`/`_update` are seam-internal, not private-to-this-file:
+    turn_store.py and outbox.py are the seam's other two modules and
+    share them. Nothing outside the three may touch them."""
 
     def __init__(self, path: Path, *, readonly: bool = False) -> None:
         if readonly:
@@ -292,9 +296,6 @@ class Database:
         for k, v in fields.items():
             setattr(job, k, v)
         return job
-
-    def _transition(self, job: Job, state: State, **fields: Any) -> Job:
-        return self._update(job, state=state, **fields)
 
     # ------------------------------------------------------------- verbs --
     # Full domain vocabulary: every mutation is intention-named; column

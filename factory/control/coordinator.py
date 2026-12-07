@@ -44,6 +44,7 @@ from .models import (
     TERMINAL_STATES,
     Job,
     State,
+    content_digest,
     iso,
     parse_iso,
     parse_issue_url,
@@ -84,6 +85,19 @@ def _parse_json_stream(text: str) -> list[Any]:
         else:
             out.append(val)
     return out
+
+
+# Contract-key → verb-kwarg translation for `factory.job/v1`
+# observations — spelled once so bind_run and refresh_run_facts can
+# never drift on what an obs dict means. runId is the exception: the
+# caller needs it verbatim too (status line), so it maps at the site.
+_OBS_FACT_KEYS = {
+    "deliveryHead": "delivery_head",
+    "workspace": "workspace",
+    "featureBranch": "branch",
+    "baseSha": "base_sha",
+    "deadline": "deadline_at",
+}
 
 
 def delivery_head_branch(run_id: str) -> str:
@@ -202,7 +216,7 @@ class Coordinator:
         state: State = State.QUEUED,
     ) -> Job:
         repo = f"{owner}/{repo_name}"
-        digest = hashlib.sha256(f"{title}\n{body}".encode()).hexdigest()
+        digest = content_digest(title, body)
         if attempt is None:
             attempt = self.db.next_attempt(repo, number)
         job_name = f"{owner}-{repo_name}-issue-{number}-a{attempt}"
@@ -219,9 +233,6 @@ class Coordinator:
             branch=f"factory/issue-{number}-a{attempt}",
             job_dir=f"{self.cfg.worker_state}/jobs/{job_name}",
         )
-
-    def _job_for_issue(self, repo: str, number: int) -> Job | None:
-        return self.db.job_for_issue(repo, number)
 
     def poll_intake(self, force: bool = False) -> None:
         """Scan the ready label on the allowlisted repo. The label creates an
@@ -402,8 +413,8 @@ class Coordinator:
         park + conflict-track, one evaluates its stage."""
         owner, repo_name = self.cfg.allowed_repo.split("/", 1)
         body = iss.get("body") or ""
-        digest = hashlib.sha256(f"{iss.get('title', '')}\n{body}".encode()).hexdigest()
-        existing = self._job_for_issue(self.cfg.allowed_repo, number)
+        digest = content_digest(iss.get("title", ""), body)
+        existing = self.db.job_for_issue(self.cfg.allowed_repo, number)
 
         if len(sls) != 1:
             if existing is not None and existing.state in PLANNING_STAGES:
@@ -785,18 +796,12 @@ class Coordinator:
     # GitHub credentials and the agent never writes: application is
     # control-side only, so a hallucinating turn can at worst propose.
 
-    def _turn_rows(self) -> list[Job]:
-        """Rows the turn lifecycle touches: anything in a planning stage,
-        plus strays whose in-flight turn outlived the stage (a promotion to
-        queued clears no bookkeeping — the output still applies)."""
-        return self.turns.turn_lifecycle_rows()
-
     def advance_turns(self, fast: bool = False) -> None:
         """The turn lifecycle pass. Full passes (per tick) observe in-flight
         turns and run every due trigger poll; fast passes (between ticks)
         only poll hot conversations — hotness is per-row and derivable, so
         a restart simply falls back to the slow cadence for one cycle."""
-        for job in self._turn_rows():
+        for job in self.turns.turn_lifecycle_rows():
             if fast and not self._turn_hot(job.id):
                 continue
             try:
@@ -1160,10 +1165,10 @@ class Coordinator:
             if job.turn_input:
                 try:
                     frozen = json.loads(job.turn_input)
-                    digest = hashlib.sha256(
-                        f"{frozen['issue'].get('title', '')}\n"
-                        f"{frozen['issue'].get('body', '')}".encode()
-                    ).hexdigest()
+                    digest = content_digest(
+                        frozen["issue"].get("title", ""),
+                        frozen["issue"].get("body", ""),
+                    )
                 except (
                     json.JSONDecodeError,
                     KeyError,
@@ -1286,7 +1291,7 @@ class Coordinator:
         keeps burning worker capacity until confirmed terminal, so the
         honest count never merges the two into one slot."""
         impl = self.db.jobs_in_states(*IN_FLIGHT_STATES)
-        turns = sum(1 for j in self._turn_rows() if j.turn_key)
+        turns = sum(1 for j in self.turns.turn_lifecycle_rows() if j.turn_key)
         return len(impl) + turns
 
     # --------------------------------------------------------------- claim --
@@ -1393,16 +1398,17 @@ class Coordinator:
             # transition rather than invent workspace/deadline fallbacks.
             raise TransientError("meta unreadable on worker")
         run_id = obs.get("runId") or None
-        deadline = obs.get("deadline") or iso(
+        facts = {k: obs.get(c) for c, k in _OBS_FACT_KEYS.items()}
+        deadline = facts["deadline_at"] or iso(  # missing: budget starts now
             utcnow() + timedelta(minutes=self.cfg.deadline_minutes)
         )
         self.db.bind_run(
             job,
             run_id=run_id,
-            workspace=obs.get("workspace") or job.workspace,
-            branch=obs.get("featureBranch") or job.branch,
-            delivery_head=obs.get("deliveryHead") or job.delivery_head,
-            base_sha=obs.get("baseSha"),
+            workspace=facts["workspace"] or job.workspace,
+            branch=facts["branch"] or job.branch,
+            delivery_head=facts["delivery_head"] or job.delivery_head,
+            base_sha=facts["base_sha"],
             deadline_at=deadline,
         )
         self.outbox.enqueue_status(
@@ -1464,11 +1470,7 @@ class Coordinator:
         self.db.refresh_run_facts(
             job,
             run_id=obs.get("runId"),
-            delivery_head=obs.get("deliveryHead"),
-            workspace=obs.get("workspace"),
-            branch=obs.get("featureBranch"),
-            base_sha=obs.get("baseSha"),
-            deadline_at=obs.get("deadline"),
+            **{k: obs.get(c) for c, k in _OBS_FACT_KEYS.items()},
         )
 
     # --------------------------------------------------- token refresh --

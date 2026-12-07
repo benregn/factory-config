@@ -177,33 +177,31 @@ class Dash:
 
     # -- coordinator.db via the storage read surface (full rows as
     # dicts, mode=ro): WAL lets us read beside the live service.
-    def jobs(self) -> list[dict]:
+    def _read(self, read, default):
+        """One read or the empty default — a missing DB (None) or a
+        transient read error degrades a page, it never kills it."""
+        if self.db is None:
+            return default
         try:
-            return self.db.all_jobs() if self.db else []
+            return read(self.db)
         except sqlite3.Error:
-            return []
+            return default
+
+    def jobs(self) -> list[dict]:
+        return self._read(lambda db: db.all_jobs(), [])
 
     def outbox_pending(self) -> int:
-        try:
-            return self.db.pending_outbox_count() if self.db else 0
-        except sqlite3.Error:
-            return 0
+        return self._read(lambda db: db.pending_outbox_count(), 0)
 
     def events(self, limit: int = EVENT_KEEP) -> list[dict]:
         """The coordinator's own log mirror, newest first. The bound is
         the table's retention: the view collapses AFTER this read, so a
         shorter window would hide earlier decisions behind idle repeats.
         The table is absent on a DB that predates it — empty, not an error."""
-        try:
-            return self.db.recent_events(limit) if self.db else []
-        except sqlite3.Error:
-            return []
+        return self._read(lambda db: db.recent_events(limit), [])
 
     def job(self, job_id: int) -> dict | None:
-        try:
-            return self.db.job_row(job_id) if self.db else None
-        except sqlite3.Error:
-            return None
+        return self._read(lambda db: db.job_row(job_id), None)
 
     # -- worker snapshot: READ-ONLY `cat` of the job's receipt + meta.
     # `factory observe` is deliberately NOT called on GETs — it reconciles
