@@ -207,7 +207,10 @@ class OutboxTest(unittest.TestCase):
         status_rows = self._pending("status")
         self.assertEqual(len(turn_rows), 1)
         self.assertEqual(len(status_rows), 1)
-        self.assertGreaterEqual(status_rows[0]["attempts"], 1)
+        # Exactly one each: the turn row's own failure bumps it once — a
+        # status bump that lost its kind scope would push it to 2.
+        self.assertEqual(turn_rows[0]["attempts"], 1)
+        self.assertEqual(status_rows[0]["attempts"], 1)
 
 
 if __name__ == "__main__":

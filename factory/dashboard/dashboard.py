@@ -151,13 +151,6 @@ class Cache:
 class Dash:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        # The storage read surface, mode=ro — WAL lets us read beside the
-        # live writer. A missing/unopenable DB degrades to empty reads,
-        # not a dead dashboard.
-        try:
-            self.db: Database | None = Database(cfg.db_path, readonly=True)
-        except sqlite3.Error:
-            self.db = None
         self.runner = DashRunner(cfg)
         self.cache = Cache()
         self.actions = ActionQueue()
@@ -178,22 +171,14 @@ class Dash:
     # -- coordinator.db via the storage read surface (full rows as
     # dicts, mode=ro): WAL lets us read beside the live service.
     def _read(self, read, default):
-        """One read or the empty default — a missing DB (None) or a
-        transient read error degrades a page, it never kills it. A failed
-        startup open retries here so a DB that appears later still serves."""
-        if self.db is None:
-            try:
-                self.db = Database(self.cfg.db_path, readonly=True)
-            except sqlite3.Error:
-                return default
+        """One read or the empty default — a missing/unopenable DB or a
+        transient read error degrades a page, it never kills it. Each
+        read opens its own conn, closed on return — handler threads
+        never share a handle and a stale one can't outlive a request."""
         try:
-            return read(self.db)
+            with contextlib.closing(Database(self.cfg.db_path, readonly=True)) as db:
+                return read(db)
         except sqlite3.Error:
-            # The handle is suspect — drop it so the next read re-opens
-            # (baseline reopened per call; a stale handle must not serve
-            # defaults forever).
-            self.db.close()
-            self.db = None
             return default
 
     def jobs(self) -> list[dict]:

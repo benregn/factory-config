@@ -100,7 +100,7 @@ class TurnIntakeTest(CoordinatorHarness):
     def test_closing_the_issue_cancels_and_stops_the_turn(self):
         self.set_issue_list([self.issue(7, labels=["factory:scope"])], label="scope")
         self.force_tick()  # intake + first turn dispatch
-        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
+        job = job_by_issue(self.coord.db, 7)
         self.assertIsNotNone(job.turn_key)
         self.clear_issue_lists()
         self.set_issue_view(7, state="CLOSED", labels=[])
@@ -121,7 +121,7 @@ class TurnIntakeTest(CoordinatorHarness):
         self.set_issue_list([self.issue(7, labels=both)], label="scope")
         self.set_issue_list([self.issue(7, labels=both)], label="ready")
         self.force_tick()
-        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
+        job = job_by_issue(self.coord.db, 7)
         self.assertEqual(job.state, State.PARKED)
         # The grace window must not produce conflict traffic for a manual
         # flip's momentary two-label state.
@@ -945,7 +945,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
 
     def test_planning_append_only_output_applies(self):
         self._planning_job_with_body("the agreed scope")
-        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
+        job = job_by_issue(self.coord.db, 7)
         self.turn_terminal(
             job,
             1,
@@ -960,7 +960,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
 
     def test_planning_altered_prefix_is_rejected_and_strikes(self):
         self._planning_job_with_body("the agreed scope")
-        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
+        job = job_by_issue(self.coord.db, 7)
         self.turn_terminal(
             job,
             1,
@@ -979,7 +979,7 @@ class TurnReviewFixesTest(CoordinatorHarness):
         self._planning_job_with_body("\n\n  indented scope")
         frozen = json.loads((self.remote / "turn-stdin.1").read_text())
         self.assertEqual(frozen["issue"]["body"], "\n\n  indented scope")
-        job = self.coord.db.get(job_by_issue(self.coord.db, 7).id)
+        job = job_by_issue(self.coord.db, 7)
         self.turn_terminal(
             job,
             1,

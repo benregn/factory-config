@@ -41,7 +41,7 @@ flag-day single-PR refactor. This document is the implementation contract.
 | 1 | **Full domain vocabulary** — every mutation intention-named; column names never cross the boundary. Parameterized reads survive (`jobs_in_states(*states)` — states are domain terms). | hybrid (generic typed `update` survives); minimal seam |
 | 2 | **Outbox module** — the flush loop itself, with its ordering/collapse/dedupe/reconcile invariants, moves behind the boundary; posting is injected. | SQL-only seam, loop stays in coordinator |
 | 3 | **Dashboard inside the seam**, read-only, full rows as dicts | separate raw SQL; narrow projections (scope creep) |
-| 4 | **Row dataclasses are the schema truth, uniformly** — `Job`, `OutboxRow`, `EventRow`. DDL, the ensure-columns ALTER list, and row↔dataclass mapping all derive from the dataclasses. | hand-written bookkeeping; separate column-spec artifact |
+| 4 | **Row dataclasses are the schema truth, uniformly** — `Job`, `OutboxRow`, `EventRow`. DDL and the ensure-columns ALTER list derive from all three; the typed row↔dataclass decode runs for `Job` only (outbox/events rows are read through the dict surface). | hand-written bookkeeping; separate column-spec artifact |
 | 5 | **Dead columns die by omission** — `tracker`/`successor_of` absent from derived DDL; fresh DBs never have them, existing DBs carry them inertly, no migration. | keep; DROP COLUMN migration |
 | 6 | **Mutation documented + returned** — write verbs mutate the passed object as documented interface contract *and* return it; new code writes `job = store.verb(job, …)`. | hidden mutation; killed mutation (fresh objects) |
 | 7 | **Tests behind the seam** — setup and assertions move off raw SQL; exactly one explicit schema-shape test (PRAGMA vs expectation) replaces the accidental positional-INSERT tripwire. The wire-level ssh/gh argv suites are untouched either way — they are the real independent channel. | keep raw SQL; split |
@@ -94,7 +94,8 @@ attempt) · `pre_implementation_rows(repo)` · `open_pr_siblings` ·
 `recent_events` / `job_row` (the detail page's single-row dict)
 
 **Events**: `record_event(line)` — insert + retention trim in one commit;
-the best-effort swallow stays caller-side in `log()`.
+the best-effort swallow lives inside (`sqlite3.Error` → rollback), so the
+coordinator holds no sqlite3 reference at all.
 
 **Job lifecycle**: `next_attempt(repo, issue_number)` (the allocation read)
 + `create_job(…, attempt, submission_key, workspace, branch, job_dir)` —
@@ -144,9 +145,9 @@ through the jobs store (`bind_status_comment`).
 modules (storage, turn_store, outbox) — they are the seam's collaborators,
 and nothing outside them may touch the raw handles (the one sanctioned
 exception is the decision-10 fixture layer in `tests/storage_test_support.py`,
-which reaches `_conn` directly by design). `update`/`transition`
-stay private versions of the old public helpers: verbs encode through
-`encode_value`, stamp `updated_at`, mutate the passed Job, return it.
+which reaches `_conn` directly by design). Of the old public helpers
+only `_update` survives, private: verbs encode through `encode_value`,
+stamp `updated_at`, mutate the passed Job, return it.
 `record_event` swallows its own `sqlite3.Error` + rolls back internally —
 the best-effort journal policy lives in the seam, which also keeps
 `import sqlite3` out of the coordinator (import-linter forbids it).
