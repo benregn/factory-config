@@ -1,0 +1,21 @@
+docs/turn-lifecycle-design.md
+  s_f7b350bb22701e::t_837bf25e235d87 1-189
+GLOSSARY.md
+  s_f7b350bb22701e::t_1311924ac3023f 1-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4de0ee121ab845c75b06883b7c50b92a0f2e5c0e",
+  "prompts": {},
+  "sessions": {
+    "s_f7b350bb22701e": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a252c4-4b5f-762b-8598-645c694bf188",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
