@@ -87,7 +87,7 @@ class Database:
     whether that is fatal.
 
     `_conn`/`_update` are seam-internal, not private-to-this-file:
-    turn_store.py and outbox.py are the seam's other two modules and
+    turns.py and outbox.py are the seam's other two modules and
     share them. Nothing outside the three may touch them."""
 
     def __init__(self, path: Path, *, readonly: bool = False) -> None:
@@ -298,22 +298,6 @@ class Database:
 
     def enter_stage(self, job: Job, stage: State) -> Job:
         return self._update(job, state=stage)
-
-    def recover_stage(
-        self, job: Job, stage: State, *, digest: str, issue_url: str
-    ) -> Job:
-        """Needs-decision recovery into a planning stage: owns the
-        stages-done surgery (the stage re-enters, so its done mark and the
-        failure budget reset with the new content)."""
-        done = tuple(s for s in job.turn_stages_done if s != str(stage))
-        return self._update(
-            job,
-            state=stage,
-            content_digest=digest,
-            issue_url=issue_url,
-            turn_stages_done=done,
-            turn_failures=0,
-        )
 
     def promote_to_queue(self, job: Job, *, digest: str, issue_url: str) -> Job:
         return self._update(
