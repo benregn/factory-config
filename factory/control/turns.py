@@ -144,7 +144,10 @@ class Turn:
             return _UNREADABLE
         try:
             return json.loads(self.freeze)
-        except json.JSONDecodeError, TypeError:
+        except (
+            json.JSONDecodeError,
+            TypeError,
+        ):
             return _UNREADABLE
 
     def frozen_context(self) -> tuple[str, str]:
