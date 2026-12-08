@@ -67,9 +67,11 @@ Rulings confirmed with the design (no objection raised during grilling):
   (`runId`, `deliveryHead`…) are worker-contract vocabulary; the coordinator
   maps them to domain facts before calling seam verbs. The seam never sees
   the contract.
-- Volatile orchestration state (turn hotness, poll dues, service-assert
-  stamps, blocked-set memory) stays in-memory in the coordinator. The module
-  owns **durable** state only.
+- Volatile orchestration state stays in-memory where its machinery lives,
+  never persisted: turn hotness and poll dues moved into `turns.py` with
+  the turn lifecycle extraction (correctly in-memory, per this ruling);
+  service-assert stamps and the blocked-set memory remain in the
+  coordinator. The seam owns **durable** state only.
 
 ## Module shape
 
@@ -77,7 +79,8 @@ Rulings confirmed with the design (no objection raised during grilling):
 factory/control/
   storage.py    — schema derivation, connection, row mapping, jobs/events
                   reads + verbs, record_event; the schema-shape authority
-  turn_store.py — TurnStore facade: grouped turn persistence (lifts out in #2)
+  turn_store.py — lifted out in #2: the TurnStore verbs absorbed into
+                  turns.py, the file deleted
   outbox.py     — outbox module: enqueue_status, enqueue_turn_comment,
                   flush(poster, remote_probe)
 ```
