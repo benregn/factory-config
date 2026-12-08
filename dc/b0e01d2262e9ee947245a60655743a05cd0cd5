@@ -1,0 +1,19 @@
+docs/runner-interface-design.md
+  s_9437fc73bd7c01::t_08f56c93221e9a 1-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dcb0e01d2262e9ee947245a60655743a05cd0cd5",
+  "prompts": {},
+  "sessions": {
+    "s_9437fc73bd7c01": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a2527c-9a8b-75d3-8d4d-ce713459176b",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
