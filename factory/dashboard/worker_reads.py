@@ -115,7 +115,7 @@ def logs_tail(runner, cfg, log_timeout, run_id: str, lines: int) -> str:
         f' 2>&1; echo "__FACTORY_RC__$?"; }}'
         f" | tail -n {lines + 1}"
     )
-    p = runner._ssh_remote(remote, timeout=t + 25)
+    p = runner.probe(remote, timeout=t + 25)
     out = p.stdout
     m = re.search(r"__FACTORY_RC__(\d+)\s*$", out)
     if p.returncode != 0 or not m:

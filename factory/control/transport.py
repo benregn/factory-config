@@ -63,10 +63,12 @@ class Runner:
             check=False,
         )
 
-    def ssh(
+    def _ssh_classified(
         self, remote: str, stdin: str | None = None, timeout: int | None = None
-    ) -> str:
-        """ssh or raise TransientError (transport) / FactoryError (remote verb)."""
+    ) -> subprocess.CompletedProcess[str]:
+        """The one transport-classification path ssh() and probe() share:
+        timeout/OSError and ssh's own 255 raise TransientError; every remote
+        exit status — zero or not — returns as data."""
         try:
             p = self._ssh_remote(remote, stdin, timeout)
         except (subprocess.TimeoutExpired, OSError) as e:
@@ -78,11 +80,28 @@ class Runner:
             # (A remote command exiting exactly 255 is misclassified, but
             # every retried verb here is idempotent, so that is the safe side.)
             raise TransientError(f"ssh transport exited 255: {p.stderr.strip()[:300]}")
+        return p
+
+    def ssh(
+        self, remote: str, stdin: str | None = None, timeout: int | None = None
+    ) -> str:
+        """ssh or raise TransientError (transport) / FactoryError (remote verb)."""
+        p = self._ssh_classified(remote, stdin, timeout)
         if p.returncode != 0:
             # Nonzero ssh can be the local client (config, auth, connection)
             # OR the remote verb — the return code alone cannot tell which.
             raise FactoryError(f"ssh exited {p.returncode}: {p.stderr.strip()[:400]}")
         return p.stdout
+
+    def probe(
+        self, remote: str, *, timeout: int | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a remote command whose exit status is data, not failure.
+        Transport failure — ssh's own 255, a subprocess timeout, a local
+        OSError — raises TransientError through the one classification path;
+        every remote exit status returns for the caller to interpret per its
+        verb's semantics."""
+        return self._ssh_classified(remote, timeout=timeout)
 
     def factory(
         self,
@@ -93,6 +112,26 @@ class Runner:
         env: dict[str, str] | None = None,
         stdin: str | None = None,
     ) -> str:
+        # The factory preset of tool(): the verb rides inside the tool token
+        # so it travels unquoted — tool names and verbs are trusted literals,
+        # never data, and the wire shape (trailing space on zero-arg calls)
+        # is the one the shell has always seen.
+        return self.tool(
+            cwd, f"factory {verb}", *args, env=env, stdin=stdin, timeout=timeout
+        )
+
+    def tool(
+        self,
+        cwd: str,
+        tool: str,
+        *args: str,
+        env: dict[str, str] | None = None,
+        stdin: str | None = None,
+        timeout: int | None = None,
+    ) -> str:
+        """Run a binary inside the remote devenv shell (`zeroshot`, or the
+        `factory` preset above). The tool token travels unquoted — a trusted
+        literal; args are data and each is quoted."""
         # `K=V exec cmd` makes the assignments part of the exec'd environment —
         # this is how control-owned settings (deadline) reach `factory run`
         # and get frozen into meta.json authoritatively. `stdin` is the file
@@ -104,7 +143,7 @@ class Runner:
         remote = (
             f"cd {self._rp(cwd)} && {prefix}exec "
             f"{self._rp(self.cfg.devenv_bin)} --profile factory shell"
-            f" factory {verb} " + " ".join(self._arg(a) for a in args)
+            f" {tool} " + " ".join(self._arg(a) for a in args)
         )
         return self.ssh(remote, stdin=stdin, timeout=timeout)
 
