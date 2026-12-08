@@ -1,0 +1,19 @@
+tests/test_coordinator_turns.py
+  s_2270c912d81b32::t_f58e5082f5ff04 506,519
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "87064dff3278a0aff18ffc2d5cf747a2004b6579",
+  "prompts": {},
+  "sessions": {
+    "s_2270c912d81b32": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25744-1a77-719c-894f-f2d7d4c9a182",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
