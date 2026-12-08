@@ -68,7 +68,7 @@ name = "Persistence seam: coordinator reaches storage through the verb facades"
 type = "layers"
 layers = [
     "factory.control.coordinator",
-    "factory.control.outbox | factory.control.turn_store",
+    "factory.control.outbox | factory.control.turns",
     "factory.control.storage",
     "factory.control.models",
 ]
@@ -89,7 +89,7 @@ type = "forbidden"
 source_modules = ["factory.dashboard"]
 forbidden_modules = [
     "factory.control.coordinator",
-    "factory.control.turn_store",
+    "factory.control.turns",
     "factory.control.outbox",
 ]
 # dashboard consumes storage's dict surface (models/transport it may

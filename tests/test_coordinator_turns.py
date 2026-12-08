@@ -284,7 +284,7 @@ class TurnLifecycleTest(CoordinatorHarness):
         self.set_issue_comments(7, [self.ic(101, body="answer")])
         job = self.coord.db.get(job.id)
         set_fields(self.coord.db, job, plan_cursor=100)
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.turn_key)
@@ -317,7 +317,7 @@ class TurnLifecycleTest(CoordinatorHarness):
             ],
         )
         set_fields(self.coord.db, job, plan_cursor=100)
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.turn_key)
@@ -343,7 +343,7 @@ class TurnLifecycleTest(CoordinatorHarness):
                 ),
             ],
         )
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNone(job.turn_key)
@@ -360,7 +360,7 @@ class TurnLifecycleTest(CoordinatorHarness):
                 self.ic(101, login="org-bot", assoc="MEMBER", body="bot", bot=True),
             ],
         )
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNone(job.turn_key)
@@ -500,10 +500,10 @@ class TurnPollingTest(CoordinatorHarness):
     def test_cold_rows_skip_fast_passes(self):
         job = self._applied_job()
         set_fields(self.coord.db, job, plan_cursor=100)
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         # No recent comment activity — cold. A fast pass must not even poll.
         gh_before = self.gh_log.read_text().count("issues/7/comments")
-        self.coord.advance_turns(fast=True)
+        self.coord.turns.advance(fast=True, impl_inflight=0)
         gh_after = self.gh_log.read_text().count("issues/7/comments")
         self.assertEqual(gh_before, gh_after)
 
@@ -512,11 +512,11 @@ class TurnPollingTest(CoordinatorHarness):
         set_fields(self.coord.db, job, plan_cursor=100)
         import time
 
-        self.coord._turn_activity[job.id] = time.time()  # conversation live
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_activity[job.id] = time.time()  # conversation live
+        self.coord.turns._turn_poll_due[job.id] = 0
         self.set_issue_comments(7, [self.ic(101, body="answer")])
         gh_before = self.gh_log.read_text().count("issues/7/comments")
-        self.coord.advance_turns(fast=True)
+        self.coord.turns.advance(fast=True, impl_inflight=0)
         gh_after = self.gh_log.read_text().count("issues/7/comments")
         self.assertGreater(gh_after, gh_before)
         # And the authorized comment dispatched a turn inside the fast pass.
@@ -546,12 +546,12 @@ class TurnPollingTest(CoordinatorHarness):
                 )
             ],
         )
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         job2 = self.coord.db.get(job.id)
-        self.coord._turn_trigger(job2)
+        self.coord.turns._turn_trigger(job2)
         # The bot comment never triggers — but it does keep the window hot.
-        self.assertIn(job.id, self.coord._turn_activity)
-        due = self.coord._turn_poll_due[job.id]
+        self.assertIn(job.id, self.coord.turns._turn_activity)
+        due = self.coord.turns._turn_poll_due[job.id]
         self.assertLess(due - now, self.coord.cfg.tick_seconds + 1)
 
 
@@ -581,7 +581,7 @@ class TurnEdgeTest(CoordinatorHarness):
         self.set_issue_view(7, body="agent-evolved body", labels=["factory:scope"])
         # Turn 2: dispatch it by hand (comment trigger), then fail it out.
         self.set_issue_comments(7, [self.ic(101, body="go on")])
-        self.coord._turn_poll_due[job.id] = 0
+        self.coord.turns._turn_poll_due[job.id] = 0
         self.force_tick()
         job = self.coord.db.get(job.id)
         self.assertIsNotNone(job.turn_key)
