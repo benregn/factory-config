@@ -1,0 +1,25 @@
+factory/dashboard/worker_reads.py
+  s_42aab94c7b4ab2::t_67ecc883796f5d 118
+factory/control/transport.py
+  s_42aab94c7b4ab2::t_1c299a8ee8ecac 66,68-71,83-89,96-105,115-134,146
+factory/dashboard/dashboard.py
+  s_42aab94c7b4ab2::t_92d36351fac61e 141
+factory/control/coordinator.py
+  s_42aab94c7b4ab2::t_19276c19909ccd 972
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2baf3d8c216b0f3cd1bb6dee5fba3a5a8d8ee3ed",
+  "prompts": {},
+  "sessions": {
+    "s_42aab94c7b4ab2": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a257ea-1b85-701f-88e7-f2506b569265",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
