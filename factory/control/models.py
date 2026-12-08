@@ -101,6 +101,21 @@ def content_digest(title: str, body: str) -> str:
     return hashlib.sha256(f"{title}\n{body}".encode()).hexdigest()
 
 
+# The one authorization rule for human feedback, wherever it is judged —
+# issue comments triggering turns, PR feedback triggering rework: repo
+# writers only, never bots (the App's own replies must never re-trigger
+# the factory).
+FEEDBACK_OK_ASSOC = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def authorized_feedback(item: dict) -> bool:
+    """True when the comment/review is authorized human feedback."""
+    u = item.get("user") or {}
+    if (u.get("type") == "Bot") or str(u.get("login") or "").endswith("[bot]"):
+        return False
+    return (item.get("author_association") or "") in FEEDBACK_OK_ASSOC
+
+
 # ------------------------------------------------------- schema derivation --
 # `col()` attaches the column facts a field's type cannot express:
 #   default      — the Python-side constructor default (as in dataclasses)

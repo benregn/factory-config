@@ -43,6 +43,7 @@ from .models import (
     TERMINAL_STATES,
     Job,
     State,
+    authorized_feedback,
     content_digest,
     iso,
     parse_iso,
@@ -863,8 +864,10 @@ class Coordinator:
         comments = self._issue_comments(job.repo, job.issue_number)
         self._note_comment_activity(job, comments)
         new = [c for c in comments if (c.get("id") or 0) > (job.plan_cursor or 0)]
-        if any(self._authorized(c) for c in new):
-            return f"{sum(1 for c in new if self._authorized(c))} authorized comment(s)"
+        if any(authorized_feedback(c) for c in new):
+            return (
+                f"{sum(1 for c in new if authorized_feedback(c))} authorized comment(s)"
+            )
         return None
 
     def _note_comment_activity(self, job: Job, comments: list[dict]) -> None:
@@ -1807,8 +1810,9 @@ class Coordinator:
     # dispatch; inside the rework run, zeroshot delivery's `consider` loop
     # owns responding and thread resolution. Trigger = NEW authorized
     # activity: repo writers, never bots (the App's own replies must not
-    # re-trigger us), never bare approvals (that is the merge signal).
-    _FEEDBACK_OK_ASSOC = ("OWNER", "MEMBER", "COLLABORATOR")
+    # re-trigger us), never bare approvals (that is the merge signal) —
+    # the rule itself is models.authorized_feedback, shared with the turn
+    # lifecycle's comment trigger.
 
     def _feedback_streams(self, job: Job) -> tuple[list, list, list]:
         """reviews, inline review comments, issue-level PR comments — the
@@ -1839,13 +1843,6 @@ class Coordinator:
             out.append(payload)
         return out[0], out[1], out[2]
 
-    @staticmethod
-    def _authorized(item: dict) -> bool:
-        u = item.get("user") or {}
-        if (u.get("type") == "Bot") or str(u.get("login") or "").endswith("[bot]"):
-            return False
-        return (item.get("author_association") or "") in Coordinator._FEEDBACK_OK_ASSOC
-
     def _new_feedback(self, job: Job) -> tuple[dict, dict[str, list[int]]]:
         """(cursor, batch): the committed watermark and, keyed by
         stream, the ids of the authorized non-bot items above it. The batch
@@ -1865,17 +1862,17 @@ class Coordinator:
                 if (r.get("id") or 0) > cur.get("reviews", 0)
                 and r.get("submitted_at")  # submitted review, not a draft
                 and r.get("state") in ("CHANGES_REQUESTED", "COMMENTED")
-                and self._authorized(r)
+                and authorized_feedback(r)
             ],
             "pull": [
                 c["id"]
                 for c in inline
-                if (c.get("id") or 0) > cur.get("pull", 0) and self._authorized(c)
+                if (c.get("id") or 0) > cur.get("pull", 0) and authorized_feedback(c)
             ],
             "issue": [
                 c["id"]
                 for c in convo
-                if (c.get("id") or 0) > cur.get("issue", 0) and self._authorized(c)
+                if (c.get("id") or 0) > cur.get("issue", 0) and authorized_feedback(c)
             ],
         }
         new_cur = {
