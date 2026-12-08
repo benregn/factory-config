@@ -248,6 +248,40 @@ class TurnLifecycleTest(unittest.TestCase):
         # Same key — a refusal is answered with a redrive, never a new freeze.
         self.assertEqual(self.refresh().turn_key, key)
 
+    def test_malformed_freeze_raises_without_mutating(self):
+        """Byte-identity pins the pre-extraction edge exactly, corrupt input
+        included: a parsed-but-not-a-dict freeze raises out of the pass and
+        nothing mutates — no PATCH, no comment, no cursor commit, the key
+        still held. Degrading validation instead would let an unrestricted
+        body PATCH through."""
+        job = self.dispatch_first_turn()
+        set_fields(self.db, job, turn_input="[]")  # valid JSON, not a dict
+        self.runner.observations[job.turn_key] = {
+            "phase": "terminal",
+            "output": {"body": "unrestricted", "comment": "y"},
+        }
+        with self.assertRaises(AttributeError):
+            self.advance()
+        job = self.refresh()
+        self.assertEqual(self.runner.patches, [])
+        self.assertEqual(outbox_rows(self.db, kind="turn"), [])
+        self.assertIsNotNone(job.turn_key)
+        self.assertFalse(job.plan_cursor)
+
+    def test_empty_string_key_holds_no_slot(self):
+        """Byte-identity in slot accounting is key TRUTHINESS, not NULL-ness
+        — a corrupt empty-string key occupies nothing and holds nothing,
+        exactly as the pre-extraction `if j.turn_key` count had it."""
+        job = insert_job(
+            self.db,
+            state=State.SCOPING,
+            issue_number=2,
+            submission_key="o-r-issue-2-a1",
+            turn_key="",
+        )
+        self.assertEqual(self.turns.occupancy(), 0)
+        self.assertFalse(self.turns.holds_live_turn(job))
+
     # -------------------------------------------------------------- retire --
 
     def test_retire_drops_output_and_releases_on_terminal(self):
