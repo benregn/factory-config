@@ -115,19 +115,6 @@ CONFIRM_SECONDS = 300  # a confirm page stays valid this long
 # --------------------------------------------------------------- plumbing --
 
 
-class DashRunner(Runner):
-    """coordinator.Runner plus a generic `tool` for non-factory binaries
-    (zeroshot) inside the same remote devenv shell."""
-
-    def tool(self, cwd: str, tool: str, *args: str, timeout: int | None = None) -> str:
-        remote = (
-            f"cd {self._rp(cwd)} && exec "
-            f"{self._rp(self.cfg.devenv_bin)} --profile factory shell"
-            f" {tool} " + " ".join(self._arg(a) for a in args)
-        )
-        return self.ssh(remote, timeout=timeout)
-
-
 class Cache:
     def __init__(self) -> None:
         self._d: dict[str, tuple[float, object]] = {}
@@ -151,7 +138,7 @@ class Cache:
 class Dash:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.runner = DashRunner(cfg)
+        self.runner = Runner(cfg)
         self.cache = Cache()
         self.actions = ActionQueue()
         self.nonce = secrets.token_hex(16)
