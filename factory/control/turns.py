@@ -227,7 +227,7 @@ class TurnLifecycle:
         if not job.turn_key:
             return
         if not job.turn_stopping:
-            job = self.begin_turn_retirement(job)
+            job = self._begin_turn_retirement(job)
             self.log(f"job {job.submission_key}: turn retiring ({why})")
         self._issue_turn_stop(job)
 
@@ -404,7 +404,7 @@ class TurnLifecycle:
             "firstTurn": first,
         }
         raw = json.dumps(payload)
-        job = self.begin_turn(job, key=key, cursor=cursor, frozen_input=raw, seq=seq)
+        job = self._begin_turn(job, key=key, cursor=cursor, frozen_input=raw, seq=seq)
         self._invoke_turn(job, raw)
         self.log(f"job {job.submission_key}: {stage} turn {seq} dispatched ({trigger})")
 
@@ -521,12 +521,12 @@ class TurnLifecycle:
         if not turn.input:
             # Defensive: the pending record always carries its freeze. Drop
             # the marker so the batch redetects and refreezes instead.
-            job = self.clear_pending_turn(job)
+            job = self._clear_pending_turn(job)
             return
         self._invoke_turn(job, turn.input)
         job = self.db.get(job.id)
         if job.turn_key:  # still pending (no strike landed): note the retry clock
-            job = self.note_turn_redispatched(job)
+            job = self._note_turn_redispatched(job)
         self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
 
     def _issue_turn_stop(self, job: Job) -> None:
@@ -565,7 +565,7 @@ class TurnLifecycle:
             raise TransientError(f"retirement observe unparsable: {e}") from e
         phase = obs.get("phase") or ""
         if phase in ("terminal", "failed", "absent"):
-            job = self.release_retired_turn(job)
+            job = self._release_retired_turn(job)
             self.log(
                 f"job {job.submission_key}: turn retirement confirmed "
                 f"({phase}) — slot released"
@@ -603,7 +603,7 @@ class TurnLifecycle:
             # A retiring turn keeps its key/input until the run is
             # confirmed terminal — the observe loop's retirement path,
             # not this landing, releases them.
-            job = self.decline_failed_turn(
+            job = self._decline_failed_turn(
                 job,
                 digest=digest,
                 reason=f"{n} consecutive turn failures — last: {reason}",
@@ -618,7 +618,7 @@ class TurnLifecycle:
                 f"job {job.submission_key}: {n} consecutive turn failures — needs-decision"
             )
             return
-        job = self.record_turn_failure(job, clear_pending=clear and not retire)
+        job = self._record_turn_failure(job, clear_pending=clear and not retire)
         self.log(
             f"job {job.submission_key}: turn failure {n}/{self.cfg.max_turn_failures} — {reason}"
         )
@@ -682,7 +682,7 @@ class TurnLifecycle:
             # rejection must not retry forever.
             self._turn_strike(job, f"application failed: {e}", clear=False)
             return
-        job = self.commit_turn(job, stage)
+        job = self._commit_turn(job, stage)
         self.log(
             f"job {job.submission_key}: turn applied — "
             f"body {'revised' if revise else 'unchanged'}, "
@@ -691,11 +691,12 @@ class TurnLifecycle:
 
     # -------------------------------------------- persistence verbs --
     # The grouped write shapes over the row's turn-bookkeeping columns,
-    # absorbed from candidate #1's TurnStore: `commit_turn` is the only
+    # absorbed from candidate #1's TurnStore: `_commit_turn` is the only
     # cursor commit, the clear-triple exists exactly once (above), retirement
-    # owns its slot-release write. This module is the only caller.
+    # owns its slot-release write. Underscore-pinned: the interface is the
+    # five verbs, these are the module's own plumbing.
 
-    def begin_turn(
+    def _begin_turn(
         self,
         job: Job,
         *,
@@ -716,12 +717,12 @@ class TurnLifecycle:
             turn_dispatched_at=iso(utcnow()),
         )
 
-    def note_turn_redispatched(self, job: Job) -> Job:
+    def _note_turn_redispatched(self, job: Job) -> Job:
         """A redrive of the byte-identical freeze re-stamps the clock —
         the deadline budget restarts with each dispatch attempt."""
         return self.db._update(job, turn_dispatched_at=iso(utcnow()))
 
-    def commit_turn(self, job: Job, stage: str) -> Job:
+    def _commit_turn(self, job: Job, stage: str) -> Job:
         """The only cursor commit: pending cursor → plan_cursor, the
         dispatched stage appended to typed stages-done, the triple
         cleared, the failure budget reset — one row-write."""
@@ -736,7 +737,7 @@ class TurnLifecycle:
             **_PENDING_CLEAR,
         )
 
-    def clear_pending_turn(self, job: Job) -> Job:
+    def _clear_pending_turn(self, job: Job) -> Job:
         """The column triple alone — the defensive drop when the freeze is
         unreadable, so the batch redetects and refreezes."""
         return self.db._update(job, **_PENDING_CLEAR)
@@ -749,14 +750,14 @@ class TurnLifecycle:
             fields.update(_PENDING_CLEAR)
         return fields
 
-    def record_turn_failure(self, job: Job, *, clear_pending: bool) -> Job:
+    def _record_turn_failure(self, job: Job, *, clear_pending: bool) -> Job:
         """One consecutive-failure strike, sub-bound. clear_pending drops
         the pending record so the batch redetects; application retries
         keep it (a crash between apply steps must re-observe the same
         frozen output)."""
         return self.db._update(job, **self._strike_fields(job, clear_pending))
 
-    def decline_failed_turn(
+    def _decline_failed_turn(
         self,
         job: Job,
         *,
@@ -779,12 +780,12 @@ class TurnLifecycle:
             ),
         )
 
-    def begin_turn_retirement(self, job: Job) -> Job:
+    def _begin_turn_retirement(self, job: Job) -> Job:
         """The durable stopping flag: survives restarts, keeps the worker
         slot owned until the observe loop confirms the run terminal."""
         return self.db._update(job, turn_stopping=True)
 
-    def release_retired_turn(self, job: Job) -> Job:
+    def _release_retired_turn(self, job: Job) -> Job:
         """Confirmed-terminal release: bookkeeping and the slot go
         together — the triple plus the stopping flag, one row-write."""
         return self.db._update(job, turn_stopping=False, **_PENDING_CLEAR)
