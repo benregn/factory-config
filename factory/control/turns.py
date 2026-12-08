@@ -132,7 +132,7 @@ class Turn:
     def __init__(self, job: Job, worker_state: str) -> None:
         self.key = job.turn_key
         self.dir = f"{worker_state}/turns/{job.turn_key}"
-        self.input = job.turn_input or ""
+        self.freeze = job.turn_input or ""
 
     def frozen(self) -> Any:
         """The freeze decoded — the raw JSON value whatever its shape, or
@@ -140,10 +140,10 @@ class Turn:
         is the consumer's, exactly as the pre-extraction inline parses had
         it: a parsed-but-not-a-dict freeze raises out of application rather
         than skipping validation."""
-        if not self.input:
+        if not self.freeze:
             return _UNREADABLE
         try:
-            return json.loads(self.input)
+            return json.loads(self.freeze)
         except json.JSONDecodeError, TypeError:
             return _UNREADABLE
 
@@ -518,12 +518,12 @@ class TurnLifecycle:
 
     def _redrive_turn(self, job: Job) -> None:
         turn = Turn(job, self.cfg.worker_state)
-        if not turn.input:
+        if not turn.freeze:
             # Defensive: the pending record always carries its freeze. Drop
             # the marker so the batch redetects and refreezes instead.
             job = self._clear_pending_turn(job)
             return
-        self._invoke_turn(job, turn.input)
+        self._invoke_turn(job, turn.freeze)
         job = self.db.get(job.id)
         if job.turn_key:  # still pending (no strike landed): note the retry clock
             job = self._note_turn_redispatched(job)
