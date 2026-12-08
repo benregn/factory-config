@@ -111,6 +111,13 @@ _PENDING_CLEAR: dict[str, Any] = {
     "turn_pending_cursor": None,
 }
 
+# Distinct from every decoded JSON value — including None, which a corrupt
+# "null" freeze decodes to. The pre-extraction inline parses treated
+# 'absent or unparseable' differently from 'parsed but not a dict' (the
+# latter raises out of application rather than degrading validation), and
+# byte-identical behavior pins that difference exactly.
+_UNREADABLE: Any = object()
+
 
 def _stage_name(job: Job) -> str:
     """The row's planning stage as the turn contract names it."""
@@ -127,16 +134,18 @@ class Turn:
         self.dir = f"{worker_state}/turns/{job.turn_key}"
         self.input = job.turn_input or ""
 
-    def frozen(self) -> dict | None:
-        """The freeze parsed — None when absent or unreadable. A corrupt
-        freeze degrades validation rather than inventing a constraint."""
+    def frozen(self) -> Any:
+        """The freeze decoded — the raw JSON value whatever its shape, or
+        the _UNREADABLE sentinel when absent or unparseable. Shape judgment
+        is the consumer's, exactly as the pre-extraction inline parses had
+        it: a parsed-but-not-a-dict freeze raises out of application rather
+        than skipping validation."""
         if not self.input:
-            return None
+            return _UNREADABLE
         try:
-            val = json.loads(self.input)
+            return json.loads(self.input)
         except json.JSONDecodeError, TypeError:
-            return None
-        return val if isinstance(val, dict) else None
+            return _UNREADABLE
 
     def frozen_context(self) -> tuple[str, str]:
         """The turn's own truth from the frozen input, not the row's current
@@ -146,7 +155,7 @@ class Turn:
         the freeze is unreadable, which skips prefix enforcement rather than
         inventing a constraint."""
         frozen = self.frozen()
-        if frozen is None:
+        if frozen is _UNREADABLE:
             return "", ""
         return (
             frozen.get("stage") or "",
@@ -228,7 +237,11 @@ class TurnLifecycle:
         and a retiring turn keeps burning worker capacity until confirmed
         terminal."""
         row = self.db._conn.execute(
-            "SELECT COUNT(*) AS n FROM jobs WHERE turn_key IS NOT NULL"
+            # Key truthiness, byte-identical to the pre-extraction
+            # Python-side count: a corrupt empty-string key holds no slot,
+            # exactly as `if j.turn_key` had it.
+            "SELECT COUNT(*) AS n FROM jobs"
+            " WHERE turn_key IS NOT NULL AND turn_key != ''"
         ).fetchone()
         return row["n"]
 
@@ -581,7 +594,7 @@ class TurnLifecycle:
             # looping failures forever with no human edit involved.
             digest = job.content_digest
             frozen = Turn(job, self.cfg.worker_state).frozen()
-            if frozen is not None:
+            if frozen is not _UNREADABLE:
                 with suppress(KeyError, TypeError):
                     digest = content_digest(
                         frozen["issue"].get("title", ""),
