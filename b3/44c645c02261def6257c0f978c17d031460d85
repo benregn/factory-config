@@ -1,0 +1,20 @@
+factory/control/turns.py
+  s_2270c912d81b32::t_1150a0bfd8256b 694,696-697
+  s_2270c912d81b32::t_08c4c4f5f8c376 230,407,524,529,568,606,621,685,699,720,725,740,753,760,783,788
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b344c645c02261def6257c0f978c17d031460d85",
+  "prompts": {},
+  "sessions": {
+    "s_2270c912d81b32": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25744-1a77-719c-894f-f2d7d4c9a182",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
