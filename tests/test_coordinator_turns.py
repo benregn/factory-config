@@ -503,7 +503,7 @@ class TurnPollingTest(CoordinatorHarness):
         self.coord.turns._turn_poll_due[job.id] = 0
         # No recent comment activity — cold. A fast pass must not even poll.
         gh_before = self.gh_log.read_text().count("issues/7/comments")
-        self.coord.turns.advance(fast=True, impl_inflight=0)
+        self.coord.turns.advance(fast=True, impl_inflight=self.coord._impl_inflight())
         gh_after = self.gh_log.read_text().count("issues/7/comments")
         self.assertEqual(gh_before, gh_after)
 
@@ -516,7 +516,7 @@ class TurnPollingTest(CoordinatorHarness):
         self.coord.turns._turn_poll_due[job.id] = 0
         self.set_issue_comments(7, [self.ic(101, body="answer")])
         gh_before = self.gh_log.read_text().count("issues/7/comments")
-        self.coord.turns.advance(fast=True, impl_inflight=0)
+        self.coord.turns.advance(fast=True, impl_inflight=self.coord._impl_inflight())
         gh_after = self.gh_log.read_text().count("issues/7/comments")
         self.assertGreater(gh_after, gh_before)
         # And the authorized comment dispatched a turn inside the fast pass.
