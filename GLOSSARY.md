@@ -64,3 +64,43 @@ The short period after the latest comment activity in which a **planning
 stage**'s thread is polled fast, so a live conversation turns around in
 seconds rather than a full tick.
 _Avoid_: active window
+
+**Receipt**:
+The durable worker-side record of one submission's lifecycle for a **job**
+or **turn**: what state the submission is in, which run it is bound to,
+and why. Control never trusts the reply a submit returned — it observes
+the **receipt**.
+_Avoid_: record, run state
+
+**Submission key**:
+The executor-deduplication identity of one submission: at most one run
+ever exists under it, which is what makes **replay** safe. A **job**'s key
+is the job's name; a **turn**'s key derives from its job's key and the
+turn sequence.
+_Avoid_: idempotency key
+
+**Replay**:
+Re-issuing the exact frozen submission to learn its outcome. The executor
+deduplicates by **submission key**, so the replay either returns the run
+the first attempt already admitted or starts the run it never did — never
+two runs.
+_Avoid_: retry, resubmission
+
+**Bind**:
+Associating a **receipt** with the run id admitted under its **submission
+key**. Only a clean submission or **replay** may bind: error output can
+quote someone else's run, so a run id harvested from it is never bound.
+_Avoid_: attach, associate
+
+**Blind close**:
+Ending a **receipt** as failed without a **bound** run — the close of last
+resort when a stop **replays** and still binds nothing. Carries the
+**zombie window** risk, never hidden from the operator.
+_Avoid_: force close, abandon
+
+**Zombie window**:
+The irreducible residue of a **blind close**: the final **replay** may
+itself have admitted a run whose reply was lost — a run no **receipt**
+**binds**, invisible to control because the executor exposes no
+**submission-key** listing to probe for it.
+_Avoid_: orphan run
