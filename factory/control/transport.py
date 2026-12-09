@@ -30,13 +30,10 @@ class Runner:
         )
 
     @staticmethod
-    def _q(*tokens: str) -> str:
-        return " ".join(shlex.quote(t) for t in tokens)
-
-    @staticmethod
-    def _rp(path: str) -> str:
+    def remote_path(path: str) -> str:
         """Remote path token: a quoted '~/...' would never tilde-expand on the
-        remote shell, so ~/x travels as "$HOME"/x instead."""
+        remote shell, so ~/x travels as "$HOME"/x instead. Public as the
+        documented escape hatch for caller-assembled compound remotes."""
         if path.startswith("~/"):
             return '"$HOME"' + shlex.quote(path[1:])
         if path == "~":
@@ -141,24 +138,21 @@ class Runner:
         if env:
             prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
         remote = (
-            f"cd {self._rp(cwd)} && {prefix}exec "
-            f"{self._rp(self.cfg.devenv_bin)} --profile factory shell"
-            f" {tool} " + " ".join(self._arg(a) for a in args)
+            f"cd {self.remote_path(cwd)} && {prefix}exec "
+            f"{self.remote_path(self.cfg.devenv_bin)} --profile factory shell"
+            f" {tool} " + " ".join(self.remote_arg(a) for a in args)
         )
         return self.ssh(remote, stdin=stdin, timeout=timeout)
 
     @staticmethod
-    def _arg(token: str) -> str:
+    def remote_arg(token: str) -> str:
         """Verb arg rendering: path-looking tokens become remote paths
         (~/x -> "$HOME"/x so the remote shell expands it); everything else is
         plain quoted data. Without this a quoted '~/...' reaches `factory`
         as a literal tilde."""
         if token.startswith("~/") or token == "~":
-            return Runner._rp(token)
+            return Runner.remote_path(token)
         return shlex.quote(token)
-
-    def cat(self, *paths: str) -> str:
-        return self.ssh(" ".join(["cat", *(self._rp(p) for p in paths)]))
 
     def install_token(self, token: str) -> None:
         dest = f"{self.cfg.worker_state}/secrets/github-token"
@@ -166,9 +160,9 @@ class Runner:
         # `install /dev/stdin` can't work there — read fd 0 into a mktemp
         # file (mode 0600) and rename it into place instead.
         self.ssh(
-            f"t=$(mktemp {self._rp(dest + '.XXXXXX')})"
+            f"t=$(mktemp {self.remote_path(dest + '.XXXXXX')})"
             f' && cat > "$t"'
-            f' && mv -f "$t" {self._rp(dest)}',
+            f' && mv -f "$t" {self.remote_path(dest)}',
             stdin=token + "\n",
         )
 

@@ -33,7 +33,7 @@ def job_snapshot(runner, cache, ttl, job_dir: str, fresh: bool = False) -> dict:
         hit = cache.get(key, ttl)
         if hit is not None:
             return hit
-    rp = runner._rp
+    rp = runner.remote_path
     remote = (
         f"cat {rp(job_dir + '/receipt.json')} 2>/dev/null; "
         f"printf '\\n==META==\\n'; "
@@ -108,10 +108,10 @@ def logs_tail(runner, cfg, log_timeout, run_id: str, lines: int) -> str:
     success and silently drop a producer failure."""
     t = log_timeout
     remote = (
-        f"cd {runner._rp(cfg.driver_dir)} && "
+        f"cd {runner.remote_path(cfg.driver_dir)} && "
         f"{{ timeout -k 2s {t}s "
-        f"{runner._rp(cfg.devenv_bin)} --profile factory"
-        f" shell zeroshot logs {runner._arg(run_id)}"
+        f"{runner.remote_path(cfg.devenv_bin)} --profile factory"
+        f" shell zeroshot logs {runner.remote_arg(run_id)}"
         f' 2>&1; echo "__FACTORY_RC__$?"; }}'
         f" | tail -n {lines + 1}"
     )

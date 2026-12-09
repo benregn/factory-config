@@ -216,7 +216,7 @@ class Dash:
         the closest available approximation — stop uses --expect-run
         instead, where the verb itself acts on the same receipt
         snapshot it checked."""
-        rp, arg = self.runner._rp, self.runner._arg
+        rp, arg = self.runner.remote_path, self.runner.remote_arg
         jd = rp(job_dir)
         script = (
             'cur=$(python3 -c "import json,sys;print('

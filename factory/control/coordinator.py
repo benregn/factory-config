@@ -969,7 +969,9 @@ class Coordinator:
         Transport trouble raises TransientError — callers then change nothing."""
         if not job.job_dir:
             return False  # no job dir means no receipt
-        p = self.runner.probe(f"test -f {Runner._rp(job.job_dir + '/receipt.json')}")
+        p = self.runner.probe(
+            f"test -f {Runner.remote_path(job.job_dir + '/receipt.json')}"
+        )
         if p.returncode == 0:
             return True
         if p.returncode == 1:
