@@ -31,15 +31,23 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any, NoReturn
 
 from .files import _atomic_json, _json_file, _json_maybe, utcnow
 from .locks import lock_acquire, lock_release
 from .status import run_terminal, term_text, terminal_result
+from .submission import (
+    extract_run_id,
+    receipt_init,
+    receipt_state,
+    replay_bind,
+    stop_confirm,
+)
+from .submission import (
+    run as _run,
+)
 
 MODULE_VERSION = "factory-turn 1 (factory.turn/v1)"
 
@@ -59,10 +67,6 @@ STAGES = ("scoping", "planning")
 KEY_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9.-]{0,120}\Z")
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
 
-# Replay budget mirroring factory_job.py: a deterministic submit rejection
-# must not re-fail forever on every observation.
-REPLAY_BUDGET = int(os.environ.get("FACTORY_REPLAY_BUDGET", "5"))
-
 
 class _FailOut:
     """lock_acquire's out-parameter duck — failure is this module's fail()."""
@@ -77,42 +81,6 @@ _FAIL_OUT = _FailOut()
 def fail(msg: str) -> NoReturn:
     print(f"FAIL {msg}", file=sys.stderr)
     raise SystemExit(1)
-
-
-def _run(
-    argv: list[str],
-    *,
-    env: dict[str, str] | None = None,
-    full_env: dict[str, str] | None = None,
-    merged: bool = False,
-    stdin: str | None = None,
-    timeout: int | None = None,
-    cwd: str | None = None,
-) -> subprocess.CompletedProcess:
-    e = dict(full_env) if full_env is not None else dict(os.environ)
-    if env:
-        e.update(env)
-    try:
-        return subprocess.run(
-            argv,
-            input=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT if merged else subprocess.PIPE,
-            text=True,
-            cwd=cwd,
-            env=e,
-            timeout=timeout,
-            check=False,
-        )
-    except FileNotFoundError:
-        return subprocess.CompletedProcess(
-            argv, 127, "", f"{argv[0]}: command not found"
-        )
-    except subprocess.TimeoutExpired as te:
-        tout = te.stdout or ""
-        if isinstance(tout, bytes):
-            tout = tout.decode(errors="replace")
-        return subprocess.CompletedProcess(argv, 124, tout, f"timeout: {te}")
 
 
 def cred_host() -> str:
@@ -234,31 +202,6 @@ def cmd_render_input(args: list[str]) -> int:
     task = render_brief(data)
     print(json.dumps({"stage": data["stage"], "task": task}))
     return 0
-
-
-# ------------------------------------------------------------ receipt ------
-
-
-def receipt_state(turn: Path, state: str, note: str = "", run_id: str = "") -> None:
-    r = turn / "receipt.json"
-    data = _json_file(r) or {}
-    data["state"] = state
-    data["updatedAt"] = utcnow()
-    if note:
-        data["note"] = note
-    if run_id:
-        data["runId"] = run_id
-    _atomic_json(r, data)
-
-
-def extract_run_id(out: str) -> str:
-    v = _json_maybe(out)
-    if isinstance(v, dict):
-        rid = v.get("runId") or v.get("id")
-        if isinstance(rid, str) and rid:
-            return rid
-    m = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
-    return m.group(0) if m else ""
 
 
 # ------------------------------------------------------- lane connections --
@@ -602,7 +545,7 @@ def cmd_turn(args: list[str]) -> int:
         if p.returncode != 0:
             fail(f"turn validation failed: {p.stdout.strip()[:300]}")
         (turn / "zeroshot.argv0").write_bytes("\0".join(zs_args).encode() + b"\0")
-        receipt_init(turn, key, stage, data["issue"]["number"])
+        receipt_init(turn, key, stage=stage, issueNumber=data["issue"]["number"])
         receipt_state(turn, "validated")
         # Submitting intent lands BEFORE the executor effect: a crash here
         # leaves a 'submitting' receipt the observe replay reconciles by key.
@@ -655,80 +598,7 @@ def _submit_env() -> dict[str, str]:
     return env
 
 
-def receipt_init(turn: Path, key: str, stage: str, number: int) -> None:
-    _atomic_json(
-        turn / "receipt.json",
-        {
-            "state": "prepared",
-            "submissionKey": key,
-            "stage": stage,
-            "issueNumber": number,
-            "createdAt": utcnow(),
-            "updatedAt": utcnow(),
-        },
-    )
-
-
 # ------------------------------------------------------------- observe ------
-
-
-def _observe_replay(
-    turn: Path, receipt: dict[str, Any], uncertainty: list[dict[str, str]]
-) -> str:
-    """Bind a run id for a 'submitting'/'validated' receipt by replaying the
-    frozen argv0 — the executor dedups by submission key. Returns the bound
-    run id or ''. Bounded by REPLAY_BUDGET against deterministic rejection."""
-    argv0 = turn / "zeroshot.argv0"
-    if not argv0.exists():
-        uncertainty.append(
-            {
-                "kind": "submit-outcome-unknown",
-                "message": "no frozen submission to replay",
-            }
-        )
-        return ""
-    zs_args = [a.decode() for a in argv0.read_bytes().split(b"\0") if a]
-    p = _run(["zeroshot", *zs_args, "--detach"], merged=True, full_env=_submit_env())
-    (turn / "replay.out").write_text(p.stdout)
-    rid = extract_run_id(p.stdout) if p.returncode == 0 else ""
-    if rid:
-        receipt_state(
-            turn, "active", "run reconciled by replaying frozen submission", rid
-        )
-        return rid
-    attempts = int(receipt.get("replayAttempts") or 0) + 1
-    data = _json_file(turn / "receipt.json") or {}
-    data["replayAttempts"] = attempts
-    _atomic_json(turn / "receipt.json", data)
-    if attempts >= REPLAY_BUDGET:
-        first = next(
-            (
-                ln.strip()
-                for ln in (turn / "replay.out").read_text(errors="replace").splitlines()
-                if ln.strip()
-            ),
-            "",
-        )
-        receipt_state(
-            turn,
-            "failed",
-            f"submit replay failed {attempts}x, giving up"
-            + (f": {first[:160]}" if first else ""),
-        )
-        return ""
-    receipt_state(
-        turn,
-        "submitting",
-        f"submit replay left no run id (rc={p.returncode}) "
-        f"(attempt {attempts}/{REPLAY_BUDGET})",
-    )
-    uncertainty.append(
-        {
-            "kind": "submit-outcome-unknown",
-            "message": f"submit replay left no run id (rc={p.returncode})",
-        }
-    )
-    return ""
 
 
 def cmd_observe(args: list[str]) -> int:
@@ -755,7 +625,7 @@ def cmd_observe(args: list[str]) -> int:
         # 'prepared' is replayable too: the argv0 froze before the receipt
         # initialized, so the frozen submission always exists — and the
         # executor dedups by key even if the original verb is still alive.
-        run_id = _observe_replay(turn, receipt, uncertainty)
+        run_id = replay_bind(turn, env=_submit_env(), uncertainty=uncertainty)
         receipt = _json_file(turn / "receipt.json") or receipt
         state = receipt.get("state")
     if not run_id:
@@ -877,7 +747,7 @@ def cmd_stop(args: list[str]) -> int:
         # happened: the replayed submission is then stopped immediately
         # below. Closing the receipt blind would abandon a possible live
         # run behind the coordinator's back.
-        run_id = _observe_replay(turn, receipt, uncertainty)
+        run_id = replay_bind(turn, env=_submit_env(), uncertainty=uncertainty)
         receipt = _json_file(turn / "receipt.json") or receipt
         state = receipt.get("state")
     if not run_id:
@@ -901,17 +771,10 @@ def cmd_stop(args: list[str]) -> int:
     # coordinator's reissuing retirement loop.
     p = _run(["zeroshot", "force-stop", run_id], merged=True)
     note = p.stdout.strip()[:200]
-    # force-stop is asynchronous: confirm with a bounded poll so callers
-    # learn the difference between 'stop requested' and 'stop confirmed'.
-    confirmed = False
-    tries = int(os.environ.get("FACTORY_TURN_STOP_TRIES", "4"))
-    nap = float(os.environ.get("FACTORY_TURN_STOP_SECONDS", "3"))
-    for _ in range(tries):
-        st = _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
-        if st is not None and run_terminal(st):
-            confirmed = True
-            break
-        time.sleep(nap)
+    # force-stop is asynchronous: confirm with the chassis's bounded
+    # check-first poll so callers learn the difference between 'stop
+    # requested' and 'stop confirmed'.
+    confirmed = stop_confirm(run_id, default_tries=4, default_seconds=3)
     out = {
         "contract": TURN_CONTRACT,
         "stopped": p.returncode == 0,

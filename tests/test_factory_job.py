@@ -327,6 +327,38 @@ class FactoryJobContractTest(unittest.TestCase):
         self.assertEqual((job / "receipt.json").read_bytes(), before)
         self.assertFalse(env_log.exists())  # no submission replay
 
+    def test_stop_replays_unbound_submission_and_stops_bound_run(self):
+        # Resolution 5: the replay itself may be what admits the run. Stop
+        # must still bind that run id and force-stop it — the old flow could
+        # exit 0 here with a fresh live run admitted and nothing stopped.
+        key = "o-r-issue-5-a1"
+        job = self._job(state="submitting", run_id="")
+
+        p = self._verb("stop", str(job))
+
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue((self.zsdb / key).exists())  # the replay admitted
+        self.assertEqual(
+            (self.zsdb / ".stopped").read_text().splitlines(), [f"run-{key}"]
+        )
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["runId"], f"run-{key}")
+
+    def test_stop_blind_closes_unbound_submission_when_nothing_binds(self):
+        # Resolution 5: when the replay binds nothing, stop closes the
+        # receipt as failed rather than admitting a fresh run and exiting
+        # successfully with nothing stopped.
+        job = self._job(state="submitting", run_id="")
+
+        p = self._verb("stop", str(job), ZS_RUN_MODE="conflict")
+
+        self.assertEqual(p.returncode, 0, p.stderr)
+        receipt = json.loads((job / "receipt.json").read_text())
+        self.assertEqual(receipt["state"], "failed")
+        self.assertEqual(receipt["note"], "stopped before a run id bound")
+        self.assertNotIn("runId", receipt)
+        self.assertFalse((self.zsdb / ".stopped").exists())
+
     def test_status_human_render_is_not_json(self):
         job = self._job()
         p = self._verb("status", str(job), ZS_STATUS_FILE=str(fixture("live.json")))
