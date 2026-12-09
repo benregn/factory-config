@@ -1,0 +1,23 @@
+docs/runner-interface-design.md
+  s_42aab94c7b4ab2::t_2b3b349e3ce177 43
+tests/dashboard_test_support.py
+  s_42aab94c7b4ab2::t_102b7ba2fda3f3 50,103-108
+tests/test_dashboard.py
+  s_42aab94c7b4ab2::t_a2d70512f8b50f 382-412
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4049ee42c1f51bd3c4f9f06bad08fc1760ad8b2b",
+  "prompts": {},
+  "sessions": {
+    "s_42aab94c7b4ab2": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a257ea-1b85-701f-88e7-f2506b569265",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
