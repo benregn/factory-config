@@ -379,6 +379,37 @@ class DashboardReadViewsTest(DashboardHarness):
         )
 
 
+class DashboardLogTransportFailureTest(DashboardHarness):
+    """Dedicated harness: the inserted job must not leak into the shared
+    seed state of the read-view tests."""
+
+    def test_transport_failure_renders_inline(self):
+        """ssh's own 255 — the worker unreachable — is a transport failure,
+        never the logs verb's exit status: probe() classifies it
+        TransientError and the log view renders it inline in the same
+        `zeroshot logs:` sink instead of crashing the handler (pre-refactor
+        a timeout/OSError escaped uncaught here)."""
+        db = Database(self.srv.tmp / "coordinator.db")
+        try:
+            job = insert_job(
+                db,
+                issue_number=55,
+                issue_url="https://github.com/o/r/issues/55",
+                attempt=1,
+                submission_key="o-r-issue-55-a1-k9",
+                state="running",
+                job_dir="~/fake/job255",
+                run_id="run-down",
+            )
+        finally:
+            db.close()
+        code, body = self.srv.get(f"/job/{job.id}/log?run=run-down")
+        self.assertEqual(code, 200)
+        self.assertIn("zeroshot logs: ssh transport exited 255:", body)
+        self.assertIn("Connection refused", body)
+        self.assertNotIn("logs rc=255", body)  # the misclassification is gone
+
+
 if __name__ == "__main__":
     raise SystemExit(
         "Run the full suite with: python3 -m unittest discover -s dashboard -q"

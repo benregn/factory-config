@@ -47,6 +47,7 @@ case "$remote" in
         case "$remote" in
           *fake/job5/*) rid=run-bb ;;   # receipt vs db run-aa -> drift
           *fake/job2/*) rid=run-99 ;;
+          *fake/job255/*) rid=run-down ;;
         esac
         printf '{"state":"active","runId":"%s","submissionKey":"k",
           "note":"receipt ok","updatedAt":"2999-01-01T00:00:00Z"}\n' "$rid"
@@ -99,6 +100,12 @@ JSON
     echo '{"checkpoints":[{"id":"cp-1"},{"id":"cp-2"}]}' ;;
   *run-fail*) printf 'boom: no such run\n__FACTORY_RC__1\n' ;;
   *run-hang*) printf 'tail kept\n__FACTORY_RC__137\n' ;;
+  *"zeroshot logs run-down"*)
+    # ssh's own transport failure: the remote verb never ran — ssh exits
+    # 255 itself, which probe() must classify as TransientError.
+    echo 'ssh: connect to host stub-worker port 22: Connection refused' >&2
+    exit 255
+    ;;
   *"zeroshot logs"*)
     cat <<'LOGS'
 {"runId":"run-42","cursor":"c1","timestamp":1736976000000,"record":{"level":"info","target":"worker-dispatch","message":"line one"}}
