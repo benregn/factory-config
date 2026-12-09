@@ -1,0 +1,41 @@
+factory/worker/submission.py
+  s_6be7b811584fd5::t_27f7a30d2ac80f 1-261
+factory/worker/turn.py
+  s_6be7b811584fd5::t_36aa0259e870e6 628,750,774-777
+  s_6be7b811584fd5::t_2693b0d0dc34e8 41-46,50
+  s_6be7b811584fd5::t_cc1741dab8edcd 47-49,548
+tests/test_submission.py
+  s_6be7b811584fd5::t_79fb524fce91df 14,302-306,335-337,339-340,343
+  s_6be7b811584fd5::t_811f00e54fc9d9 1-13,15-52,67-93,95-172,174-231,250-301,307-309,329-334,341-342,344,347-367
+  s_6be7b811584fd5::t_f13dd223e53a81 94,173
+  s_6be7b811584fd5::t_c8149ff525f1a1 53-66,232-249,310-328
+  s_6be7b811584fd5::t_fdddc09a3029d0 338
+  s_6be7b811584fd5::t_cc1741dab8edcd 345-346
+factory/worker/job.py
+  s_6be7b811584fd5::t_cc1741dab8edcd 104-106
+  s_6be7b811584fd5::t_85af229ffd6872 565-573,578-581
+  s_6be7b811584fd5::t_28b1cd18fa12a5 802-825,842-844,852,869
+  s_6be7b811584fd5::t_40dfe4e7a524ee 98-103,107
+  s_6be7b811584fd5::t_d5e94dd74a21e7 990
+tests/test_support.py
+  s_6be7b811584fd5::t_b598f00c7d8e2d 160
+tests/test_factory_job.py
+  s_6be7b811584fd5::t_8f8ba27c7a808d 330,334-339,341,343-344,346-361
+  s_6be7b811584fd5::t_92aa767355e104 331-333,340,342,345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7241e3f87ea6cd7212bc00d12e5af75c0e6ab489",
+  "prompts": {},
+  "sessions": {
+    "s_6be7b811584fd5": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25cec-5a98-74ab-a261-051eadd73083",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
