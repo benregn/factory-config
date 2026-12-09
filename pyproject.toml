@@ -95,6 +95,23 @@ forbidden_modules = [
 # dashboard consumes storage's dict surface (models/transport it may
 # still need for enums + action error types); the write path stays out.
 
+[[tool.importlinter.contracts]]
+name = "Transport stays a leaf: nothing of control back inside"
+type = "forbidden"
+source_modules = ["factory.control.transport"]
+forbidden_modules = [
+    "factory.control.storage",
+    "factory.control.models",
+    "factory.control.coordinator",
+    "factory.control.outbox",
+    "factory.control.turns",
+]
+# transport is the subprocess boundary both control and dashboard share;
+# importing the seam back in would reverse the dependency. coordinator/
+# turns/outbox are already pinned transitively (dashboard imports transport,
+# and forbidden contracts count indirect imports) — storage/models are the
+# gap this closes. config is the one legal control import.
+
 [tool.deptry]
 extend_exclude = ["scratch", "result"]
 known_first_party = ["test_support", "worker_test_stubs", "factory_job_test_support"]
