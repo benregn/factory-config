@@ -200,7 +200,7 @@ def build_action(
         rid = bind("run_id", resolved_run_id(d, j, fresh=stored is not None))
         bind("job_dir", j["job_dir"])
         bind("checkpoint", cp)
-        arg = d.runner._arg
+        arg = d.runner.remote_arg
         cmd = (
             f"zeroshot resume {rid} --from-checkpoint {cp} --discard-workspace-changes"
         )
