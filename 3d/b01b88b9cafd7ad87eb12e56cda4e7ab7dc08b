@@ -1,0 +1,25 @@
+docs/submission-lifecycle-design.md
+  s_23be6525f3e888::t_a94fc34f844bc7 279-285
+  s_23be6525f3e888::t_2145e87f21967b 219
+  s_23be6525f3e888::t_3ef0245b94ffe2 3
+  s_23be6525f3e888::t_629293b2e923b2 1-2,4-218,220-278,286-330
+GLOSSARY.md
+  s_23be6525f3e888::t_0fc72bf8fad2f3 67-93
+  s_23be6525f3e888::t_703e21f1ee3f51 94-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3db01b88b9cafd7ad87eb12e56cda4e7ab7dc08b",
+  "prompts": {},
+  "sessions": {
+    "s_23be6525f3e888": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25c29-7e54-728c-b494-9e7d199008fa",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
