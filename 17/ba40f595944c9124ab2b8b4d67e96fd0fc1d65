@@ -1,0 +1,25 @@
+pyproject.toml
+  s_42aab94c7b4ab2::t_e402fd6024f2b4 98-114
+tests/test_transport.py
+  s_42aab94c7b4ab2::t_7b7bed51cc2dd1 1-21,26-69,73-94,100-101,108,110-111,117-120,131-136
+  s_42aab94c7b4ab2::t_d413a2e7314a15 22
+  s_42aab94c7b4ab2::t_06fb0a5c7ba1e0 23-25
+  s_42aab94c7b4ab2::t_77812f7573e69b 95-99,112-116,121-130
+  s_42aab94c7b4ab2::t_180883ae6de8b3 70-72,102-107,109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "17ba40f595944c9124ab2b8b4d67e96fd0fc1d65",
+  "prompts": {},
+  "sessions": {
+    "s_42aab94c7b4ab2": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a257ea-1b85-701f-88e7-f2506b569265",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
