@@ -306,6 +306,7 @@ let
       test -f $out/share/factory/resources/extensions/pi-devin/dist/index.js
       test -f $out/share/factory/factory/worker/job.py
       test -f $out/share/factory/factory/worker/turn.py
+      test -f $out/share/factory/factory/worker/submission.py
       test -f $out/share/factory/factory/worker/resources.py
       test -f $out/share/factory/factory/worker/locks.py
       test -f $out/share/factory/factory/worker/files.py

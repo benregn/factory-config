@@ -144,6 +144,16 @@ class SubmissionChassisTest(unittest.TestCase):
         self.assertEqual(extract_run_id("admitted as run-xy\n"), "run-xy")
         self.assertEqual(extract_run_id("no run identity here"), "")
 
+    def test_extract_run_id_fallback_can_be_reserved_for_replay(self):
+        self.assertEqual(
+            extract_run_id("admitted as run-foo-bar\n", allow_fallback=False), ""
+        )
+        rid = "123e4567-e89b-42d3-a456-426614174000"
+        self.assertEqual(extract_run_id(f"run {rid}\n", allow_fallback=False), rid)
+        self.assertEqual(
+            extract_run_id('{"runId":"run-json"}', allow_fallback=False), "run-json"
+        )
+
     # ------------------------------------------------------- replay bind ---
 
     def test_replay_binds_original_run_id_by_submission_key_dedup(self):
@@ -327,6 +337,25 @@ class SubmissionChassisTest(unittest.TestCase):
             ["run-slow", "run-slow", "run-slow"],
         )
 
+    def test_stop_confirm_checks_once_more_on_the_window_boundary(self):
+        os.environ["FACTORY_STOP_POLL_TRIES"] = "3"
+        os.environ["FACTORY_STOP_POLL_SECONDS"] = "0.01"
+        os.environ["ZS_TERMINAL_AFTER"] = "4"
+
+        sleeps: list[float] = []
+        with patch(
+            "factory.worker.submission.time.sleep",
+            side_effect=sleeps.append,
+        ):
+            confirmed = stop_confirm("run-edge", default_tries=7, default_seconds=3)
+
+        self.assertTrue(confirmed)
+        self.assertEqual(sleeps, [0.01, 0.01, 0.01])
+        self.assertEqual(
+            self.status_log.read_text().splitlines(),
+            ["run-edge", "run-edge", "run-edge", "run-edge"],
+        )
+
     def test_stop_confirm_reads_unified_env_and_bounds_a_live_run(self):
         os.environ["FACTORY_STOP_POLL_TRIES"] = "3"
         os.environ["FACTORY_STOP_POLL_SECONDS"] = "0.01"
@@ -343,7 +372,7 @@ class SubmissionChassisTest(unittest.TestCase):
         self.assertEqual(sleeps, [0.01, 0.01, 0.01])
         self.assertEqual(
             self.status_log.read_text().splitlines(),
-            ["run-live", "run-live", "run-live"],
+            ["run-live", "run-live", "run-live", "run-live"],
         )
 
     # ------------------------------------------------------------ receipts ---

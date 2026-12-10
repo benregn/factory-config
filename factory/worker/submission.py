@@ -63,10 +63,12 @@ def receipt_init(dir: Path, key: str, **extra_fields: Any) -> None:
     )
 
 
-def extract_run_id(out: str) -> str:
+def extract_run_id(out: str, *, allow_fallback: bool = True) -> str:
     """Parse the run id out of submit/replay output. `zeroshot list` exposes
     no submission-key projection, so there is no list-based lookup to fall
-    back on; recovery replays zeroshot.argv0."""
+    back on; recovery replays zeroshot.argv0. The run[_-] fallback is for
+    replay output, where the key-scoped executor already bounds what can be
+    admitted; initial-submit callers can disallow it."""
     v = _json_maybe(out)
     if isinstance(v, dict):
         rid = v.get("runId") or v.get("id")
@@ -75,6 +77,8 @@ def extract_run_id(out: str) -> str:
     m = _UUID_RE.search(out)
     if m:
         return m.group(0)
+    if not allow_fallback:
+        return ""
     m = _FALLBACK_RUN_RE.search(out)
     return m.group(0) if m else ""
 
@@ -181,7 +185,7 @@ def replay_bind(
         return rid
 
     # A failed replay proves nothing transient or permanent by itself — but
-    # it never disproves admission either, so the receipt can only retry.
+    # it never disproves admission either, so the receipt can only replay.
     # Bounded: deterministic rejections otherwise loop on every observation
     # forever. After the budget the submission is declared dead: nothing
     # admitted (a landed run would have deduped back by key), nothing in
@@ -247,15 +251,19 @@ def stop_confirm(
     FACTORY_STOP_POLL_TRIES / FACTORY_STOP_POLL_SECONDS read at call time;
     the caller's defaults preserve its verb's confirmation window. The poll
     is check-first so an already-terminal run confirms without a pointless
-    nap. True means positively terminal inside the window — never merely
-    that a stop request was accepted.
+    nap. The last check lands on the window boundary rather than the window
+    ending in an unobserved trailing nap. True means positively terminal
+    inside the window — never merely that a stop request was accepted.
     """
     del out  # the verbs own their human/machine render of the boolean
     tries = int(os.environ.get("FACTORY_STOP_POLL_TRIES", str(default_tries)))
     nap = float(os.environ.get("FACTORY_STOP_POLL_SECONDS", str(default_seconds)))
-    for _ in range(tries):
+    if tries <= 0:
+        return False
+    for attempt in range(tries + 1):
         st = _json_maybe(run(["zeroshot", "status", run_id]).stdout)
         if st is not None and run_terminal(st):
             return True
-        time.sleep(nap)
+        if attempt < tries:
+            time.sleep(nap)
     return False
