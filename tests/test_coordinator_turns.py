@@ -916,6 +916,19 @@ class TurnReviewFixesTest(CoordinatorHarness):
         self.assertIsNotNone(row.turn_key)  # still pending
         os.environ["ZS_RUN_MODE"] = ""
 
+    def test_initial_submit_fallback_token_is_not_bound_before_replay(self):
+        os.environ["ZS_RUN_MODE"] = "plainrun"
+        job = self._scoping_job()
+        self.force_tick()  # observe replays by key when the initial id stays unbound
+
+        turn = self.remote_turn(job, 1)
+        receipt = json.loads((turn / "receipt.json").read_text())
+        self.assertEqual(
+            receipt.get("runId"),
+            "run-foo-bar",
+            f"initial submit must not bind the truncated fallback token: {receipt}",
+        )
+
     # -- finding 7: a crash after receipt init (state 'prepared') replays the
     # frozen submission on observe instead of deferring forever.
     def test_prepared_receipt_replays_on_observe(self):

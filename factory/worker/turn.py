@@ -559,7 +559,10 @@ def cmd_turn(args: list[str]) -> int:
                 f"submit command exited {p.returncode}; reconcile before retrying",
             )
             fail(f"turn submit returned an error; receipt kept as 'submitting': {turn}")
-        rid = extract_run_id(p.stdout)
+        # The fallback token layer is replay-only: an initial submit is not
+        # key-scoped recovery truth, and a truncated fallback token must not
+        # aim later status/stop calls at the wrong run.
+        rid = extract_run_id(p.stdout, allow_fallback=False)
         if rid:
             receipt_state(turn, "active", "", rid)
         else:

@@ -351,7 +351,6 @@ class Ctx:
         self.run_status: Any = None
         self.run_status_raw = ""
         self.status_failed = ""
-        self.replay_rc: int | None = None
         self.uncertainty: list[dict[str, str]] = []
         self.rc = 0
 
@@ -564,7 +563,7 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
         if state in ("submitting", "validated"):
             # The chassis owns the recovery machine: replay the exact frozen
             # invocation under the submission key, bind only a clean run id,
-            # and land retries/exhaustion durably on the receipt.
+            # and land replay exhaustion durably on the receipt.
             rid = replay_bind(
                 job,
                 env=submission_env(),
@@ -841,7 +840,7 @@ def cmd_stop(args: list[str], out: Out) -> int:
         )
     # force-stop is asynchronous — confirm with the chassis's bounded
     # check-first poll before reporting the run stopped.
-    confirmed = stop_confirm(run_id, default_tries=7, default_seconds=3, out=out)
+    confirmed = stop_confirm(run_id, default_tries=7, default_seconds=3)
     if expect is not None:
         # Guarded callers (the dashboard) bound run_id on the same receipt
         # snapshot checked at entry — but the coordinator may re-bind that

@@ -150,7 +150,12 @@ Every behavior change is named here; nothing else changes.
    `FACTORY_TURN_STOP_*` names die; the test harness renames. Production
    uses defaults throughout — zero production delta.
 4. **Job stop-confirm poll becomes check-first.** An already-terminal run
-   stop-confirm saves one 3-second nap per stop. Tiny, one-directional.
+   stop-confirm saves one 3-second nap per stop. Tiny, one-directional. The
+   unified implementation treats the budget as a time window: after the
+   initial check it sleeps between checks and makes the last check exactly
+   on the window boundary instead of sleeping past it. Thus the job's final
+   observation still lands at 21s (not 18s), while neither verb's
+   wall-clock window lengthens.
 5. **Job stop-on-unbound adopts the turn flow** (decision 7). The
    admit-and-exit-0 hole closes: stop now force-stops what the replay binds
    and blind-closes hopeless receipts as `failed`. This is the only
@@ -190,8 +195,9 @@ receipt_state(dir, state, note="", run_id="")
     # byte-identical to today's copies, one home
 receipt_init(dir, key, **extra_fields)
     # base shape + per-verb extras (turns pass stage/issueNumber)
-extract_run_id(out)
-    # the job copy's superset — UUID-layer + run[_-] fallback
+extract_run_id(out, *, allow_fallback=True)
+    # the job copy's superset — UUID-layer + run[_-] fallback;
+    # initial-submit callers that must not bind fallback tokens pass False
 run(argv, *, env=None, full_env=None, merged=False, stdin=None,
     timeout=None, cwd=None)
     # the merged _run; timeout now available to both verbs
@@ -206,7 +212,8 @@ replay_bind(dir, *, env, uncertainty, on_bind=None, out=None) -> str
 
 stop_confirm(run_id, *, default_tries, default_seconds, out=None) -> bool
     # the confirm poll: unified FACTORY_STOP_POLL_* env, per-verb defaults,
-    # check-first order. True = positively terminal within the window.
+    # check-first order, final check on the window boundary.
+    # True = positively terminal within the window.
 ```
 
 | before | after |
