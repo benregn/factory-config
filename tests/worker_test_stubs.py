@@ -70,6 +70,17 @@ case "$1" in
       failuuid)
         echo 'transport exploded mid-submit runId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' >&2
         exit 1 ;;
+      plainrun)
+        # A successful non-JSON initial submit reply. The executor did
+        # admit the full id under the key; the key-scoped replay returns
+        # the recoverable original binding.
+        if [ -f "$ZS_DB/$key" ]; then
+          cat "$ZS_DB/$key"
+        else
+          printf '{"runId":"run-foo-bar"}\n' > "$ZS_DB/$key"
+          echo 'admitted as run-foo-bar'
+        fi
+        exit 0 ;;
     esac
     if [ -f "$ZS_DB/$key" ]; then cat "$ZS_DB/$key"
     else echo "{\"runId\":\"run-$key\"}" | tee "$ZS_DB/$key"; fi ;;

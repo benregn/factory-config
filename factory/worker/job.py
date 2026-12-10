@@ -74,7 +74,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -83,7 +82,6 @@ from .files import (
     _atomic_json,
     _json_file,
     _json_maybe,
-    utcnow,
 )
 from .locks import _lock_holder, _pid_alive, lock_acquire, lock_held, lock_release
 from .observation import build_observation as _build_observation
@@ -96,6 +94,16 @@ from .status import (
     run_terminal,
     term_text,
     terminal_result,
+)
+from .submission import (
+    extract_run_id,
+    receipt_init,
+    receipt_state,
+    replay_bind,
+    stop_confirm,
+)
+from .submission import (
+    run as _run,
 )
 
 MODULE_VERSION = "factory-job 1 (factory.job/v1)"
@@ -138,45 +146,6 @@ class Out:
     def fail(self, msg: str) -> NoReturn:
         print(f"FAIL {msg}", file=sys.stderr)
         raise SystemExit(1)
-
-
-def _run(
-    argv: list[str],
-    *,
-    env: dict[str, str] | None = None,
-    full_env: dict[str, str] | None = None,
-    merged: bool = False,
-    stdin: str | None = None,
-    cwd: str | None = None,
-) -> subprocess.CompletedProcess:
-    """Bash $(cmd 2>&1) semantics when merged; missing binary -> rc 127.
-    `env` is an overlay on os.environ (credential injection); `full_env`
-    replaces the environment wholesale — the sanitized replay environment,
-    where keys popped by submission_env() must stay absent. Overlaying a
-    sanitized env would leak the ambient tokens it removed."""
-    e = dict(full_env) if full_env is not None else dict(os.environ)
-    if env:
-        e.update(env)
-    try:
-        return subprocess.run(
-            argv,
-            input=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT if merged else subprocess.PIPE,
-            text=True,
-            cwd=cwd,
-            env=e,
-            check=False,
-        )
-    except FileNotFoundError:
-        return subprocess.CompletedProcess(
-            argv, 127, "", f"{argv[0]}: command not found"
-        )
-    except subprocess.TimeoutExpired as te:
-        tout = te.stdout or ""
-        if isinstance(tout, bytes):
-            tout = tout.decode(errors="replace")
-        return subprocess.CompletedProcess(argv, 124, tout, f"timeout: {te}")
 
 
 def cred_host() -> str:
@@ -252,34 +221,6 @@ def record_delivery_head(job: Path, run_id: str = "") -> None:
         return
     meta["deliveryHead"] = head
     _atomic_json(meta_p, meta)
-
-
-def receipt_state(job: Path, state: str, note: str = "", run_id: str = "") -> None:
-    r = job / "receipt.json"
-    data = _json_file(r) or {}
-    data["state"] = state
-    data["updatedAt"] = utcnow()
-    if note:
-        data["note"] = note
-    if run_id:
-        data["runId"] = run_id
-    _atomic_json(r, data)
-
-
-def extract_run_id(out: str) -> str:
-    """Parse the run id out of submit/replay output. `zeroshot list` exposes
-    no submission-key projection, so there is no list-based lookup to fall
-    back on; recovery replays zeroshot.argv0."""
-    v = _json_maybe(out)
-    if isinstance(v, dict):
-        rid = v.get("runId") or v.get("id")
-        if isinstance(rid, str) and rid:
-            return rid
-    m = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out)
-    if m:
-        return m.group(0)
-    m = re.search(r"run[_-][A-Za-z0-9]+", out)
-    return m.group(0) if m else ""
 
 
 # A resume chain longer than this means something is wrong with the local
@@ -410,7 +351,6 @@ class Ctx:
         self.run_status: Any = None
         self.run_status_raw = ""
         self.status_failed = ""
-        self.replay_rc: int | None = None
         self.uncertainty: list[dict[str, str]] = []
         self.rc = 0
 
@@ -621,109 +561,23 @@ def reconcile(job: Path, out: Out, verb: str = "status") -> Ctx:
 
     if not run_id:
         if state in ("submitting", "validated"):
-            # Supported recovery for a lost/uncertain submit reply: replay
-            # the EXACT frozen invocation. Zeroshot dedups by submission key
-            # — an existing submission returns its run id, none starts the
-            # run we thought was lost, and a *different* submission under the
-            # key fails closed. `zeroshot list` exposes no submission-key
-            # projection, so replaying zeroshot.argv0 is the only truthful
-            # reconcile.
-            argv0 = job / "zeroshot.argv0"
-            if not argv0.exists():
-                out.warn(
-                    f"no frozen submission at {argv0} — cannot "
-                    "reconcile; inspect before retrying"
-                )
-                ctx.rc = 2
-                ctx.uncertainty.append(
-                    {
-                        "kind": "submit-outcome-unknown",
-                        "message": "no frozen submission (zeroshot.argv0) to replay",
-                    }
-                )
-                return ctx
-            out.note(
-                f"receipt '{state}' with no run id — replaying frozen "
-                "submission (idempotent by key)..."
+            # The chassis owns the recovery machine: replay the exact frozen
+            # invocation under the submission key, bind only a clean run id,
+            # and land replay exhaustion durably on the receipt.
+            rid = replay_bind(
+                job,
+                env=submission_env(),
+                uncertainty=ctx.uncertainty,
+                on_bind=lambda bound: record_delivery_head(job, bound),
+                out=out,
             )
-            zs_args = [a.decode() for a in argv0.read_bytes().split(b"\0") if a]
-            p = _run(
-                ["zeroshot", *zs_args, "--detach"],
-                full_env=submission_env(),
-                merged=True,
-            )
-            (job / "replay.out").write_text(p.stdout)
-            ctx.replay_rc = p.returncode
-            # Authority comes only from a CLEAN replay: a nonzero exit may
-            # carry a conflicting run id in its error text (e.g. "submission
-            # key already identifies a different admitted run (<id>)") —
-            # binding that would point stop/status at someone else's run.
-            rid = extract_run_id(p.stdout) if p.returncode == 0 else ""
             if rid:
-                record_delivery_head(job, rid)
-                receipt_state(
-                    job, "active", "run reconciled by replaying frozen submission", rid
-                )
-                out.pass_(f"reconciled run id: {rid}")
                 state, run_id = "active", rid
             else:
-                # A failed replay proves nothing transient or permanent by
-                # itself — but it never disproves admission either, so the
-                # receipt can only retry. Bounded: deterministic rejections
-                # (bad credentials, a forge the executor refuses, a frozen
-                # argument the environment no longer satisfies) otherwise
-                # loop here forever — every observation re-failing the same
-                # way until the stop deadline measures a phantom. After
-                # FACTORY_REPLAY_BUDGET failed replays the submission is
-                # declared dead: nothing admitted (a landed run would have
-                # deduped back by key), nothing in flight.
-                data = _json_file(job / "receipt.json") or {}
-                attempts = int(data.get("replayAttempts") or 0) + 1
-                data["replayAttempts"] = attempts
-                _atomic_json(job / "receipt.json", data)
-                budget = int(os.environ.get("FACTORY_REPLAY_BUDGET", "5"))
-                if attempts >= budget:
-                    first = next(
-                        (
-                            ln.strip()
-                            for ln in (job / "replay.out")
-                            .read_text(errors="replace")
-                            .splitlines()
-                            if ln.strip()
-                        ),
-                        "",
-                    )
-                    detail = f": {first[:160]}" if first else ""
-                    receipt_state(
-                        job,
-                        "failed",
-                        f"submit replay failed {attempts}x, giving up{detail}",
-                    )
-                    out.warn(
-                        f"submit replay failed {attempts}x — receipt "
-                        f"is terminally failed; the submission never "
-                        f"admitted a run. Fix the cause and re-enqueue."
-                    )
-                    return ctx
-                receipt_state(
-                    job,
-                    "submitting",
-                    f"submit replay left no run id (rc={p.returncode}); "
-                    "inspect replay.out",
-                )
-                out.warn(
-                    f"submit replay yielded no run id "
-                    f"(rc={p.returncode}) — see {job}/replay.out; "
-                    "job stays 'submitting' "
-                    f"(attempt {attempts}/{budget})"
-                )
-                ctx.rc = 2
-                ctx.uncertainty.append(
-                    {
-                        "kind": "submit-outcome-unknown",
-                        "message": f"submit replay left no run id (rc={p.returncode})",
-                    }
-                )
+                # Missing/unresolved replays are inconclusive; budget
+                # exhaustion is already terminal truth on the receipt.
+                if (_json_file(job / "receipt.json") or {}).get("state") != "failed":
+                    ctx.rc = 2
                 return ctx
         elif state == "prepared":
             # Provably pre-submit (validate or earlier): nothing was admitted
@@ -944,8 +798,30 @@ def cmd_stop(args: list[str], out: Out) -> int:
             f"{expect or 'none'} — refusing"
         )
     if not run_id:
-        out.note("no run id recorded; nothing to force-stop — reconciling instead")
-        return reconcile(job, out).rc
+        state = receipt.get("state")
+        if state in ("submitting", "validated"):
+            # Stop-on-unbound must bind truth before closing: replay by key,
+            # force-stop whatever binds, and blind-close only when nothing
+            # binds. `prepared` keeps the job-side abort disposition — its
+            # argv0 can still be a stale rework publication.
+            run_id = replay_bind(
+                job,
+                env=submission_env(),
+                uncertainty=[],
+                on_bind=lambda bound: record_delivery_head(job, bound),
+                out=out,
+            )
+            receipt = _json_file(job / "receipt.json") or receipt
+        else:
+            out.note("no run id recorded; nothing to force-stop — reconciling instead")
+            return reconcile(job, out).rc
+        if not run_id:
+            receipt_state(job, "failed", "stopped before a run id bound")
+            out.warn(
+                "no run id bound; receipt closed as failed — a doubly-lost "
+                "replay can still leave an unbound zombie run"
+            )
+            return 0
 
     out.note(f"force-stopping run {run_id} ...")
     p = _run(["zeroshot", "force-stop", run_id], merged=True)
@@ -962,13 +838,9 @@ def cmd_stop(args: list[str], out: Out) -> int:
             f"force-stop returned an error (run may already be "
             f"terminal): {p.stdout.strip()}"
         )
-    # force-stop is asynchronous — poll until the controller reports terminal.
-    tries = int(os.environ.get("FACTORY_STOP_POLL_TRIES", "7"))
-    nap = float(os.environ.get("FACTORY_STOP_POLL_SECONDS", "3"))
-    for _ in range(tries):
-        time.sleep(nap)
-        if run_terminal(_json_maybe(_run(["zeroshot", "status", run_id]).stdout)):
-            break
+    # force-stop is asynchronous — confirm with the chassis's bounded
+    # check-first poll before reporting the run stopped.
+    confirmed = stop_confirm(run_id, default_tries=7, default_seconds=3)
     if expect is not None:
         # Guarded callers (the dashboard) bound run_id on the same receipt
         # snapshot checked at entry — but the coordinator may re-bind that
@@ -976,7 +848,7 @@ def cmd_stop(args: list[str], out: Out) -> int:
         # binding we no longer own) and don't take the verdict from the
         # receipt: judge by the run's own status and leave reconciliation
         # to the coordinator's status passes.
-        if run_terminal(_json_maybe(_run(["zeroshot", "status", run_id]).stdout)):
+        if confirmed:
             out.note(
                 f"run {run_id} confirmed terminal — receipt "
                 "reconciliation is left to the coordinator"
@@ -993,9 +865,7 @@ def cmd_stop(args: list[str], out: Out) -> int:
     # as "stopped" would otherwise release ownership of a still-spending run.
     reconcile(job, out)
     rstate = (_json_file(job / "receipt.json") or {}).get("state")
-    if rstate == "terminal" or run_terminal(
-        _json_maybe(_run(["zeroshot", "status", run_id]).stdout)
-    ):
+    if rstate == "terminal" or confirmed:
         return 0
     out.warn(
         f"stop unconfirmed: run {run_id} is not known-terminal — "
@@ -1116,7 +986,7 @@ def main(argv: list[str]) -> int:
     # receipt/meta write so the record keeps one writer.
     if verb == "receipt-init":
         job, key = Path(args[0]), args[1]
-        _atomic_json(job / "receipt.json", {"state": "prepared", "submissionKey": key})
+        receipt_init(job, key)
         return 0
     if verb == "receipt-state":
         receipt_state(
