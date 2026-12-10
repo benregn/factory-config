@@ -1,0 +1,36 @@
+docs/submission-lifecycle-design.md
+  s_6be7b811584fd5::t_4f5c32f320fc53 153-158
+  s_6be7b811584fd5::t_8dece749cc3fa2 215-216
+  s_6be7b811584fd5::t_aadb47055caf84 198-200
+factory/worker/job.py
+  s_6be7b811584fd5::t_a9f5c63cc72fb0 566,843
+nix/packages.nix
+  s_6be7b811584fd5::t_e6eb76a6e99c56 309
+factory/worker/submission.py
+  s_6be7b811584fd5::t_552613a514fd38 66,69-71,80-81,188,254-256,261-263,267-268
+factory/worker/turn.py
+  s_6be7b811584fd5::t_27458c9c4606e2 562-565
+tests/worker_test_stubs.py
+  s_6be7b811584fd5::t_716dd4cfd62d1d 74-82
+  s_6be7b811584fd5::t_feb96415d09918 73,83
+tests/test_submission.py
+  s_6be7b811584fd5::t_304fa154ada37d 147-156,340-358,375
+tests/test_coordinator_turns.py
+  s_6be7b811584fd5::t_7cc9e8531e2d7c 919-931
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "312d29a91e2b6f4ee08d2565a3035b1bb9f182f7",
+  "prompts": {},
+  "sessions": {
+    "s_6be7b811584fd5": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25cec-5a98-74ab-a261-051eadd73083",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
