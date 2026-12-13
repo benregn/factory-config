@@ -47,9 +47,13 @@ vocabulary. A key means one thing everywhere it appears:
                   result; ok is exactly status == "succeeded" with typed
                   output present. Finish observations only, same rule
   note            the emission's human-facing diagnostic: the receipt's
-                  last note at emission time, except in stop results,
-                  which keep their own stop diagnostic. Empty string is
-                  a definite answer. Diagnostic text, never wire semantics
+                  last note at emission time, except in bound-stop results,
+                  which carry the stop's own diagnostic (the force-stop
+                  output — the receipt is never written there). The blind
+                  close needs no override: its diagnostic IS the receipt
+                  write it just landed, so the two coincide in one wording.
+                  Empty string is a definite answer. Diagnostic text,
+                  never wire semantics
   uncertainty     list of {kind, message}, present only when non-empty;
                   kinds: submit-outcome-unknown, observation-failed,
                   output-unusable
@@ -171,12 +175,18 @@ def _emission(turn: Path, truth: dict[str, Any]) -> dict[str, Any]:
     property of the builder rather than a hope per call site. Callers pass
     exactly the truth their verb established, so no key is ever fabricated
     — a question the emission cannot answer leaves no key at all — and a
-    verb-owned diagnostic (the stop's own note) overrides the receipt's.
+    verb-owned diagnostic (the force-stop output) overrides the receipt's.
     `uncertainty` is the one sparse list: empty is noise, never truth, so
     it surfaces only while non-empty."""
     payload: dict[str, Any] = {"contract": TURN_CONTRACT, "turnDir": str(turn)}
     receipt = _json_file(turn / "receipt.json")
-    if isinstance(receipt, dict):
+    # The absent observation is minimal BY CONTRACT — never padded with a
+    # receipt that appeared in the microseconds since the verb looked: the
+    # emission answers 'nothing exists' as established, and identity keys
+    # would contradict the phase rather than inform it. Every other family
+    # is safe because receipt writes are append-only, so identity presence
+    # can never become untrue between decision and emission.
+    if isinstance(receipt, dict) and truth.get("phase") != "absent":
         if receipt.get("submissionKey"):
             payload["submissionKey"] = receipt["submissionKey"]
         if receipt.get("stage"):
@@ -851,7 +861,11 @@ def cmd_stop(args: list[str]) -> int:
         state = receipt.get("state")
     if not run_id:
         # Confirmed pre-admission (or replay-exhausted): force the receipt
-        # closed so nothing binds later behind the coordinator's back.
+        # closed so nothing binds later behind the coordinator's back. No
+        # note override here — unlike the force-stop path below, this
+        # path's whole diagnostic IS the receipt write it just landed, so
+        # the builder's receipt-truth note already says exactly what the
+        # stop did, in one wording.
         receipt_state(turn, "failed", "stopped before a run id bound")
         print(
             json.dumps(
@@ -860,9 +874,6 @@ def cmd_stop(args: list[str]) -> int:
                     {
                         "stopped": False,
                         "confirmed": True,
-                        # The stop's own diagnostic outranks the receipt's
-                        # note — which this path just rewrote itself.
-                        "note": "no run id bound; receipt closed",
                         "uncertainty": uncertainty,
                     },
                 )

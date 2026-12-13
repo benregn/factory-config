@@ -588,7 +588,19 @@ class TurnLifecycle:
         except TransientError as e:
             self.log(f"job {job.submission_key}: turn-stop deferred ({e})")
             return False
-        return _turn_stop_confirmed(p.stdout)
+        if _turn_stop_confirmed(p.stdout):
+            return True
+        if p.returncode != 0:
+            # A nonzero stop that did not confirm is a FAILED stop, and its
+            # stderr is the only place the reason survives — before the
+            # probe seam the same case surfaced through FactoryError's log.
+            # The reissue loop carries on exactly as before either way.
+            detail = p.stderr.strip()[:160] or "no stderr"
+            self.log(
+                f"job {job.submission_key}: turn-stop exited {p.returncode} "
+                f"({detail}) — will reissue"
+            )
+        return False
 
     def _observe_retirement(self, job: Job) -> None:
         """Confirm a retiring turn dead, then release its bookkeeping and

@@ -326,7 +326,9 @@ class TurnStopShapeTest(TurnContractHarness):
         out = json.loads(p.stdout)
         self.assertEqual(out["stopped"], False)
         self.assertEqual(out["confirmed"], True)
-        self.assertIn("no run id bound", out["note"])
+        # No override here: this path's whole diagnostic IS the receipt
+        # write it just landed — one wording, no contradiction.
+        self.assertIn("stopped before a run id bound", out["note"])
         self.assertIsNone(out["runId"])
         kinds = [u["kind"] for u in out["uncertainty"]]
         self.assertEqual(kinds, ["submit-outcome-unknown"])
@@ -425,6 +427,19 @@ class BuilderMechanicsTest(unittest.TestCase):
         self.assertNotIn("runId", bare)
         self.assertNotIn("submissionKey", bare)
         self.assertNotIn("note", bare)
+
+    def test_absent_emission_is_minimal_even_with_a_receipt(self):
+        # The minimality is the contract's, not a consequence of the
+        # receipt being missing: even if a dispatch lands its receipt in
+        # the microseconds after the verb established absence, the absent
+        # observation never contradicts itself with identity keys.
+        with tempfile.TemporaryDirectory() as td:
+            turn = Path(td)
+            (turn / "receipt.json").write_text(
+                json.dumps({"submissionKey": "k", "stage": "scoping", "runId": "r"})
+            )
+            out = _emission(turn, {"phase": "absent"})
+        self.assertEqual(set(out), {"contract", "turnDir", "phase", "observedAt"})
         # Non-empty uncertainty surfaces.
         u = [{"kind": "k", "message": "m"}]
         self.assertEqual(
