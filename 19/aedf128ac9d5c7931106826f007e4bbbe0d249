@@ -1,0 +1,49 @@
+tests/test_turn_lifecycle.py
+  s_de232ae125927c::t_cbe85bec0e2d1f 9
+  s_de232ae125927c::t_6ffb1b275cc796 21-22
+  s_de232ae125927c::t_933b2e9ecd8e18 420-422
+  s_de232ae125927c::t_c9345fd64c4ac4 41-43,61,64-67,70-77
+  s_de232ae125927c::t_746dfc50b62629 62-63,368,373
+  s_de232ae125927c::t_6458a5ffe59176 345-367,369-372,374-419,423-437
+  s_de232ae125927c::t_700cf9ce9970c2 38-40
+tests/test_turn_contract.py
+  s_de232ae125927c::t_890c4bf176a41b 1-251,256-276,279-291,293-395,425-426,428-430,432-436
+  s_de232ae125927c::t_d232b63b3f661a 399,422
+  s_de232ae125927c::t_933b2e9ecd8e18 292
+  s_de232ae125927c::t_a4b24ace9c0ab8 252-255,277-278
+  s_de232ae125927c::t_858489567320b6 396-398,400-421,423-424,427,431
+factory/worker/turn.py
+  s_de232ae125927c::t_8c53089e4d6f15 745-751,766-767,769,776-777,779,810-815,818-822
+  s_de232ae125927c::t_70396fafcf596d 23-48,53-83
+  s_de232ae125927c::t_db89e6b010ac1c 49-52,163,166-176,178-179,185
+  s_de232ae125927c::t_5e0eb7aec145c1 863-864
+  s_de232ae125927c::t_36ff7def0df57d 858-862,865-868,881-893
+  s_de232ae125927c::t_73444fd4751e39 143-162,164-165,177,180-184,186-192
+  s_de232ae125927c::t_3f1070df53bd38 530-543,679-680,683-693
+  s_de232ae125927c::t_b3ba730ab754fc 669-672
+  s_de232ae125927c::t_2ac692a6c407e0 694,726,737-739,768,778,816-817
+factory/control/turns.py
+  s_de232ae125927c::t_99ec4fa1e1f937 125,130-133
+  s_de232ae125927c::t_870cdf9797a77d 497-498,519,572-579,582,588,590-591,609,621-629
+  s_de232ae125927c::t_264b584a0ae002 121-124,126-129,134-160
+tests/test_transport.py
+  s_de232ae125927c::t_ae626b965bccab 134-160
+factory/control/transport.py
+  s_de232ae125927c::t_15e02106212797 120-149,161-165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "19aedf128ac9d5c7931106826f007e4bbbe0d249",
+  "prompts": {},
+  "sessions": {
+    "s_de232ae125927c": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a26c82-7f01-776c-a450-fa8019939a31",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
