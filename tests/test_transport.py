@@ -131,6 +131,33 @@ class ProbeClassificationTest(unittest.TestCase):
         with mock.patch("subprocess.run", return_value=_cp(0, out="payload")):
             self.assertEqual("payload", self.runner.ssh("anything"))
 
+    def test_factory_probe_builds_the_tool_wire_shape_with_rc_as_data(self):
+        # The probe counterpart of factory(): the remote string is the exact
+        # shape tool() assembles (the fake-ssh harness pattern-matches it),
+        # and the verb's nonzero exit returns as data instead of raising —
+        # turn-stop's confirmed-in-spite-of-rc1 edge depends on both.
+        captured = {}
+
+        def fake_run(argv, **kw):
+            captured["remote"] = argv[-1]
+            return _cp(1, out='{"confirmed":true}')
+
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            p = self.runner.factory_probe("~/driver", "turn-stop", "~/x/turns/k")
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(p.stdout, '{"confirmed":true}')
+        remote = captured["remote"]
+        self.assertIn('cd "$HOME"/driver', remote)
+        self.assertIn("exec ", remote)
+        self.assertIn("factory turn-stop ", remote)
+        self.assertIn('"$HOME"/x/turns/k', remote)
+        # And tool() itself still assembles the identical string through the
+        # one construction — extraction changed no wire bytes.
+        self.assertEqual(
+            remote,
+            self.runner.tool_remote("~/driver", "factory turn-stop", "~/x/turns/k"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

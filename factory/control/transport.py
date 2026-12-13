@@ -117,6 +117,36 @@ class Runner:
             cwd, f"factory {verb}", *args, env=env, stdin=stdin, timeout=timeout
         )
 
+    def tool_remote(
+        self, cwd: str, tool: str, *args: str, env: dict[str, str] | None = None
+    ) -> str:
+        """The remote command string one tool() call assembles — exposed so
+        probe callers (verbs whose exit status is data) run the exact wire
+        shape tool() would, through the one construction.
+
+        `K=V exec cmd` makes the assignments part of the exec'd environment —
+        this is how control-owned settings (deadline) reach `factory run`
+        and get frozen into meta.json authoritatively."""
+        prefix = ""
+        if env:
+            prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
+        return (
+            f"cd {self.remote_path(cwd)} && {prefix}exec "
+            f"{self.remote_path(self.cfg.devenv_bin)} --profile factory shell"
+            f" {tool} " + " ".join(self.remote_arg(a) for a in args)
+        )
+
+    def factory_probe(
+        self, cwd: str, verb: str, *args: str, timeout: int | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """The probe counterpart of factory(): the verb's exit status returns
+        as data. For verbs whose nonzero edges still print their payload —
+        turn-stop exits 1 when force-stop errors while the run may already
+        be terminal, and its confirmation truth is on stdout either way."""
+        return self.probe(
+            self.tool_remote(cwd, f"factory {verb}", *args), timeout=timeout
+        )
+
     def tool(
         self,
         cwd: str,
@@ -128,21 +158,12 @@ class Runner:
     ) -> str:
         """Run a binary inside the remote devenv shell (`zeroshot`, or the
         `factory` preset above). The tool token travels unquoted — a trusted
-        literal; args are data and each is quoted."""
-        # `K=V exec cmd` makes the assignments part of the exec'd environment —
-        # this is how control-owned settings (deadline) reach `factory run`
-        # and get frozen into meta.json authoritatively. `stdin` is the file
-        # channel for payloads that must never appear in a command line — the
-        # standing invariant for issue text (turn freezes travel here).
-        prefix = ""
-        if env:
-            prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " "
-        remote = (
-            f"cd {self.remote_path(cwd)} && {prefix}exec "
-            f"{self.remote_path(self.cfg.devenv_bin)} --profile factory shell"
-            f" {tool} " + " ".join(self.remote_arg(a) for a in args)
+        literal; args are data and each is quoted. `stdin` is the file
+        channel for payloads that must never appear in a command line — the
+        standing invariant for issue text (turn freezes travel here)."""
+        return self.ssh(
+            self.tool_remote(cwd, tool, *args, env=env), stdin=stdin, timeout=timeout
         )
-        return self.ssh(remote, stdin=stdin, timeout=timeout)
 
     @staticmethod
     def remote_arg(token: str) -> str:

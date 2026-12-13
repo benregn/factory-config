@@ -6,6 +6,7 @@ come out. The wire-level suite (test_coordinator_turns.py) remains the
 exhaustive behavioral net; this suite is small on purpose."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 from datetime import timedelta
@@ -17,8 +18,8 @@ from factory.control.config import Config
 from factory.control.models import State, content_digest, iso, utcnow
 from factory.control.outbox import Outbox, turn_marker
 from factory.control.storage import Database
-from factory.control.transport import Runner
-from factory.control.turns import TurnLifecycle
+from factory.control.transport import Runner, TransientError
+from factory.control.turns import TurnLifecycle, _parse_turn_observation
 
 ISSUE_BODY = "the body"
 
@@ -34,7 +35,12 @@ class FakeRunner(Runner):
         self.patches: list[str] = []  # PATCH stdin bodies
         self.dispatches: list[str] = []  # the stdin freeze bytes, verbatim
         self.stops: list[str] = []
-        self.observations: dict[str, dict] = {}  # turn key -> observation
+        # turn key -> observation; a dict gets the contract key added, a
+        # string goes on the wire verbatim (unparseable/off-contract bytes)
+        self.observations: dict[str, dict | str] = {}
+        # turn key -> raw turn-stop stdout the probe returns. Empty means
+        # the payload never confirms — the reissue loop's default.
+        self.stop_results: dict[str, str] = {}
 
     def gh(self, *args: str, timeout=None, stdin=None) -> str:
         if args[:2] == ("issue", "view"):
@@ -52,11 +58,23 @@ class FakeRunner(Runner):
             return ""
         if verb == "turn-observe":
             key = args[0].rsplit("/", 1)[-1]
-            return json.dumps(self.observations.get(key, {"phase": "active"}))
+            obs = self.observations.get(key, {"phase": "active"})
+            if isinstance(obs, str):
+                return obs
+            return json.dumps({"contract": "factory.turn/v1", **obs})
+        raise AssertionError(f"unexpected factory verb: {verb}")
+
+    def factory_probe(self, cwd, verb, *args, timeout=None):
         if verb == "turn-stop":
             self.stops.append(args[0])
-            return ""
-        raise AssertionError(f"unexpected factory verb: {verb}")
+            key = args[0].rsplit("/", 1)[-1]
+            return subprocess.CompletedProcess(
+                args=["ssh"],
+                returncode=0,
+                stdout=self.stop_results.get(key, ""),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected probe verb: {verb}")
 
 
 class TurnLifecycleTest(unittest.TestCase):
@@ -323,6 +341,99 @@ class TurnLifecycleTest(unittest.TestCase):
         self.turns.retire(self.job, "parked")
         self.assertEqual(self.runner.stops, [])
         self.assertFalse(self.refresh().turn_stopping)
+
+    # -------------------------------------------------- contract funnel --
+
+    def test_contract_mismatch_defers_without_striking(self):
+        """The funnel mirrors the job side's _observe: a payload whose
+        contract key is not factory.turn/v1 defers the row — no strike, no
+        application, the key still held. Across a deploy window the worker
+        may be any version, and deferral is the non-destructive answer."""
+        job = self.dispatch_first_turn()
+        # Without the funnel this payload would strike as a failed run.
+        self.runner.observations[job.turn_key] = {
+            "contract": "factory.turn/v2",
+            "phase": "failed",
+            "terminal": {"status": "crashed"},
+        }
+        self.advance()
+        job = self.refresh()
+        self.assertEqual(job.turn_failures, 0)
+        self.assertIsNotNone(job.turn_key)
+        self.assertTrue(any("turn deferred" in line for line in self.logs))
+
+    def test_unparsable_observation_defers_without_striking(self):
+        job = self.dispatch_first_turn()
+        key = job.turn_key
+        self.runner.observations[key] = "not json at all"
+        self.advance()
+        job = self.refresh()
+        self.assertEqual(job.turn_failures, 0)
+        self.assertEqual(job.turn_key, key)
+        self.assertTrue(any("turn deferred" in line for line in self.logs))
+
+    def test_funnel_unit_table(self):
+        obs = _parse_turn_observation('{"contract":"factory.turn/v1","phase":"active"}')
+        self.assertEqual(obs["phase"], "active")
+        for bad in (
+            "not json",
+            "[1, 2]",  # valid JSON, never a contract payload
+            '{"contract":"factory.turn/v2"}',
+            '{"phase":"active"}',  # no contract key at all
+        ):
+            with self.assertRaises(TransientError, msg=f"{bad} passed the funnel"):
+                _parse_turn_observation(bad)
+
+    # ------------------------------------------- confirmed retirement read --
+
+    def test_confirmed_stop_releases_retirement_in_the_same_pass(self):
+        """The retirement fast path: the turn-stop result payload positively
+        confirms the run terminal, so the key — and the worker slot — release
+        in the reissuing pass itself instead of waiting out another observe
+        cycle. The pin that this is the confirmation read, not the observe
+        path: the observation keeps answering 'active' throughout."""
+        job = self.dispatch_first_turn()
+        key = job.turn_key
+        self.turns.retire(job, "parked")
+        self.assertEqual(len(self.runner.stops), 1)
+        self.runner.stop_results[key] = json.dumps(
+            {"contract": "factory.turn/v1", "stopped": True, "confirmed": True}
+        )
+        self.advance()  # observation still 'active' — only the stop confirms
+        job = self.refresh()
+        self.assertIsNone(job.turn_key)
+        self.assertFalse(job.turn_stopping)
+        self.assertEqual(self.turns.occupancy(), 0)
+        self.assertEqual(len(self.runner.stops), 2)  # retire + one reissue
+        self.assertTrue(any("stop confirmed" in line for line in self.logs))
+
+    def test_unconfirmed_stop_keeps_the_reissue_loop(self):
+        """The fallback is exactly today's behavior: anything missing,
+        unparseable or untrue in the stop payload means the retirement waits
+        for terminal proof and the stop reissues."""
+        job = self.dispatch_first_turn()
+        key = job.turn_key
+        self.turns.retire(job, "parked")
+        for stdout in (
+            "",
+            "not json",
+            json.dumps(
+                {"contract": "factory.turn/v1", "confirmed": "true"}
+            ),  # a string is not a witness
+            json.dumps({"contract": "factory.turn/v1", "confirmed": False}),
+            json.dumps({"contract": "factory.turn/v2", "confirmed": True}),
+        ):
+            self.runner.stop_results[key] = stdout
+            self.advance()
+            self.assertIsNotNone(
+                self.refresh().turn_key, f"{stdout!r} must not confirm"
+            )
+        # And positive confirmation still releases, ending the loop.
+        self.runner.stop_results[key] = json.dumps(
+            {"contract": "factory.turn/v1", "stopped": True, "confirmed": True}
+        )
+        self.advance()
+        self.assertIsNone(self.refresh().turn_key)
 
     # ------------------------------------------------------------- recover --
 
