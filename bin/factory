@@ -1731,7 +1731,6 @@ main() {
     status | observe | stop | done) fjob "$cmd" "$@" ;;
     turn) turn "$@" ;;
     turn-observe | turn-stop) fturn "$cmd" "$@" ;;
-    turn-render-input) fturn "$cmd" "$@" ;;
     ensure-services) ensure_services "$@" ;;
     "") usage ;;
     -h | --help | help) usage 0 ;;

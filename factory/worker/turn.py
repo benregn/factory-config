@@ -11,10 +11,6 @@ environment. The coordinator drives everything over ssh:
     factory turn-observe TURN_DIR   -> factory.turn/v1 JSON on stdout
     factory turn-stop    TURN_DIR   -> force-stop the turn's run
 
-plus verb plumbing for bin/factory and tests:
-
-    turn-render-input INPUT_JSON        -> graph input {stage, task} on stdout
-
 The receipt discipline mirrors factory.worker.job in miniature: the
 submission is frozen into zeroshot.argv0 BEFORE submit, a lost submit reply
 leaves a 'submitting' receipt that observe reconciles by replaying the exact
@@ -24,6 +20,67 @@ exists under it), and pre-submit failures leave NO receipt at all — an
 byte-identical frozen input it keeps control-side.
 
 stdlib only, same discipline as coordinator/coordinator.py.
+
+factory.turn/v1 — the versioned machine contract
+------------------------------------------------
+Every payload this module prints — observations, dispatch results, stop
+results — is assembled by the one builder (_emission) and shares one key
+vocabulary. A key means one thing everywhere it appears:
+
+  contract        always exactly "factory.turn/v1"
+  phase           the lifecycle projection — exactly one of:
+                    absent     no receipt exists worker-side
+                    submitting pre-bind (receipt prepared/validated/submitting)
+                    active     a run id is bound and the run is live
+                    unknown    bound, but observation failed
+                    terminal   the run finished with usable typed output
+                    failed     everything else conclusive
+                  The word "state" never appears in a payload; receipt
+                  state-machine words project onto this vocabulary through
+                  the one mapping (_phase_projection).
+  runId           the bound run id, or null when nothing has bound —
+                  receipt truth, present wherever a receipt exists
+  output          {body, comment} — the turn's typed output; null when a
+                  finished run yielded none usable. Only finish observations
+                  carry the key at all: a live run has no output to ask after
+  terminal        {status, ok} — the finished run's normalized terminal
+                  result; ok is exactly status == "succeeded" with typed
+                  output present. Finish observations only, same rule
+  note            the emission's human-facing diagnostic: the receipt's
+                  last note at emission time, except in stop results,
+                  which keep their own stop diagnostic. Empty string is
+                  a definite answer. Diagnostic text, never wire semantics
+  uncertainty     list of {kind, message}, present only when non-empty;
+                  kinds: submit-outcome-unknown, observation-failed,
+                  output-unusable
+  submissionKey / stage / turnDir
+                  identity fields — the key the executor dedups on, the
+                  planning stage, the receipt directory; populated from the
+                  receipt where one exists (turnDir always — it is the
+                  verb's own target)
+  observedAt      ISO Z timestamp of the emission
+
+Action fields — first-class members of the vocabulary, each present exactly
+where its verb establishes it:
+
+  redriven        true on the dispatch idempotent fast path (a redrive of
+                  the byte-identical freeze answered without resubmitting)
+  notes           the dispatch's operator-log lines (checkout, lane)
+  stopped         stop results: the force-stop request was accepted
+  confirmed       stop results: the run was positively terminal inside the
+                  stop-confirm poll window — not merely that a stop was
+                  requested
+
+Sparse-by-absence: a key appears only where the emission truthfully answers
+its question. The absent observation is minimal (contract, phase, turnDir,
+observedAt). Stop results are action receipts, not observations — they
+carry no phase, output or terminal keys; the observation channel owns
+lifecycle truth. Dispatch results report the receipt's projection as known
+at submit time, never a fresh observation, so they carry no output/terminal
+either. A definite negative answer is truth, not absence: runId is null
+when nothing bound, output null when a finished run yielded nothing usable.
+
+Versioning: additive-only within v1; breaking changes mint v2.
 """
 
 from __future__ import annotations
@@ -81,6 +138,56 @@ _FAIL_OUT = _FailOut()
 def fail(msg: str) -> NoReturn:
     print(f"FAIL {msg}", file=sys.stderr)
     raise SystemExit(1)
+
+
+# --------------------------------------------------------- contract -------
+
+
+def _phase_projection(state: Any) -> str:
+    """The lifecycle projection of one receipt state — the single mapping
+    from the receipt machine's vocabulary onto the contract's. prepared/
+    validated/submitting are pre-bind truth ('submitting'); a bound receipt
+    is 'active'; conclusive receipts project to their own word. A state
+    outside the machine — corruption, never a write path — is 'unknown',
+    the least lie the vocabulary offers."""
+    return {
+        "prepared": "submitting",
+        "validated": "submitting",
+        "submitting": "submitting",
+        "active": "active",
+        "terminal": "terminal",
+        "failed": "failed",
+    }.get(state, "unknown")
+
+
+def _emission(turn: Path, truth: dict[str, Any]) -> dict[str, Any]:
+    """The one assembler for every factory.turn/v1 payload — the module
+    docstring carries the field-level contract this enforces. Owns the
+    spine (contract, turnDir, observedAt) and the receipt-truth block
+    (submissionKey, stage, runId-or-null, note), which it reads off disk
+    at emission time: the receipt is the durable truth, and reading it
+    here — after the verb's own writes, never from a caller's hand-me-down
+    copy — is what makes 'the receipt's last note at emission time' a
+    property of the builder rather than a hope per call site. Callers pass
+    exactly the truth their verb established, so no key is ever fabricated
+    — a question the emission cannot answer leaves no key at all — and a
+    verb-owned diagnostic (the stop's own note) overrides the receipt's.
+    `uncertainty` is the one sparse list: empty is noise, never truth, so
+    it surfaces only while non-empty."""
+    payload: dict[str, Any] = {"contract": TURN_CONTRACT, "turnDir": str(turn)}
+    receipt = _json_file(turn / "receipt.json")
+    if isinstance(receipt, dict):
+        if receipt.get("submissionKey"):
+            payload["submissionKey"] = receipt["submissionKey"]
+        if receipt.get("stage"):
+            payload["stage"] = receipt["stage"]
+        payload["runId"] = receipt.get("runId") or None
+        payload["note"] = receipt.get("note") or ""
+    payload.update(truth)
+    if not payload.get("uncertainty"):
+        payload.pop("uncertainty", None)
+    payload["observedAt"] = utcnow()
+    return payload
 
 
 def cred_host() -> str:
@@ -193,15 +300,6 @@ def render_brief(data: dict[str, Any]) -> str:
 def _repo_slug(url: str) -> str:
     m = ISSUE_URL_RE.match(url)
     return f"{m.group(1)}/{m.group(2)}" if m else "?"
-
-
-def cmd_render_input(args: list[str]) -> int:
-    if len(args) != 1:
-        fail("turn-render-input: INPUT_JSON required")
-    data = validate_input(_json_file(Path(args[0])))
-    task = render_brief(data)
-    print(json.dumps({"stage": data["stage"], "task": task}))
-    return 0
 
 
 # ------------------------------------------------------- lane connections --
@@ -429,16 +527,20 @@ def cmd_turn(args: list[str]) -> int:
         # Redrive after a lost ssh ack: the freeze is byte-identical by
         # contract (the coordinator persists it), so there is nothing to do
         # but report. Never resubmit — zeroshot dedups by key, and the
-        # observe path owns reconciliation.
-        out = {
-            "contract": TURN_CONTRACT,
-            "submissionKey": key,
-            "turnDir": str(turn),
-            "state": existing.get("state"),
-            "runId": existing.get("runId"),
-            "redriven": True,
-        }
-        print(json.dumps(out))
+        # observe path owns reconciliation. The report is the receipt's
+        # lifecycle projection as it stands — never receipt state-machine
+        # words, never a fresh observation.
+        print(
+            json.dumps(
+                _emission(
+                    turn,
+                    {
+                        "phase": _phase_projection(existing.get("state")),
+                        "redriven": True,
+                    },
+                )
+            )
+        )
         return 0
     turn.mkdir(parents=True, exist_ok=True)
     # Atomic write: a kill mid-write must never leave a truncated freeze the
@@ -564,22 +666,32 @@ def cmd_turn(args: list[str]) -> int:
         # aim later status/stop calls at the wrong run.
         rid = extract_run_id(p.stdout, allow_fallback=False)
         if rid:
-            receipt_state(turn, "active", "", rid)
+            # The empty note would leave 'awaiting run id' standing on a
+            # bound receipt — now that emissions carry the receipt's note
+            # as their diagnostic, the write has to be true.
+            receipt_state(turn, "active", f"run bound: {rid}", rid)
         else:
             receipt_state(
                 turn,
                 "submitting",
                 "no run id in submit output; reconcile via submission key",
             )
-        out = {
-            "contract": TURN_CONTRACT,
-            "submissionKey": key,
-            "turnDir": str(turn),
-            "state": "active" if rid else "submitting",
-            "runId": rid or None,
+        truth: dict[str, Any] = {
+            "phase": "active" if rid else "submitting",
             "notes": notes,
         }
-        print(json.dumps(out))
+        if not rid:
+            # A clean submit reply with no extractable run id is the moment
+            # the uncertainty originates — admission neither proven nor
+            # disproven until the key-scoped replay reconciles it.
+            truth["uncertainty"] = [
+                {
+                    "kind": "submit-outcome-unknown",
+                    "message": "submit output carried no run id; "
+                    "reconcile via submission key",
+                }
+            ]
+        print(json.dumps(_emission(turn, truth)))
         return 0
     finally:
         lock_release(LOCKS_DIR / "submit", pid=os.getpid())
@@ -609,21 +721,12 @@ def cmd_observe(args: list[str]) -> int:
         fail("turn-observe: TURN_DIR required")
     turn = Path(args[0].rstrip("/")).expanduser()
     uncertainty: list[dict[str, str]] = []
-    base: dict[str, Any] = {"contract": TURN_CONTRACT, "turnDir": str(turn)}
     receipt = _json_file(turn / "receipt.json")
     if not isinstance(receipt, dict):
-        print(json.dumps({**base, "phase": "absent"}))
+        print(json.dumps(_emission(turn, {"phase": "absent"})))
         return 0
-    key = receipt.get("submissionKey")
     state = receipt.get("state")
     run_id = receipt.get("runId") or ""
-    base.update(
-        {
-            "submissionKey": key,
-            "stage": receipt.get("stage"),
-            "note": receipt.get("note") or "",
-        }
-    )
     if state in ("submitting", "validated", "prepared") and not run_id:
         # 'prepared' is replayable too: the argv0 froze before the receipt
         # initialized, so the frozen submission always exists — and the
@@ -631,25 +734,21 @@ def cmd_observe(args: list[str]) -> int:
         run_id = replay_bind(turn, env=_submit_env(), uncertainty=uncertainty)
         receipt = _json_file(turn / "receipt.json") or receipt
         state = receipt.get("state")
+    # The receipt the emission reports is read inside the builder, after
+    # the replay's own writes — so 'the receipt's last note at emission
+    # time' holds across the re-read without any hand-copying here.
     if not run_id:
         # pre-submit truth: 'submitting' still awaiting a bind, or a
         # replay-exhausted validation-level failure.
-        phase = {
-            "submitting": "submitting",
-            "validated": "submitting",
-            "prepared": "submitting",
-            "failed": "failed",
-        }.get(state, state or "unknown")
         print(
             json.dumps(
-                {
-                    **base,
-                    "phase": phase,
-                    "runId": None,
-                    "output": None,
-                    "terminal": None,
-                    "uncertainty": uncertainty,
-                }
+                _emission(
+                    turn,
+                    {
+                        "phase": _phase_projection(state),
+                        "uncertainty": uncertainty,
+                    },
+                )
             )
         )
         return 0
@@ -664,28 +763,20 @@ def cmd_observe(args: list[str]) -> int:
         )
         print(
             json.dumps(
-                {
-                    **base,
-                    "phase": "unknown",
-                    "runId": run_id,
-                    "output": None,
-                    "terminal": None,
-                    "uncertainty": uncertainty,
-                }
+                _emission(
+                    turn,
+                    {"phase": "unknown", "uncertainty": uncertainty},
+                )
             )
         )
         return 0
     if not run_terminal(st):
         print(
             json.dumps(
-                {
-                    **base,
-                    "phase": "active",
-                    "runId": run_id,
-                    "output": None,
-                    "terminal": None,
-                    "uncertainty": uncertainty,
-                }
+                _emission(
+                    turn,
+                    {"phase": "active", "uncertainty": uncertainty},
+                )
             )
         )
         return 0
@@ -716,14 +807,19 @@ def cmd_observe(args: list[str]) -> int:
         receipt_state(turn, "failed", f"terminal: {status}", run_id)
     print(
         json.dumps(
-            {
-                **base,
-                "phase": "terminal" if ok else "failed",
-                "runId": run_id,
-                "output": output,
-                "terminal": {"status": status, "ok": ok},
-                "uncertainty": uncertainty,
-            }
+            _emission(
+                turn,
+                {
+                    "phase": "terminal" if ok else "failed",
+                    # output is null — a definite negative answer — when the
+                    # finished run yielded no usable typed output; a live
+                    # run's emissions above carry no key at all. The note
+                    # the builder reads is the terminal write just landed.
+                    "output": output,
+                    "terminal": {"status": status, "ok": ok},
+                    "uncertainty": uncertainty,
+                },
+            )
         )
     )
     return 0
@@ -759,13 +855,17 @@ def cmd_stop(args: list[str]) -> int:
         receipt_state(turn, "failed", "stopped before a run id bound")
         print(
             json.dumps(
-                {
-                    "contract": TURN_CONTRACT,
-                    "stopped": False,
-                    "confirmed": True,
-                    "note": "no run id bound; receipt closed",
-                    "uncertainty": uncertainty,
-                }
+                _emission(
+                    turn,
+                    {
+                        "stopped": False,
+                        "confirmed": True,
+                        # The stop's own diagnostic outranks the receipt's
+                        # note — which this path just rewrote itself.
+                        "note": "no run id bound; receipt closed",
+                        "uncertainty": uncertainty,
+                    },
+                )
             )
         )
         return 0
@@ -778,15 +878,19 @@ def cmd_stop(args: list[str]) -> int:
     # check-first poll so callers learn the difference between 'stop
     # requested' and 'stop confirmed'.
     confirmed = stop_confirm(run_id, default_tries=4, default_seconds=3)
-    out = {
-        "contract": TURN_CONTRACT,
-        "stopped": p.returncode == 0,
-        "runId": run_id,
-        "confirmed": confirmed,
-        "note": note,
-        "uncertainty": uncertainty,
-    }
-    print(json.dumps(out))
+    print(
+        json.dumps(
+            _emission(
+                turn,
+                {
+                    "stopped": p.returncode == 0,
+                    "confirmed": confirmed,
+                    "note": note,
+                    "uncertainty": uncertainty,
+                },
+            )
+        )
+    )
     return 0 if p.returncode == 0 else 1
 
 
@@ -808,8 +912,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_observe(rest)
     if cmd == "turn-stop":
         return cmd_stop(rest)
-    if cmd == "turn-render-input":
-        return cmd_render_input(rest)
     print(f"unknown command {cmd}", file=sys.stderr)
     return 2
 

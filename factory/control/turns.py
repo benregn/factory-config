@@ -118,6 +118,46 @@ _PENDING_CLEAR: dict[str, Any] = {
 # byte-identical behavior pins that difference exactly.
 _UNREADABLE: Any = object()
 
+TURN_CONTRACT = "factory.turn/v1"
+
+
+def _parse_turn_observation(out: str) -> dict[str, Any]:
+    """The one parse-and-validate funnel every turn-observe consumption
+    passes through — the turn mirror of the job side's `_observe` contract
+    check. A payload that fails to parse or carries the wrong contract key
+    raises TransientError and the row defers: across a deploy window the
+    worker may be any version, and deferral is the non-destructive answer
+    to a payload whose vocabulary control cannot trust. The retirement's
+    read of turn-STOP results is the one designed exception — lenient by
+    contract, since anything unconfirmed simply rejoins the reissue loop
+    (see _turn_stop_confirmed)."""
+    try:
+        obs = json.loads(out)
+    except json.JSONDecodeError as e:
+        raise TransientError(f"turn-observe unparsable: {e}") from e
+    contract = obs.get("contract") if isinstance(obs, dict) else None
+    if contract != TURN_CONTRACT:
+        raise TransientError(f"turn-observe: unexpected contract {contract!r}")
+    return obs
+
+
+def _turn_stop_confirmed(out: str) -> bool:
+    """Leniently read a turn-stop result payload's positive confirmation.
+    The verb exits nonzero in the 'force-stop errored, run may already be
+    terminal' edge while still printing its payload, so the caller reads
+    stdout regardless of exit status — but anything missing, unparseable
+    or off-contract is simply not a confirmation, and the reissue loop
+    carries on exactly as before. `confirmed` must be the boolean true:
+    the stop vocabulary pins it as a positive terminal witness, never a
+    truthy string."""
+    try:
+        payload = json.loads(out)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, dict) or payload.get("contract") != TURN_CONTRACT:
+        return False
+    return payload.get("confirmed") is True
+
 
 def _stage_name(job: Job) -> str:
     """The row's planning stage as the turn contract names it."""
@@ -454,8 +494,8 @@ class TurnLifecycle:
                 turn.dir,
                 timeout=self.cfg.api_timeout + 60,
             )
-            obs = json.loads(out)
-        except (FactoryError, TransientError, json.JSONDecodeError) as e:
+            obs = _parse_turn_observation(out)
+        except (FactoryError, TransientError) as e:
             self.log(f"job {job.submission_key}: post-dispatch probe deferred ({e})")
             return False
         phase = obs.get("phase") or ""
@@ -476,10 +516,7 @@ class TurnLifecycle:
             # turn failure — defer, never strike.
             self.log(f"job {job.submission_key}: turn-observe deferred ({e})")
             return
-        try:
-            obs = json.loads(out)
-        except json.JSONDecodeError as e:
-            raise TransientError(f"turn-observe unparsable: {e}") from e
+        obs = _parse_turn_observation(out)
         phase = obs.get("phase") or ""
         if phase == "absent":
             # Nothing exists worker-side — the dispatch never landed (or a
@@ -532,17 +569,26 @@ class TurnLifecycle:
             job = self._note_turn_redispatched(job)
         self.log(f"job {job.submission_key}: turn redispatched (lost dispatch)")
 
-    def _issue_turn_stop(self, job: Job) -> None:
+    def _issue_turn_stop(self, job: Job) -> bool:
+        """Issue (or reissue) the stop; True only when the worker's result
+        payload positively confirms the run terminal inside its poll window.
+        The probe seam — not factory() — because turn-stop exits nonzero in
+        the 'force-stop errored, run may already be terminal' edge while
+        still printing its payload, and that edge is exactly the
+        confirmation this read exists for. Anything missing or unparseable
+        is not a confirmation: the reissue loop carries on as before."""
         turn = Turn(job, self.cfg.worker_state)
         try:
-            self.runner.factory(
+            p = self.runner.factory_probe(
                 self.cfg.driver_dir,
                 "turn-stop",
                 turn.dir,
                 timeout=self.cfg.api_timeout + 60,
             )
-        except (FactoryError, TransientError) as e:
+        except TransientError as e:
             self.log(f"job {job.submission_key}: turn-stop deferred ({e})")
+            return False
+        return _turn_stop_confirmed(p.stdout)
 
     def _observe_retirement(self, job: Job) -> None:
         """Confirm a retiring turn dead, then release its bookkeeping and
@@ -560,12 +606,10 @@ class TurnLifecycle:
                 turn.dir,
                 timeout=self.cfg.api_timeout + 60,
             )
-            obs = json.loads(out)
+            obs = _parse_turn_observation(out)
         except FactoryError as e:
             self.log(f"job {job.submission_key}: retirement observe deferred ({e})")
             return
-        except json.JSONDecodeError as e:
-            raise TransientError(f"retirement observe unparsable: {e}") from e
         phase = obs.get("phase") or ""
         if phase in ("terminal", "failed", "absent"):
             job = self._release_retired_turn(job)
@@ -574,7 +618,15 @@ class TurnLifecycle:
                 f"({phase}) — slot released"
             )
             return
-        self._issue_turn_stop(job)
+        if self._issue_turn_stop(job):
+            # The stop's own payload positively confirmed the run terminal:
+            # the retirement releases in this pass instead of waiting out
+            # another observe cycle with the slot still owned.
+            job = self._release_retired_turn(job)
+            self.log(
+                f"job {job.submission_key}: turn retirement confirmed "
+                "(stop confirmed) — slot released"
+            )
 
     def _turn_strike(
         self, job: Job, reason: str, clear: bool = True, retire: bool = False
