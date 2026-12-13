@@ -1,0 +1,35 @@
+tests/test_turn_lifecycle.py
+  s_de232ae125927c::t_8120c4c7cbda3d 440-461
+  s_de232ae125927c::t_80e6a6e89f9e29 41-44,72-75,77
+factory/worker/turn.py
+  s_de232ae125927c::t_0161712b7e5b95 183-189
+  s_de232ae125927c::t_98796eee1291bb 864-868
+  s_de232ae125927c::t_e734bd20d81a77 50-56,178
+factory/control/turns.py
+  s_de232ae125927c::t_fd45d2b33dc7a9 591-597,599-603
+  s_de232ae125927c::t_4d1fc06b7bf5c7 598
+tests/test_turn_contract.py
+  s_de232ae125927c::t_9ad23b422443db 442
+  s_de232ae125927c::t_c01b71d6dee76e 329-331,430-441
+docs/submission-lifecycle-design.md
+  s_de232ae125927c::t_0760b342be4aa0 3
+  s_de232ae125927c::t_0c72a384ad6648 246-261,270-272,277-281,294-307
+GLOSSARY.md
+  s_de232ae125927c::t_3c23df469f5253 107-127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c9bae411999fb2de515d08b5dd55a9c46939de01",
+  "prompts": {},
+  "sessions": {
+    "s_de232ae125927c": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a26c82-7f01-776c-a450-fa8019939a31",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
