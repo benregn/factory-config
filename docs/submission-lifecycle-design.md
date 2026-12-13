@@ -1,6 +1,6 @@
 # Design: one submission-lifecycle chassis under jobs and turns, and a real factory.turn/v1 (architecture candidate #3)
 
-Status: **design confirmed 2026-12-09, not yet implemented**.
+Status: **design confirmed 2026-12-09; implemented in two PRs — PR-1 (chassis) merged, PR-2 (contract) carries this document's accuracy amendments**.
 Produced by a structured grilling of candidate #3 from the 2026-12-04
 architecture review (the review itself is a scratch artifact, not committed;
 this document is self-contained). Confirmed as one design implemented in two
@@ -243,10 +243,22 @@ module docstring carries the field-level contract. Committed keys:
   `terminal` (run finished with usable typed output), `failed` (everything
   else conclusive). The word `state` never appears in a payload.
 - `runId` — the bound run id or null; binds conservatively per invariant 2.
-- `output` — `{body, comment}` or null; only on terminal-with-usable-output.
-- `terminal` — `{status, ok}` or null; `ok` is exactly `status ==
-  "succeeded"` with typed output present.
-- `note` — the receipt's last note, human-facing diagnostic.
+- `output` — `{body, comment}` or null. Only finish observations carry
+  the key at all — a live run has no output to ask after — and within them
+  null is the definite negative answer: the run finished, but yielded no
+  usable typed output (a failed run, or a terminal success whose output was
+  unusable — the `output-unusable` uncertainty kind).
+- `terminal` — `{status, ok}`; `ok` is exactly `status ==
+  "succeeded"` with typed output present. Finish observations only, same
+  rule — the key is absent everywhere else, never null.
+- `note` — the emission's human-facing diagnostic: the receipt's last note
+  at emission time, except in bound-stop results, which carry the stop's
+  own diagnostic (the force-stop output). The blind close needs no
+  override — its diagnostic IS the receipt write it just landed, so the
+  two coincide in one wording. Diagnostic text, never wire semantics.
+  (Since the note became wire-visible here, the binding write lands
+  `run bound: <id>` as the receipt note — a bound receipt no longer claims
+  to be `awaiting run id`.)
 - `uncertainty` — list of `{kind, message}`; kinds:
   `submit-outcome-unknown`, `observation-failed`, `output-unusable`.
 - `submissionKey`, `stage`, `turnDir` — identity fields, populated from the
@@ -255,12 +267,18 @@ module docstring carries the field-level contract. Committed keys:
   factory.job/v1; additive, enables staleness judgment).
 - Action fields: dispatch results carry `redriven` (true on the idempotent
   fast path) and `notes`; stop results carry `stopped` (force-stop accepted)
-  and `confirmed` (positively terminal within the poll window).
+  and `confirmed` — positively terminal within the poll window for a bound
+  run, trivially positive for a blind close (nothing admitted, and the
+  closed receipt means nothing can ever bind behind it).
 
 Sparse-by-absence: keys appear only where the emitting verb truthfully
 establishes them — the `absent` observation is minimal; stop results carry
 no `output`/`terminal`; dispatch results carry `phase` as known at submit
-time. Versioning: additive-only within v1; breaking changes mint v2.
+time. The receipt-populated keys (`runId`, `note`, the identity pair) are
+present wherever a receipt exists — `runId` null when nothing has bound,
+`note` possibly the empty string — because there the questions are
+meaningful and a definite answer exists, even a negative one. Versioning:
+additive-only within v1; breaking changes mint v2.
 
 ## Control-side consumption changes (contract PR)
 
@@ -273,10 +291,20 @@ time. Versioning: additive-only within v1; breaking changes mint v2.
   cleared, slot freed) instead of waiting for the next observe cycle.
   Implementation note: `runner.factory()` raises FactoryError carrying only
   stderr on nonzero exits, but turn-stop exits 1 in the "force-stop errored,
-  run may already be terminal" edge while still printing its payload — the
-  call therefore uses `runner.probe()` (the rc-as-data seam candidate #4
-  built) or reads the payload only on rc==0; the doc-level point is that
-  missing/unparseable `confirmed` always falls back to today's reissue loop.
+  run may already be terminal" edge while still printing its payload — and
+  confirmed-in-spite-of-rc1 is exactly the edge where fast release matters
+  most. The call therefore uses `Runner.factory_probe()`, the rc-as-data
+  probe counterpart of `factory()` this PR adds on the candidate-#4 seam,
+  sharing the one remote-string construction (`tool_remote`) so no wire
+  byte differs; reading the payload only on rc==0 would discard that edge.
+  Missing/unparseable `confirmed` always falls back to today's reissue
+  loop — but a nonzero stop that fails to confirm is a failed stop, and
+  its stderr/rc surfaces in the operator log exactly as the pre-probe
+  FactoryError path used to log it. The release scoping to
+  `_observe_retirement` is deliberate: `retire()` itself stays
+  fire-and-forget — the two-phase bookkeeping ('stop requested' is not
+  'stopped') is a designed, test-pinned property, and a confirming
+  reissue releases within one observe pass anyway.
 - Dispatch payloads stay unparsed — control's redrive flow already treats
   dispatch as fire-and-reconcile, unchanged.
 - No other consumption widening: staleness (`observedAt`) and uncertainty

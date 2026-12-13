@@ -104,3 +104,24 @@ itself have admitted a run whose reply was lost — a run no **receipt**
 **binds**, invisible to control because the executor exposes no
 **submission-key** listing to probe for it.
 _Avoid_: orphan run
+
+**Emission**:
+One payload a worker verb prints for a **turn** — an observation, a
+dispatch result, or a stop result — assembled by the one builder in the
+module and carrying the factory.turn/v1 key vocabulary.
+_Avoid_: response, reply
+
+**Lifecycle projection**:
+The factory.turn/v1 `phase` vocabulary — `absent`, `submitting`, `active`,
+`unknown`, `terminal`, `failed` — that every **emission**'s lifecycle
+truth is expressed in. **Receipt** states project onto it through one
+mapping; the receipt machine's own words never cross the wire.
+_Avoid_: state, status
+
+**Uncertainty**:
+The honest doubt an **emission** carries about what it reports — a list
+of `{kind, message}` present only while non-empty, with kinds
+`submit-outcome-unknown`, `observation-failed`, `output-unusable`.
+Distinct from failure, which is conclusive: uncertainty means the truth
+is not yet known, never that something went wrong.
+_Avoid_: error, warning

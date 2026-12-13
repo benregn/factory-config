@@ -38,9 +38,10 @@ class FakeRunner(Runner):
         # turn key -> observation; a dict gets the contract key added, a
         # string goes on the wire verbatim (unparseable/off-contract bytes)
         self.observations: dict[str, dict | str] = {}
-        # turn key -> raw turn-stop stdout the probe returns. Empty means
-        # the payload never confirms — the reissue loop's default.
-        self.stop_results: dict[str, str] = {}
+        # turn key -> raw turn-stop stdout the probe returns, or a
+        # (rc, stdout, stderr) tuple for scripting a failed stop. Empty
+        # means the payload never confirms — the reissue loop's default.
+        self.stop_results: dict[str, str | tuple[int, str, str]] = {}
 
     def gh(self, *args: str, timeout=None, stdin=None) -> str:
         if args[:2] == ("issue", "view"):
@@ -68,11 +69,12 @@ class FakeRunner(Runner):
         if verb == "turn-stop":
             self.stops.append(args[0])
             key = args[0].rsplit("/", 1)[-1]
+            scripted = self.stop_results.get(key, "")
+            rc, stdout, stderr = (
+                scripted if isinstance(scripted, tuple) else (0, scripted, "")
+            )
             return subprocess.CompletedProcess(
-                args=["ssh"],
-                returncode=0,
-                stdout=self.stop_results.get(key, ""),
-                stderr="",
+                args=["ssh"], returncode=rc, stdout=stdout, stderr=stderr
             )
         raise AssertionError(f"unexpected probe verb: {verb}")
 
@@ -434,6 +436,28 @@ class TurnLifecycleTest(unittest.TestCase):
         )
         self.advance()
         self.assertIsNone(self.refresh().turn_key)
+
+    def test_failed_stop_logs_its_reason_and_reissues(self):
+        """A nonzero stop that never prints a payload is a FAILED stop:
+        pre-probe it surfaced through FactoryError's log line, and the
+        probe seam must not swallow the reason — stderr is the only place
+        it survives. The reissue loop itself is unchanged."""
+        job = self.dispatch_first_turn()
+        key = job.turn_key
+        self.turns.retire(job, "parked")
+        self.runner.stop_results[key] = (1, "", "turn-stop: /x is not a turn directory")
+        self.advance()
+        job = self.refresh()
+        self.assertIsNotNone(job.turn_key)  # nothing confirmed — still held
+        self.assertTrue(
+            any(
+                "turn-stop exited 1" in line and "not a turn directory" in line
+                for line in self.logs
+            ),
+            f"the stop's failure reason must reach the operator log: {self.logs}",
+        )
+        # And the loop reissues regardless — the fallback is exactly as before.
+        self.assertGreaterEqual(len(self.runner.stops), 2)
 
     # ------------------------------------------------------------- recover --
 
