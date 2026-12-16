@@ -415,7 +415,7 @@ def _message_html(message) -> str:
     return f'<div class="lmsg">{out}</div>'
 
 
-def _raw_row(text: str, warn: bool = False) -> str:
+def _plain_row(text: str, warn: bool = False) -> str:
     cls = "lograwline warn" if warn else "lograwline"
     return f'<div class="logrow"><span class="{cls}">{esc(text)}</span></div>'
 
@@ -435,9 +435,9 @@ def _timestamp(value) -> str:
 
 def _row(item: Item) -> str:
     if item.kind == "noise":
-        return _raw_row(item.text)
+        return _plain_row(item.text)
     if item.kind == "cutoff":
-        return _raw_row(item.text, warn=True)
+        return _plain_row(item.text, warn=True)
     if item.rec is None:
         return ""
 
@@ -494,7 +494,7 @@ def render(tail_text: str, cutoff: str = "") -> str:
     """The one-fragment wire format: shaped rows plus the hidden raw tail."""
     rows = render_rows(assemble(tail_text), cutoff)
     if not rows:
-        rows = _raw_row("(empty)")
+        rows = _plain_row("(empty)")
     return (
         f'<div id="log" class="log">{rows}</div>'
         f'<pre id="lograw" style="display:none">{render_raw(tail_text, cutoff)}</pre>'
@@ -504,7 +504,7 @@ def render(tail_text: str, cutoff: str = "") -> str:
 def error_fragment(text: str) -> str:
     """A plain one-row fragment for drift, missing run ids, and verb errors."""
     return (
-        f'<div id="log" class="log">{_raw_row(text)}</div>'
+        f'<div id="log" class="log">{_plain_row(text)}</div>'
         f'<pre id="lograw" style="display:none">{esc(text)}</pre>'
     )
 
