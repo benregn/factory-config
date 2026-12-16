@@ -107,6 +107,13 @@ function applyFilters() {
     r.style.display = (r.dataset.lv && off[r.dataset.lv]) ? 'none' : '';
   });
 }
+function unescapeRaw(s) {
+  // html.escape emits exactly these five entities; reverse them in an
+  // order that cannot decode one entity into another.
+  return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#x27;/g, "'")
+    .replace(/&amp;/g, '&');
+}
 fil.addEventListener('change', applyFilters);
 tog.addEventListener('click', function (e) {
   e.preventDefault();
@@ -119,7 +126,13 @@ tog.addEventListener('click', function (e) {
   tog.textContent = showRaw ? 'structured' : 'raw';
 });
 fetch(__LOGURL__).then(function (r) { return r.text(); }).then(function (text) {
+  // Recover the raw tail before innerHTML parsing: the HTML parser drops a
+  // newline immediately inside <pre> and normalizes carriage returns. The
+  // response text itself carries the escaped tail exactly.
+  var m = text.match(/<pre id="lograw" style="display:none">([\s\S]*?)<\/pre>/);
   panel.innerHTML = text;
+  var exact = panel.querySelector('#lograw');
+  if (m && exact) exact.textContent = unescapeRaw(m[1]);
   applyFilters();
 }).catch(function (e) {
   var row = document.createElement('div'), cell = document.createElement('span');
