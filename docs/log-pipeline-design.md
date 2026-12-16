@@ -1,8 +1,8 @@
 # Design: give the log pipeline one locality and a testable home (architecture candidate #5)
 
 Status: **design confirmed 2026-12-15; implemented with review amendments
-2026-12-16**. Produced by a
-structured grilling of candidate #5 from the 2026-12-04 architecture review
+2026-12-16**. Produced by a structured grilling of candidate #5 from the
+2026-12-04 architecture review
 (the review itself is a scratch artifact, not committed; this document is
 self-contained). Confirmed direction: parse/reshape moves server-side into one
 module emitting server-rendered rows; the browser shrinks to near-dumb plumbing.
@@ -215,9 +215,13 @@ the false positive was never intended behavior.
   flow through the ordinary string pipeline. The dropped branch is the
   object-specific direct tree branch; if the resulting text whole-parses under
   S9/R2, that is the normal text path, not a retained object branch.
-- The residual browser JS (~20 lines of fetch/insert/filter/toggle plumbing)
-  stays untested, as is fitting for trivial DOM wiring; everything it wires is
-  server-rendered and server-tested.
+- An empty successful tail keeps the legacy `(empty)` placeholder row in the
+  structured view, but the raw `<pre>` stays verbatim/empty. W1 wins over the
+  old handler's synthetic `(empty)` response body; the operator-facing row is
+  preserved without fabricating wire bytes.
+- The residual browser JS is a small fetch/insert/filter/toggle plumbing
+  script and stays untested, as is fitting for trivial DOM wiring; everything
+  it wires is server-rendered and server-tested.
 - Fetch failure in the browser still renders a plain error row.
 
 ## Test strategy
