@@ -1,0 +1,31 @@
+tests/test_logpipe.py
+  s_bdeeb129f10cf4::t_35d2ab931e10ab 186,288,345-348
+  s_bdeeb129f10cf4::t_d8296066d8fbbb 1-72,74-141,145-185,187-263,265-287,289-344,349-385
+  s_bdeeb129f10cf4::t_2869abb6bcc73f 142-144
+  s_bdeeb129f10cf4::t_593866d54028a5 73
+  s_bdeeb129f10cf4::t_98ecc67023dddb 264
+factory/dashboard/logpipe.py
+  s_bdeeb129f10cf4::t_14496238021db4 493
+  s_bdeeb129f10cf4::t_9fb48e39bd5564 115,168-172
+  s_bdeeb129f10cf4::t_6a6c1cfe4bb728 1-114,116-167,173-255,257,259-300,303-306,309-492,494-503
+  s_bdeeb129f10cf4::t_9b8c68a12cd01f 256
+  s_bdeeb129f10cf4::t_6769ff51f2343f 258
+  s_bdeeb129f10cf4::t_5b7480c29cae16 301-302
+  s_bdeeb129f10cf4::t_4f262031397d3e 307-308
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e429165cc2748634ee8d27154b2a8c8866a049f1",
+  "prompts": {},
+  "sessions": {
+    "s_bdeeb129f10cf4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27de3-f33a-731c-a6a8-b0d5c586fe5c",
+        "model": "swe-2-1"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
