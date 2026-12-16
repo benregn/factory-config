@@ -1,0 +1,19 @@
+factory/dashboard/logpipe.py
+  s_bdeeb129f10cf4::t_266fc6046ffde4 418,438,440,497,507
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "189466b94b23c7a39693069ce9d039db6a3b9a3b",
+  "prompts": {},
+  "sessions": {
+    "s_bdeeb129f10cf4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27de3-f33a-731c-a6a8-b0d5c586fe5c",
+        "model": "swe-2-1"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
