@@ -357,6 +357,14 @@ class LogpipeRenderTest(unittest.TestCase):
         self.assertIn('<span class="jk">x</span>', html)
         self.assertIn("a" * 9000, html)
 
+    def test_long_incomplete_payload_fragment_keeps_full_text(self):
+        first = '{"x":"' + "a" * 20_000
+        items = logpipe.assemble(labeled("alpha", first))
+        self.assertEqual([item.kind for item in items], ["fragment"])
+        self.assertEqual(items[0].text, first)
+        html = logpipe.render(labeled("alpha", first))
+        self.assertIn("a" * 20_000, html)
+
     def test_plain_message_over_8192_chars_is_clipped_and_marked(self):
         text = record_line("a" * 8200)
         rows = logpipe.render_rows(logpipe.assemble(text))

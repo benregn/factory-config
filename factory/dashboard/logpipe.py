@@ -60,9 +60,9 @@ def _utf16_slice(text: str, units: int) -> str:
 class Item:
     """One shaped output item in stream order.
 
-    ``kind`` is ``noise``, ``record``, ``payload``, or ``fragment``. Payload
-    and fragment items carry the payload text in ``text``; noise rows carry
-    their original unstripped line there.
+    ``kind`` is ``noise``, ``record``, ``payload``, ``fragment``, or
+    ``cutoff``. Payload and fragment items carry the payload text in ``text``;
+    noise rows carry their original unstripped line there.
     """
 
     kind: str
