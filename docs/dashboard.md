@@ -53,15 +53,18 @@ adding auth — the actions mutate real state.
   checkpoint list, and the raw DB row. Snapshots cache ~20 s;
   `?refresh=1` forces a fresh read.
 
-  The log tail renders as component rows — timestamp, level badge,
-  target, message — parsed in the browser from the NDJSON
-  `RunLogEventNotification` stream. A `record.message` that holds JSON
-  (whole-message, double-encoded quoted JSON, or a JSON span inside
-  prose) collapses into a pretty-printed `<details>` block; non-JSON
-  lines (stderr noise, the cutoff marker) render as plain rows.
-  Checkboxes filter levels, and a raw toggle swaps back to the verbatim
-  tail. Rows are built with `textContent` only — worker strings never
-  become markup.
+  The log tail is shaped server-side by `factory/dashboard/logpipe.py`
+  and served as one HTML fragment: component rows — timestamp, level
+  badge, target, message — plus the verbatim raw tail in a hidden
+  `<pre>`. A `record.message` that holds JSON (whole-message,
+  double-encoded quoted JSON, or a JSON span inside prose) collapses
+  into a pretty-printed `<details>` block; noise lines (stderr noise,
+  summary text) render as plain rows, and a cutoff renders as its own
+  warning row. Checkboxes filter levels, and a raw toggle swaps back to
+  the verbatim tail. The browser inserts the fragment as HTML, so the
+  panel relies on the dashboard's server-side `esc()` discipline for
+  worker-controlled strings rather than being injection-proof by
+  `textContent` construction; that escaping is pinned by test.
 - **Orphan runs** — `zeroshot list` entries no job row references
   (leftovers from manual experiments).
 
