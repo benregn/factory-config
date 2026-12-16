@@ -1,6 +1,7 @@
 # Design: give the log pipeline one locality and a testable home (architecture candidate #5)
 
-Status: **design confirmed 2026-12-15, not yet implemented**. Produced by a
+Status: **design confirmed 2026-12-15; implemented with review amendments
+2026-12-16**. Produced by a
 structured grilling of candidate #5 from the 2026-12-04 architecture review
 (the review itself is a scratch artifact, not committed; this document is
 self-contained). Confirmed direction: parse/reshape moves server-side into one
@@ -134,9 +135,10 @@ per decision 2).
 
 ### Message-cell rendering (the JS `msgNode`/`jsonSpans`/tree, ported)
 
-R1. Messages over 8192 chars are clipped to 8192 **before any parse attempt**
-(so a valid 10KB JSON payload never whole-parses — current behavior, kept);
-clipped plain text gets a muted ` …truncated` suffix.
+R1. Plain-record messages over 8192 UTF-16 code units are clipped to 8192
+units in message-cell rendering, before that cell's parse attempts; clipped
+plain text gets a muted ` …truncated` suffix. Chunk assembly and
+payload/fragment text are never clipped.
 R2. Whole-message JSON object/array → collapsible property tree.
 R3. Double-encoding: trimmed message starting with `"` that parses as a JSON
 *string* → unwrap; if the inner text parses as object/array → tree; otherwise
@@ -202,6 +204,17 @@ the false positive was never intended behavior.
 - Fixture hygiene: tests synthesize minimal reproductions of the bugfix inputs;
   real production log captures are never committed (worker logs can carry
   sensitive payloads — the redaction bound exists for a reason).
+- Length limits ported from the browser follow JavaScript string semantics:
+  UTF-16 code units, not Python Unicode code points. Slicing never emits half
+  a surrogate pair into the response.
+- R1 was corrected during implementation review: the old browser clipped only
+  in `msgNode`, not in `assemble`; the first draft's claim that a valid 10KB
+  JSON payload never whole-parses was therefore false. Chunk assembly must see
+  the full producer text, or a completed payload would silently lose content.
+- Non-string `record.message` values are coerced to compact JSON text and then
+  flow through the ordinary string pipeline. The dropped branch is the
+  object-specific direct tree branch; if the resulting text whole-parses under
+  S9/R2, that is the normal text path, not a retained object branch.
 - The residual browser JS (~20 lines of fetch/insert/filter/toggle plumbing)
   stays untested, as is fitting for trivial DOM wiring; everything it wires is
   server-rendered and server-tested.
@@ -234,7 +247,7 @@ New `tests/test_logpipe.py`:
 factory/dashboard/logpipe.py
   — constants: rc-marker protocol, cutoff annotation, caps, regexes
   — build_remote(cfg, runner, t, run_id, lines) -> str        (pure)
-  — classify(stdout, probe_rc, t) -> tail text + cutoff flag  (pure; raises per E3/E4)
+  — classify(stdout, probe_rc) -> tail text + cutoff flag     (pure; raises per E3/E4)
   — assemble(text) -> items                                   (pure; S1–S10)
   — shape/render items + cutoff -> HTML fragment rows         (pure; R1–R10, W2)
   — render_raw(tail_text, cutoff) -> escaped <pre> body       (pure; W1–W2)
