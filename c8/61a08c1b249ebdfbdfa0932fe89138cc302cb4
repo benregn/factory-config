@@ -1,0 +1,25 @@
+GLOSSARY.md
+  s_91f323d69a3d94::t_eb6a71c46e4941 108-128,130-139
+  s_91f323d69a3d94::t_fbddfc05dd35fd 129
+docs/log-pipeline-design.md
+  s_91f323d69a3d94::t_82bbb1bcb5a1e9 3-4
+  s_91f323d69a3d94::t_3c4169223e4dad 1-2,5-256
+docs/adr/0001-log-pipeline-shaped-server-side.md
+  s_91f323d69a3d94::t_90a7f9eec7b90d 1-25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c861a08c1b249ebdfbdfa0932fe89138cc302cb4",
+  "prompts": {},
+  "sessions": {
+    "s_91f323d69a3d94": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25ced-d702-7606-b45d-b370c94829bc",
+        "model": "swe-2-1-max"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
