@@ -1,0 +1,19 @@
+factory/dashboard/assets.py
+  s_bdeeb129f10cf4::t_514e8c2bdacc40 110-116,129-132,134-135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ec0f673f42693e7f5df26350ad6a3a6cf7c14a20",
+  "prompts": {},
+  "sessions": {
+    "s_bdeeb129f10cf4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27de3-f33a-731c-a6a8-b0d5c586fe5c",
+        "model": "swe-2-1"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
