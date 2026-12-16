@@ -1,0 +1,22 @@
+tests/test_logpipe.py
+  s_bdeeb129f10cf4::t_308b0d3615f5c3 360-367
+factory/dashboard/logpipe.py
+  s_bdeeb129f10cf4::t_22f4bd1843575b 65
+  s_bdeeb129f10cf4::t_9f922ec550b588 63-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "59b788d387cb05f1a05f4209f6dd7974598b14f8",
+  "prompts": {},
+  "sessions": {
+    "s_bdeeb129f10cf4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27de3-f33a-731c-a6a8-b0d5c586fe5c",
+        "model": "swe-2-1"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
