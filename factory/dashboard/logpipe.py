@@ -40,6 +40,22 @@ LEADING_SPACE_RE = re.compile(r"^\s*")
 _MISSING = object()
 
 
+def _utf16_len(text: str) -> int:
+    """JavaScript's string length: UTF-16 code units, not Unicode code points."""
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in text)
+
+
+def _utf16_slice(text: str, units: int) -> str:
+    """Slice by UTF-16 units without ever emitting half a surrogate pair."""
+    used = 0
+    for i, ch in enumerate(text):
+        width = 2 if ord(ch) > 0xFFFF else 1
+        if used + width > units:
+            return text[:i]
+        used += width
+    return text
+
+
 @dataclass(frozen=True)
 class Item:
     """One shaped output item in stream order.
@@ -60,7 +76,7 @@ class _Pending:
     rec: dict[str, Any]
     label: str
     text: str
-    n: int = 1
+    chunk_count: int = 1
 
 
 # -------------------------------------------------------------- envelope --
@@ -78,7 +94,7 @@ def build_remote(cfg, runner, t: int, run_id: str, lines: int) -> str:
     )
 
 
-def classify(stdout: str, probe_rc: int, t: int, stderr: str = "") -> tuple[str, bool]:
+def classify(stdout: str, probe_rc: int, stderr: str = "") -> tuple[str, bool]:
     """Strip the rc marker and classify the producer status.
 
     Returns ``(tail_text, cutoff)``. Timeout's 124/137 verdicts keep the
@@ -164,16 +180,17 @@ def assemble(text: str) -> list[Item]:
             continue
 
         record = rec["record"]
+        # Assembly never clips: chunks must reassemble byte-for-byte. The
+        # 8192-unit clip is render-side only, for plain message cells.
         m = _message_text(record.get("message"))
-        if len(m) > MESSAGE_CLIP:
-            # The render-side clip is not merely cosmetic: it happens before
-            # whole-message parse attempts, so an overlong single-record JSON
-            # payload is a fragment rather than a tree.
-            m = m[:MESSAGE_CLIP]
         lab = ""
         rest = m
         lm = LABEL_RE.match(m)
-        if lm and not STRUCTURE_CHARS_RE.search(lm.group(1)):
+        if (
+            lm
+            and not STRUCTURE_CHARS_RE.search(lm.group(1))
+            and _utf16_len(lm.group(1)) <= 60
+        ):
             lab = lm.group(1)
             rest = m[len(lm.group(0)) :]
 
@@ -188,8 +205,8 @@ def assemble(text: str) -> list[Item]:
                 continue
             if not FRESH_START_RE.match(rest):
                 p.text = cand
-                p.n += 1
-                if p.n > CHUNK_CAP or len(p.text) > JOINED_CAP:
+                p.chunk_count += 1
+                if p.chunk_count > CHUNK_CAP or _utf16_len(p.text) > JOINED_CAP:
                     flush(key)
                 continue
             # A clearly-new message starts while the old payload is still
@@ -311,7 +328,9 @@ def _tree_items(value, depth: int) -> str:
 
 
 def _json_details(raw_text: str, value) -> str:
-    summary = raw_text[:90] + "…" if len(raw_text) > 90 else raw_text
+    summary = (
+        _utf16_slice(raw_text, 90) + "…" if _utf16_len(raw_text) > 90 else raw_text
+    )
     try:
         tree = _tree_items(value, 0)
     except RecursionError:
@@ -323,19 +342,32 @@ def _json_details(raw_text: str, value) -> str:
 
 
 def _fragment_box(text: str) -> str:
-    summary = text[:60] + "…" if len(text) > 60 else text
+    summary = _utf16_slice(text, 60) + "…" if _utf16_len(text) > 60 else text
     return (
         f'<details class="ljson lfrag"><summary>JSON fragment {esc(summary)}</summary>'
         f"<pre>{esc(text)}</pre></details>"
     )
 
 
+def _payload_cell(label: str, text: str, fragment: bool = False) -> str:
+    """One labeled payload/fragment cell body."""
+    parts = []
+    if label:
+        parts.append(f"<span>{esc('[' + label + '] ')}</span>")
+    value = _MISSING if fragment else _try_json(text)
+    if _is_container(value):
+        parts.append(_json_details(text, value))
+    else:
+        parts.append(_fragment_box(text))
+    return "".join(parts)
+
+
 def _message_html(message) -> str:
     """Render one record message cell, including embedded payload markup."""
     m = _message_text(message)
     clip = False
-    if len(m) > MESSAGE_CLIP:
-        m = m[:MESSAGE_CLIP]
+    if _utf16_len(m) > MESSAGE_CLIP:
+        m = _utf16_slice(m, MESSAGE_CLIP)
         clip = True
 
     value = _try_json(m)
@@ -361,15 +393,7 @@ def _message_html(message) -> str:
         off = len(leading.group(0)) if leading else 0
     if off < len(m) and m[off] in "{[":
         rest = m[off:]
-        parts = []
-        if label:
-            parts.append(f"<span>{esc('[' + label + '] ')}</span>")
-        value = _try_json(rest)
-        if _is_container(value):
-            parts.append(_json_details(rest, value))
-        else:
-            parts.append(_fragment_box(rest))
-        return f'<div class="lmsg">{"".join(parts)}</div>'
+        return f'<div class="lmsg">{_payload_cell(label, rest)}</div>'
 
     spans = _json_spans(m)
     if spans:
@@ -409,10 +433,6 @@ def _timestamp(value) -> str:
         return ""
 
 
-def _join_value(value) -> str:
-    return "" if value is None else _message_text(value)
-
-
 def _row(item: Item) -> str:
     if item.kind == "noise":
         return _raw_row(item.text)
@@ -435,26 +455,18 @@ def _row(item: Item) -> str:
     exec_id = ""
     if item.rec.get("execution") is not None:
         exec_id = _message_text(item.rec.get("execution"))
-        target += " · " + (exec_id[:14] + "…" if len(exec_id) > 14 else exec_id)
+        target += " · " + (
+            _utf16_slice(exec_id, 14) + "…" if _utf16_len(exec_id) > 14 else exec_id
+        )
     indices = item.rec.get("mapIndices")
     if isinstance(indices, list) and indices:
-        target += " [" + ",".join(_join_value(v) for v in indices) + "]"
-    title = f' title="exec {esc(exec_id)}"' if len(exec_id) > 14 else ""
+        target += " [" + ",".join(_message_text(v) for v in indices) + "]"
+    title = f' title="exec {esc(exec_id)}"' if _utf16_len(exec_id) > 14 else ""
     out += f'<span class="tgt"{title}>{esc(target)}</span>'
 
     if item.kind in ("payload", "fragment"):
-        cell = []
-        if item.label:
-            cell.append(f"<span>{esc('[' + item.label + '] ')}</span>")
-        if item.kind == "payload":
-            value = _try_json(item.text)
-            if _is_container(value):
-                cell.append(_json_details(item.text, value))
-            else:
-                cell.append(_fragment_box(item.text))
-        else:
-            cell.append(_fragment_box(item.text))
-        out += f'<div class="lmsg">{"".join(cell)}</div></div>'
+        cell = _payload_cell(item.label, item.text, fragment=item.kind == "fragment")
+        out += f'<div class="lmsg">{cell}</div></div>'
     else:
         out += _message_html(record.get("message")) + "</div>"
     return out
@@ -501,6 +513,6 @@ def log_fragment(runner, cfg, log_timeout: int, run_id: str, lines: int) -> str:
     """The IO edge: probe the bounded remote pipeline and render its tail."""
     remote = build_remote(cfg, runner, log_timeout, run_id, lines)
     p = runner.probe(remote, timeout=log_timeout + 25)
-    tail, cutoff = classify(p.stdout, p.returncode, log_timeout, p.stderr)
+    tail, cutoff = classify(p.stdout, p.returncode, p.stderr)
     annotation = cutoff_annotation(log_timeout) if cutoff else ""
     return render(tail, annotation)

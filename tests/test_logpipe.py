@@ -1,7 +1,9 @@
 import json
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
+from factory.control.config import Config
 from factory.control.transport import FactoryError, Runner, TransientError
 from factory.dashboard import logpipe
 
@@ -57,7 +59,9 @@ class ProbeRunner(RunnerShim):
 
 
 def cfg():
-    return SimpleNamespace(
+    return Config(
+        db_path=Path("unused.db"),
+        worker="unused-worker",
         driver_dir="~/factory-work/_driver",
         devenv_bin="~/.nix-profile/bin/devenv",
     )
@@ -83,24 +87,24 @@ class LogpipeProtocolTest(unittest.TestCase):
         for rc, cutoff in cases:
             with self.subTest(rc=rc):
                 tail, got = logpipe.classify(
-                    f"line one\nline two\n__FACTORY_RC__{rc}\n", 0, 10
+                    f"line one\nline two\n__FACTORY_RC__{rc}\n", 0
                 )
                 self.assertEqual(tail, "line one\nline two")
                 self.assertEqual(got, cutoff)
 
     def test_classify_producer_failure(self):
         with self.assertRaises(FactoryError) as caught:
-            logpipe.classify("boom: no such run\n__FACTORY_RC__1\n", 0, 10)
+            logpipe.classify("boom: no such run\n__FACTORY_RC__1\n", 0)
         self.assertIn("zeroshot logs exited 1", str(caught.exception))
         self.assertIn("boom: no such run", str(caught.exception))
 
     def test_classify_missing_marker_and_probe_failure_status(self):
         with self.assertRaises(FactoryError) as missing:
-            logpipe.classify("line without a marker", 0, 10)
+            logpipe.classify("line without a marker", 0)
         self.assertIn("logs rc=0", str(missing.exception))
 
         with self.assertRaises(FactoryError) as failed:
-            logpipe.classify("", 3, 10, "remote pipe broke")
+            logpipe.classify("", 3, "remote pipe broke")
         self.assertIn("logs rc=3: remote pipe broke", str(failed.exception))
 
     def test_log_fragment_probe_failure_propagates_as_transport(self):
@@ -335,17 +339,36 @@ class LogpipeRenderTest(unittest.TestCase):
             '<span class="mut">&lt;redacted: message exceeded bounds&gt;</span>', html
         )
 
-    def test_message_clip_happens_before_whole_json_parse(self):
+    def test_whole_json_payload_is_not_clipped_by_assembly(self):
         valid_long = json.dumps({"x": "a" * 9000}, separators=(",", ":"))
         html = logpipe.render(record_line(valid_long))
-        self.assertIn("JSON fragment", html)
-        self.assertNotIn('<span class="jk">x</span>', html)
+        self.assertNotIn("JSON fragment", html)
+        self.assertIn('<span class="jk">x</span>', html)
+        self.assertIn("a" * 9000, html)
+
+    def test_overlong_chunks_reassemble_without_losing_content(self):
+        first = '{"x":"' + "a" * 9000
+        second = '"}'
+        text = "\n".join([labeled("alpha", first), labeled("alpha", second)])
+        items = logpipe.assemble(text)
+        self.assertEqual([item.kind for item in items], ["payload"])
+        self.assertEqual(items[0].text, first + second)
+        html = logpipe.render(text)
+        self.assertIn('<span class="jk">x</span>', html)
+        self.assertIn("a" * 9000, html)
 
     def test_plain_message_over_8192_chars_is_clipped_and_marked(self):
         text = record_line("a" * 8200)
         rows = logpipe.render_rows(logpipe.assemble(text))
         self.assertIn("a" * 8192 + '</span><span class="mut"> …truncated</span>', rows)
         self.assertNotIn("a" * 8193, rows)
+
+    def test_message_clip_counts_utf16_units_like_the_browser(self):
+        # 5000 astral characters are 10000 UTF-16 code units; the browser's
+        # 8192-unit clip keeps 4096 of them, not 5000.
+        rows = logpipe.render_rows(logpipe.assemble(record_line("😀" * 5000)))
+        self.assertIn("😀" * 4096 + '</span><span class="mut"> …truncated</span>', rows)
+        self.assertNotIn("😀" * 4097, rows)
 
     def test_script_in_payload_is_escaped_in_rows_and_raw_view(self):
         text = record_line(
