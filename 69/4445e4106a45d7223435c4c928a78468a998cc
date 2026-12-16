@@ -1,0 +1,22 @@
+docs/dashboard.md
+  s_bdeeb129f10cf4::t_493277ab8be82d 56-67
+docs/log-pipeline-design.md
+  s_bdeeb129f10cf4::t_d44e925ae849e0 3-4
+  s_bdeeb129f10cf4::t_d69282ef719239 138-141,207-217,250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "694445e4106a45d7223435c4c928a78468a998cc",
+  "prompts": {},
+  "sessions": {
+    "s_bdeeb129f10cf4": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27de3-f33a-731c-a6a8-b0d5c586fe5c",
+        "model": "swe-2-1"
+      },
+      "human_author": "Tomas Thor Jonsson <benregn@gmail.com>"
+    }
+  }
+}
