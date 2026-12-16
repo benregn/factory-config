@@ -105,6 +105,38 @@ itself have admitted a run whose reply was lost — a run no **receipt**
 **submission-key** listing to probe for it.
 _Avoid_: orphan run
 
+## Log pipeline
+
+**Log tail**:
+The newest bounded slice of a run's NDJSON log stream, as the dashboard
+serves it: whole records and **noise lines**, never partial lines.
+_Avoid_: log excerpt, log snippet
+
+**Noise line**:
+A line in the **log tail** that is not a log record — stderr interleave,
+summary text, error output. It renders verbatim, never parsed.
+_Avoid_: garbage line, raw line
+
+**Chunk**:
+One piece of a single logical log write that the run producer split
+across several records at its byte bound. Each chunk re-carries its
+**label** as plain message text, and chunks of different labels may
+interleave in the stream.
+_Avoid_: fragment (a fragment is what an incomplete chunk sequence
+renders as — output-side, not input)
+
+**Label**:
+The `[name]` text prefix inside a log message that identifies which
+logical write a **chunk** belongs to. It is message text, not a
+structured field — no wire guarantee, pure producer convention.
+_Avoid_: tag, stream name
+
+**Cutoff**:
+The bounded truncation of a still-live log stream: the tail is real
+data, but the producer was stopped to bound the read. Surfaced to the
+operator, never silent.
+_Avoid_: truncation, timeout
+
 **Emission**:
 One payload a worker verb prints for a **turn** — an observation, a
 dispatch result, or a stop result — assembled by the one builder in the
