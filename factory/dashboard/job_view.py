@@ -120,8 +120,7 @@ def job_detail(j, job_id, detail, nonce):
                 for lv in ("error", "warn", "info", "debug", "trace")
             )
             + "</div>"
-            "<div id='log' class='log'></div>"
-            "<pre id='lograw' style='display:none'></pre>"
+            "<div id='logpanel'></div>"
             f"<script>{LOG_JS.replace('__LOGURL__', json.dumps(log_url))}</script>"
         )
 

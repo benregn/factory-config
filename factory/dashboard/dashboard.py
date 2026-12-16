@@ -75,7 +75,7 @@ from factory.control.storage import EVENT_KEEP, Database
 from factory.control.transport import FactoryError, Runner, TransientError
 from factory.worker.job import extract_run_id
 
-from . import worker_reads
+from . import logpipe, worker_reads
 from .actions import (
     Action,
     ActionQueue,
@@ -204,8 +204,8 @@ class Dash:
     def observe(self, job_dir: str) -> str:
         return self.runner.factory(self.cfg.driver_dir, "observe", job_dir, timeout=60)
 
-    def logs_tail(self, run_id: str, lines: int = LOG_TAIL) -> str:
-        return worker_reads.logs_tail(
+    def log_fragment(self, run_id: str, lines: int = LOG_TAIL) -> str:
+        return logpipe.log_fragment(
             self.runner, self.cfg, self.log_timeout, run_id, lines
         )
 
@@ -398,20 +398,17 @@ class Handler(BaseHTTPRequestHandler):
             snap = self.d.job_snapshot(j["job_dir"], fresh=True)
             rid = (snap.get("receipt") or {}).get("runId") or j["run_id"] or ""
         if shown_run and shown_run != rid:
-            text = f"run id changed ({shown_run} → {rid or 'none'}) — reload the page"
+            html = logpipe.error_fragment(
+                f"run id changed ({shown_run} → {rid or 'none'}) — reload the page"
+            )
         elif not rid:
-            text = "no run id"
+            html = logpipe.error_fragment("no run id")
         else:
             try:
-                out = self.d.logs_tail(rid)
-                # Split on \n only — splitlines() also breaks on \x85,
-                # \x0b-\x0c, \x1c-\x1e and \u2028-\u2029, which are valid
-                # unescaped characters inside a JSON string and would
-                # chop one NDJSON record into fragment rows.
-                text = "\n".join(out.split("\n")[-LOG_TAIL:]) or "(empty)"
+                html = self.d.log_fragment(rid)
             except (FactoryError, TransientError) as e:
-                text = f"zeroshot logs: {e}"
-        self._send(text.encode(), ctype="text/plain; charset=utf-8")
+                html = logpipe.error_fragment(f"zeroshot logs: {e}")
+        self._send(html.encode())
 
     def _actions(self) -> None:
         rows = "".join(

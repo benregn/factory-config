@@ -1,6 +1,6 @@
-import json
 import subprocess
 import sys
+import urllib.request
 
 from dashboard_test_support import *
 from storage_test_support import events_replaced
@@ -12,6 +12,7 @@ class DashboardReadViewsTest(DashboardHarness):
             "actions",
             "assets",
             "job_view",
+            "logpipe",
             "render",
             "views",
             "worker_reads",
@@ -283,10 +284,49 @@ class DashboardReadViewsTest(DashboardHarness):
         self.srv.get("/job/1?refresh=1")  # forced re-read
         self.assertIn("receipt.json", self.ssh_log()[len(before) :])
 
-    def test_job_log_tail(self):
-        code, body = self.srv.get("/job/1/log?run=run-42")
-        self.assertEqual(code, 200)
-        self.assertIn("Summary: all good", body)
+    def test_job_log_tail_is_a_server_rendered_fragment(self):
+        with urllib.request.urlopen(self.srv.url("/job/1/log?run=run-42")) as r:
+            body = r.read().decode()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get_content_type(), "text/html")
+        self.assertTrue(body.startswith('<div id="log" class="log">'))
+        self.assertIn('<pre id="lograw" style="display:none">', body)
+        # c1/c2: ordinary records become rows with filter levels.
+        self.assertIn('data-lv="info"', body)
+        self.assertIn('<span class="badge lv-info">INFO</span>', body)
+        self.assertIn(
+            'worker-dispatch</span><div class="lmsg"><span>line one</span>', body
+        )
+        self.assertIn('data-lv="warn"', body)
+        self.assertIn("retrying after backoff", body)
+        # c3: the payload span inside prose becomes a collapsed JSON tree.
+        self.assertIn('verdict  </span><details class="ljson">', body)
+        self.assertIn(
+            "&quot;ok&quot;:false,&quot;why&quot;:&quot;tests failed&quot;", body
+        )
+        # c4/c5: whole-message and double-encoded payloads become trees.
+        self.assertIn(
+            '<span class="jk">whole</span> <span class="jv js">&quot;json&quot;</span>',
+            body,
+        )
+        self.assertIn(
+            '<span class="jk">quoted</span> <span class="jv js">&quot;payload&quot;</span>',
+            body,
+        )
+        # c6: redacted text is muted; c7: the U+2028 stays inside one record row.
+        self.assertIn(
+            '<span class="mut">&lt;redacted: message exceeded bounds&gt;</span>', body
+        )
+        self.assertIn("<span>part one\u2028part two</span>", body)
+        # Non-NDJSON lines are noise rows, not parsed records.
+        self.assertIn('<span class="lograwline">plain stderr noise</span>', body)
+        self.assertIn('<span class="lograwline">Summary: all good</span>', body)
+        # The hidden raw pre carries the verbatim tail, escaped, without the rc marker.
+        self.assertIn(
+            "{&quot;runId&quot;:&quot;run-42&quot;,&quot;cursor&quot;:&quot;c1&quot;",
+            body,
+        )
+        self.assertNotIn("__FACTORY_RC__", body)
         # `zeroshot logs` follows the live stream — the remote command
         # must be bounded by `timeout` so a live run still yields a tail.
         self.assertRegex(self.ssh_log(), r"timeout -k 2s \d+s .*zeroshot logs run-42")
@@ -296,26 +336,25 @@ class DashboardReadViewsTest(DashboardHarness):
         splitlines() would chop the record there into leak rows."""
         code, body = self.srv.get("/job/1/log?run=run-42")
         self.assertEqual(code, 200)
-        self.assertIn("part one\u2028part two", body)
-        # every served line is one complete JSON record or noise text
-        for line in body.split("\n"):
-            if line.startswith("{"):
-                json.loads(line)
+        self.assertIn("<span>part one\u2028part two</span>", body)
+        self.assertNotIn('<span class="lograwline">part two', body)
 
     def test_job_log_panel_is_structured(self):
-        """The job page renders logs as components: a filter bar, a raw
-        toggle, and the NDJSON renderer — not a plain <pre> dump."""
+        """The job page keeps only plumbing: a neutral insertion panel,
+        filter bar, raw toggle, and fetch — shaping lives server-side."""
         code, body = self.srv.get("/job/1")
         self.assertEqual(code, 200)
-        self.assertIn("id='log'", body)
-        self.assertIn("id='lograw'", body)
+        self.assertIn("<div id='logpanel'></div>", body)
         self.assertIn("id='logtoggle'", body)
         self.assertIn("id='logfilters'", body)
         for lv in ("error", "warn", "info", "debug", "trace"):
             self.assertIn(f"data-lv='{lv}'", body)
-        self.assertIn("logRow", body)  # inline NDJSON renderer
+        self.assertIn("fetch(", body)
         self.assertIn("/job/1/log?run=run-42", body)
-        self.assertNotIn(".textContent=t", body)  # old <pre> fill is gone
+        self.assertNotIn("function assemble", body)  # the inline renderer is gone
+        self.assertNotIn("logRow", body)
+        self.assertNotIn("<div id='log' class='log'></div>", body)
+        self.assertNotIn("<pre id='lograw' style='display:none'></pre>", body)
 
     def test_log_request_rejects_run_mismatch(self):
         """The log fetch carries the page's resolved run; if the binding
@@ -333,16 +372,16 @@ class DashboardReadViewsTest(DashboardHarness):
         """A producer failure inside the bounded pipe is an error, not an
         empty tail — the rc marker survives `tail`."""
         with self.assertRaises(dashboard.FactoryError) as ctx:
-            self.srv.dash.logs_tail("run-fail")
+            self.srv.dash.log_fragment("run-fail")
         self.assertIn("exited 1", str(ctx.exception))
         self.assertIn("boom", str(ctx.exception))
 
     def test_logs_forced_cutoff_keeps_tail(self):
         """A producer SIGKILL'd at the -k deadline (rc 137) is a forced
         cutoff, not a failure — the collected tail is returned, labeled."""
-        out = self.srv.dash.logs_tail("run-hang")
+        out = self.srv.dash.log_fragment("run-hang")
         self.assertIn("tail kept", out)
-        self.assertIn("cut off", out)
+        self.assertIn('<span class="lograwline warn">— stream cut off', out)
 
     def test_run_id_drift_disables_resume(self):
         code, body = self.srv.get("/job/5")

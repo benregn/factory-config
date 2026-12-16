@@ -374,6 +374,11 @@ class LogpipeRenderTest(unittest.TestCase):
         self.assertIn('<span class="lograwline">' + cutoff + "</span>", html)
         self.assertNotIn('<span class="lograwline warn">', html)
 
+    def test_empty_tail_renders_the_legacy_empty_placeholder_row(self):
+        html = logpipe.render("")
+        self.assertIn('<span class="lograwline">(empty)</span>', html)
+        self.assertIn('<pre id="lograw" style="display:none"></pre>', html)
+
     def test_missing_and_null_messages_render_as_empty_cells(self):
         for line in (record_line(), record_line(None)):
             with self.subTest(line=line):

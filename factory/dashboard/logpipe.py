@@ -480,8 +480,11 @@ def render_raw(tail_text: str, cutoff: str = "") -> str:
 
 def render(tail_text: str, cutoff: str = "") -> str:
     """The one-fragment wire format: shaped rows plus the hidden raw tail."""
+    rows = render_rows(assemble(tail_text), cutoff)
+    if not rows:
+        rows = _raw_row("(empty)")
     return (
-        f'<div id="log" class="log">{render_rows(assemble(tail_text), cutoff)}</div>'
+        f'<div id="log" class="log">{rows}</div>'
         f'<pre id="lograw" style="display:none">{render_raw(tail_text, cutoff)}</pre>'
     )
 
